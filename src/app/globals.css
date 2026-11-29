@@ -1,0 +1,80 @@
+@import "tailwindcss";
+@import "../styles/tokens.css";
+
+@layer base {
+  html {
+    background-color: var(--paper);
+    color: var(--ink);
+    accent-color: var(--accent-fill);
+    caret-color: var(--accent-fill);
+    scrollbar-color: color-mix(in srgb, var(--ink) 35%, transparent) transparent;
+    font-family: var(--font-thai), var(--font-sans), system-ui, -apple-system, sans-serif;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Thai script protection: never clip tone marks or force Latin letter-spacing/uppercase */
+  html[lang="th"],
+  html[lang="th"] :is(h1, h2, h3, h4, .font-display) {
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  html[lang="en"] :is(h1, h2, .font-display) {
+    letter-spacing: -0.02em;
+  }
+
+  ::selection {
+    background-color: var(--accent-fill);
+    color: var(--accent-contrast);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  input:-webkit-autofill,
+  textarea:-webkit-autofill,
+  select:-webkit-autofill {
+    -webkit-box-shadow: 0 0 0 40px var(--surface) inset;
+    -webkit-text-fill-color: var(--ink);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display), var(--font-thai), system-ui, sans-serif;
+}
+
+.font-serif-accent {
+  font-family: var(--font-serif), Georgia, serif;
+}
+
+.font-mono-data {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-press {
+  transition: transform var(--dur-press) var(--ease-out);
+}
+
+.btn-press:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: WCAG reduced-motion must override inline/utility animations */
+    animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: WCAG reduced-motion must override inline/utility animations */
+    animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: WCAG reduced-motion must override inline/utility animations */
+    transition-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: WCAG reduced-motion must disable smooth scroll */
+    scroll-behavior: auto !important;
+  }
+}

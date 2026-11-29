@@ -1,0 +1,11 @@
+rules_version = '2';
+
+// Global Constraint #2:
+// Disallow all direct client uploads/downloads to Cloud Storage.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

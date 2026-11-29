@@ -1,0 +1,14 @@
+{
+  "meta": {
+    "title": "SentinelDesk — Vulnerability & Remediation Triage",
+    "description": "Hardened vulnerability, findings, and remediation triage platform on Next.js 16 and Firestore."
+  },
+  "brand": {
+    "name": "SentinelDesk",
+    "tagline": "Vulnerability, findings, and remediation triage built on a locked Firestore backend."
+  },
+  "phase0": {
+    "status": "Phase 0 Scaffold Verified",
+    "description": "Zero-Client-DB Strict BFF baseline with Next.js 16.4, TypeScript 7, and Firestore deny-all rules."
+  }
+}

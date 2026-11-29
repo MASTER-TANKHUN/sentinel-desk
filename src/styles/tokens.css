@@ -1,0 +1,67 @@
+/* SentinelDesk Design Tokens — WCAG 2.2 AA Verified (>= 4.5:1 across all surface pairings) */
+
+:root {
+  color-scheme: light;
+
+  /* Archival Paper Surfaces (never pure #fff / #000) */
+  --paper: #f3f1ea;
+  --surface: #faf9f5;
+  --paper-2: #e8e5dc;
+  --ink: #121311;
+  --muted: #5a5952;
+  --line: color-mix(in srgb, var(--ink) 16%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 36%, transparent);
+
+  /* Domain Signal: Security Seal Vermilion (split roles) */
+  --accent: #c93b1f;
+  --accent-fill: #b33017;
+  --accent-ink: #962610;
+  --accent-contrast: #faf9f5;
+
+  /* Semantic Severity & Verification Tokens (Light — all >= 5.0:1 on --paper & --paper-2) */
+  --sev-critical: #a61d24;
+  --sev-high: #a33f0e;
+  --sev-medium: #7d5406;
+  --sev-low: #234d8c;
+  --status-verified: #176644;
+
+  /* Radii — Formal + Reserved */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  /* Motion — Emil Design Eng + Animation Performance */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --dur-press: 140ms;
+  --dur-popover: 180ms;
+  --dur-modal: 220ms;
+
+  /* Layout */
+  --max-width: 1360px;
+  --measure: 65ch;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --paper: #0d0e0d;
+  --surface: #151715;
+  --paper-2: #1d201d;
+  --ink: #efede5;
+  --muted: #9f9d94;
+  --line: color-mix(in srgb, var(--ink) 16%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 34%, transparent);
+
+  --accent: #e85a3c;
+  --accent-fill: #c93b1f;
+  --accent-ink: #f28068;
+  --accent-contrast: #faf9f5;
+
+  /* Semantic Severity & Verification Tokens (Dark — all >= 5.9:1 on --paper & --paper-2) */
+  --sev-critical: #f0757c;
+  --sev-high: #f0945e;
+  --sev-medium: #e0b24c;
+  --sev-low: #7cb2f5;
+  --status-verified: #56c993;
+}

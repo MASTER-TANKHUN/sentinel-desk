@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js & Build
+.next/
+out/
+build/
+coverage/
+reports/
+.stryker-tmp/
+
+# Local Environment, Secrets & Local Audit/Mail Sinks (NEVER COMMIT)
+.env*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+.local-mail/
+.local-audit/
+
+# Firebase Emulators
+.firebase/
+firebase-debug.log
+firestore-debug.log
+storage-debug.log
+ui-debug.log
+
+# Testing Artifacts
+playwright-report/
+test-results/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
+next-env.d.ts

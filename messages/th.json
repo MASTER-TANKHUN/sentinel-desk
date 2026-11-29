@@ -1,0 +1,14 @@
+{
+  "meta": {
+    "title": "SentinelDesk — ระบบจัดการช่องโหว่และงานแก้ไข",
+    "description": "ระบบติดตามช่องโหว่ หลักฐาน และงานแก้ไขบน Next.js 16 และ Firestore ที่ปิดการเข้าถึงตรงจากฝั่งเบราว์เซอร์"
+  },
+  "brand": {
+    "name": "SentinelDesk",
+    "tagline": "ระบบติดตามช่องโหว่ หลักฐาน และงานแก้ไขบน Firestore ที่ปิดการเข้าถึงตรงจากฝั่งเบราว์เซอร์"
+  },
+  "phase0": {
+    "status": "โครงสร้าง Phase 0 พร้อมทดสอบ",
+    "description": "ฐานสถาปัตยกรรม Zero-Client-DB Strict BFF บน Next.js 16.4, TypeScript 7 และกฎ Firestore แบบปฏิเสธทั้งหมด"
+  }
+}

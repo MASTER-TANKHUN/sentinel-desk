@@ -1,0 +1,310 @@
+import "server-only";
+import crypto from "node:crypto";
+import { createEnv } from "@t3-oss/env-nextjs";
+import { z } from "zod";
+
+const hexSecret64 = z
+  .string()
+  .regex(/^[0-9a-fA-F]{64,}$/, "Must be a hex string of at least 32 bytes (64 hex chars)");
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+function isLoopbackHost(host: string): boolean {
+  return LOOPBACK_HOSTS.has(host.toLowerCase());
+}
+
+function extractHostFromHostPort(hostPort: string): string {
+  if (hostPort.startsWith("[")) {
+    const end = hostPort.indexOf("]");
+    return end > 0 ? hostPort.slice(0, end + 1) : hostPort;
+  }
+  const idx = hostPort.lastIndexOf(":");
+  return idx > 0 ? hostPort.slice(0, idx) : hostPort;
+}
+
+export function normalizePem(raw: string): string {
+  return raw.replace(/\\n/g, "\n").trim();
+}
+
+export function validateServerCryptoMaterials(input: {
+  APP_MASTER_KEY: string;
+  HKDF_SALT: string;
+  JWT_ACCESS_SECRET: string;
+  CSRF_SECRET: string;
+  IP_HMAC_SECRET: string;
+  EMAIL_HMAC_SECRET: string;
+  AUDIT_SIGNING_PRIVATE_KEY_PEM: string;
+  AUDIT_SIGNING_PUBLIC_KEY_PEM: string;
+}): void {
+  const hexKeys = [
+    input.APP_MASTER_KEY,
+    input.HKDF_SALT,
+    input.JWT_ACCESS_SECRET,
+    input.CSRF_SECRET,
+    input.IP_HMAC_SECRET,
+    input.EMAIL_HMAC_SECRET,
+  ].map((k) => k.toLowerCase());
+
+  if (new Set(hexKeys).size !== hexKeys.length) {
+    throw new Error(
+      "FATAL: All 6 server hex secrets must be cryptographically distinct (no key reuse).",
+    );
+  }
+
+  let privateKey: crypto.KeyObject;
+  let publicKey: crypto.KeyObject;
+  try {
+    privateKey = crypto.createPrivateKey(normalizePem(input.AUDIT_SIGNING_PRIVATE_KEY_PEM));
+    publicKey = crypto.createPublicKey(normalizePem(input.AUDIT_SIGNING_PUBLIC_KEY_PEM));
+  } catch {
+    throw new Error(
+      "FATAL: AUDIT_SIGNING_PRIVATE_KEY_PEM / PUBLIC_KEY_PEM must be valid ECDSA P-256 PEM keys.",
+    );
+  }
+
+  if (
+    privateKey.asymmetricKeyType !== "ec" ||
+    publicKey.asymmetricKeyType !== "ec" ||
+    privateKey.asymmetricKeyDetails?.namedCurve !== "prime256v1" ||
+    publicKey.asymmetricKeyDetails?.namedCurve !== "prime256v1"
+  ) {
+    throw new Error("FATAL: Audit signing keys must use ECDSA P-256 (prime256v1).");
+  }
+
+  const derivedDer = crypto
+    .createPublicKey(privateKey)
+    .export({ type: "spki", format: "der" }) as Buffer;
+  const providedDer = publicKey.export({ type: "spki", format: "der" }) as Buffer;
+
+  if (
+    derivedDer.length !== providedDer.length ||
+    !crypto.timingSafeEqual(derivedDer, providedDer)
+  ) {
+    throw new Error(
+      "FATAL: AUDIT_SIGNING_PUBLIC_KEY_PEM mismatch — does not correspond to private key.",
+    );
+  }
+}
+
+const serverSchema = {
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  VERCEL: z.string().optional(),
+  VERCEL_ENV: z.string().optional(),
+  LOCAL_PENTEST_MODE: z.enum(["true", "false"]).default("false"),
+
+  // App identity — NEVER derived from Host header
+  APP_BASE_URL: z.string().url().default("http://localhost:3000"),
+  WEBAUTHN_RP_ID: z.string().min(1).default("localhost"),
+  WEBAUTHN_RP_NAME: z.string().min(1).default("SentinelDesk"),
+
+  // Firebase Admin / Firestore (Server-Only — NEVER NEXT_PUBLIC_*)
+  FIREBASE_PROJECT_ID: z.string().min(1).default("sentineldesk-local"),
+  FIRESTORE_EMULATOR_HOST: z.string().optional(),
+  GCP_SERVICE_ACCOUNT_JSON: z.string().optional(),
+
+  // Cryptographic Keys (Fail-Closed: no insecure hardcoded defaults)
+  APP_MASTER_KEY: hexSecret64,
+  HKDF_SALT: hexSecret64,
+  JWT_ACCESS_SECRET: hexSecret64,
+  CSRF_SECRET: hexSecret64,
+  IP_HMAC_SECRET: hexSecret64,
+  EMAIL_HMAC_SECRET: hexSecret64,
+
+  // ECDSA P-256 Audit Log Signing Keys (+ optional JSON map for zero-downtime key rotation)
+  AUDIT_SIGNING_PRIVATE_KEY_PEM: z.string().min(64),
+  AUDIT_SIGNING_PUBLIC_KEY_PEM: z.string().min(64),
+  AUDIT_VERIFY_PUBLIC_KEYS_JSON: z.string().optional(),
+
+  // Pluggable Adapters (ADR-02, ADR-03, ADR-04)
+  KMS_PROVIDER: z.enum(["local", "gcp-kms"]).default("local"),
+  GCP_KMS_KEY_RESOURCE: z.string().optional(),
+
+  RATE_LIMIT_BACKEND: z.enum(["local", "upstash"]).default("local"),
+  UPSTASH_REDIS_REST_URL: z.string().url().optional(),
+  UPSTASH_REDIS_REST_TOKEN: z.string().optional(),
+
+  MAILER_PROVIDER: z.enum(["local-outbox", "resend"]).default("local-outbox"),
+  RESEND_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().email().default("security@sentineldesk.local"),
+
+  // Network & Bot Defense
+  TRUST_PROXY_MODE: z.enum(["none", "vercel", "whitelist"]).default("none"),
+  TRUST_PROXY_IPS: z.string().default(""),
+  TURNSTILE_SECRET_KEY: z.string().optional(),
+  ALLOW_INSECURE_LOCAL_COOKIES: z.enum(["true", "false"]).default("false"),
+};
+
+export interface ProductionGuardInput {
+  NODE_ENV: string;
+  VERCEL?: string;
+  VERCEL_ENV?: string;
+  LOCAL_PENTEST_MODE: string;
+  APP_BASE_URL: string;
+  WEBAUTHN_RP_ID: string;
+  FIRESTORE_EMULATOR_HOST?: string;
+  GCP_SERVICE_ACCOUNT_JSON?: string;
+  KMS_PROVIDER: string;
+  GCP_KMS_KEY_RESOURCE?: string;
+  RATE_LIMIT_BACKEND: string;
+  UPSTASH_REDIS_REST_URL?: string;
+  UPSTASH_REDIS_REST_TOKEN?: string;
+  MAILER_PROVIDER: string;
+  RESEND_API_KEY?: string;
+  EMAIL_FROM: string;
+  TRUST_PROXY_MODE: string;
+  TURNSTILE_SECRET_KEY?: string;
+  ALLOW_INSECURE_LOCAL_COOKIES: string;
+}
+
+export function assertFailClosedProductionConfig(
+  values: ProductionGuardInput,
+  rawEnv: Record<string, string | undefined> = process.env,
+): void {
+  // Global Constraint #1: reject any NEXT_PUBLIC_FIREBASE_* variable in runtime env
+  for (const key of Object.keys(rawEnv)) {
+    if (key.startsWith("NEXT_PUBLIC_FIREBASE_") && rawEnv[key]) {
+      throw new Error(`FATAL: Forbidden client Firebase env variable detected: ${key}`);
+    }
+  }
+
+  const isVercel = values.VERCEL === "1" || Boolean(values.VERCEL_ENV);
+  const isLocalPentest = values.LOCAL_PENTEST_MODE === "true";
+
+  if (isVercel && isLocalPentest) {
+    throw new Error("FATAL: LOCAL_PENTEST_MODE cannot be enabled on Vercel deployments.");
+  }
+
+  if (isLocalPentest) {
+    if (!values.FIRESTORE_EMULATOR_HOST) {
+      throw new Error("FATAL: LOCAL_PENTEST_MODE requires FIRESTORE_EMULATOR_HOST.");
+    }
+    const emuHost = extractHostFromHostPort(values.FIRESTORE_EMULATOR_HOST);
+    if (!isLoopbackHost(emuHost)) {
+      throw new Error("FATAL: LOCAL_PENTEST_MODE requires a loopback FIRESTORE_EMULATOR_HOST.");
+    }
+    const baseHost = new URL(values.APP_BASE_URL).hostname;
+    if (!isLoopbackHost(baseHost)) {
+      throw new Error("FATAL: LOCAL_PENTEST_MODE requires a loopback APP_BASE_URL.");
+    }
+    if (values.GCP_SERVICE_ACCOUNT_JSON) {
+      throw new Error("FATAL: GCP_SERVICE_ACCOUNT_JSON must not be set in LOCAL_PENTEST_MODE.");
+    }
+    return;
+  }
+
+  const isRealProd = values.NODE_ENV === "production";
+  if (!isRealProd) {
+    return;
+  }
+
+  if (values.FIRESTORE_EMULATOR_HOST) {
+    throw new Error("FATAL: FIRESTORE_EMULATOR_HOST must not be set in production.");
+  }
+  if (values.ALLOW_INSECURE_LOCAL_COOKIES === "true") {
+    throw new Error("FATAL: ALLOW_INSECURE_LOCAL_COOKIES must be false in production.");
+  }
+  if (!values.APP_BASE_URL.startsWith("https://")) {
+    throw new Error("FATAL: APP_BASE_URL must use https:// in production.");
+  }
+
+  const appHostname = new URL(values.APP_BASE_URL).hostname.toLowerCase();
+  const rpId = values.WEBAUTHN_RP_ID.toLowerCase();
+  if (isLoopbackHost(rpId) || (appHostname !== rpId && !appHostname.endsWith(`.${rpId}`))) {
+    throw new Error("FATAL: WEBAUTHN_RP_ID must be a non-localhost domain matching APP_BASE_URL.");
+  }
+
+  if (values.KMS_PROVIDER !== "gcp-kms" || !values.GCP_KMS_KEY_RESOURCE) {
+    throw new Error("FATAL: Production requires KMS_PROVIDER=gcp-kms and GCP_KMS_KEY_RESOURCE.");
+  }
+  if (
+    values.RATE_LIMIT_BACKEND !== "upstash" ||
+    !values.UPSTASH_REDIS_REST_URL ||
+    !values.UPSTASH_REDIS_REST_URL.startsWith("https://") ||
+    !values.UPSTASH_REDIS_REST_TOKEN
+  ) {
+    throw new Error(
+      "FATAL: Production requires RATE_LIMIT_BACKEND=upstash with https:// UPSTASH_REDIS_REST_URL and token.",
+    );
+  }
+  if (values.MAILER_PROVIDER !== "resend" || !values.RESEND_API_KEY) {
+    throw new Error("FATAL: Production requires MAILER_PROVIDER=resend and RESEND_API_KEY.");
+  }
+  if (values.EMAIL_FROM.toLowerCase().endsWith(".local")) {
+    throw new Error("FATAL: EMAIL_FROM must use a real verified domain in production.");
+  }
+  if (!values.TURNSTILE_SECRET_KEY) {
+    throw new Error("FATAL: Production requires TURNSTILE_SECRET_KEY.");
+  }
+  if (isVercel && values.TRUST_PROXY_MODE === "none") {
+    throw new Error("FATAL: TRUST_PROXY_MODE cannot be 'none' on Vercel deployments.");
+  }
+}
+
+type ServerEnv = Readonly<
+  ReturnType<
+    typeof createEnv<
+      typeof serverSchema,
+      { NEXT_PUBLIC_TURNSTILE_SITE_KEY: z.ZodOptional<z.ZodString> }
+    >
+  >
+>;
+
+let cachedEnv: ServerEnv | null = null;
+
+export function resetServerEnvCacheForTests(): void {
+  cachedEnv = null;
+}
+
+export function getServerEnv(): ServerEnv {
+  if (cachedEnv) {
+    return cachedEnv;
+  }
+
+  const parsed = createEnv({
+    server: serverSchema,
+    client: {
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: z.string().optional(),
+    },
+    runtimeEnv: {
+      NODE_ENV: process.env.NODE_ENV,
+      VERCEL: process.env.VERCEL,
+      VERCEL_ENV: process.env.VERCEL_ENV,
+      LOCAL_PENTEST_MODE: process.env.LOCAL_PENTEST_MODE,
+      APP_BASE_URL: process.env.APP_BASE_URL,
+      WEBAUTHN_RP_ID: process.env.WEBAUTHN_RP_ID,
+      WEBAUTHN_RP_NAME: process.env.WEBAUTHN_RP_NAME,
+      FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID,
+      FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST,
+      GCP_SERVICE_ACCOUNT_JSON: process.env.GCP_SERVICE_ACCOUNT_JSON,
+      APP_MASTER_KEY: process.env.APP_MASTER_KEY,
+      HKDF_SALT: process.env.HKDF_SALT,
+      JWT_ACCESS_SECRET: process.env.JWT_ACCESS_SECRET,
+      CSRF_SECRET: process.env.CSRF_SECRET,
+      IP_HMAC_SECRET: process.env.IP_HMAC_SECRET,
+      EMAIL_HMAC_SECRET: process.env.EMAIL_HMAC_SECRET,
+      AUDIT_SIGNING_PRIVATE_KEY_PEM: process.env.AUDIT_SIGNING_PRIVATE_KEY_PEM,
+      AUDIT_SIGNING_PUBLIC_KEY_PEM: process.env.AUDIT_SIGNING_PUBLIC_KEY_PEM,
+      AUDIT_VERIFY_PUBLIC_KEYS_JSON: process.env.AUDIT_VERIFY_PUBLIC_KEYS_JSON,
+      KMS_PROVIDER: process.env.KMS_PROVIDER,
+      GCP_KMS_KEY_RESOURCE: process.env.GCP_KMS_KEY_RESOURCE,
+      RATE_LIMIT_BACKEND: process.env.RATE_LIMIT_BACKEND,
+      UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
+      UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
+      MAILER_PROVIDER: process.env.MAILER_PROVIDER,
+      RESEND_API_KEY: process.env.RESEND_API_KEY,
+      EMAIL_FROM: process.env.EMAIL_FROM,
+      TRUST_PROXY_MODE: process.env.TRUST_PROXY_MODE,
+      TRUST_PROXY_IPS: process.env.TRUST_PROXY_IPS,
+      TURNSTILE_SECRET_KEY: process.env.TURNSTILE_SECRET_KEY,
+      ALLOW_INSECURE_LOCAL_COOKIES: process.env.ALLOW_INSECURE_LOCAL_COOKIES,
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
+    },
+    emptyStringAsUndefined: true,
+  });
+
+  assertFailClosedProductionConfig(parsed, process.env);
+  validateServerCryptoMaterials(parsed);
+
+  cachedEnv = Object.freeze(parsed);
+  return cachedEnv;
+}
