@@ -7,21 +7,52 @@ import {
 } from "@/server/security/logger";
 import { TURNSTILE_VERIFY_URL, verifyTurnstileToken } from "@/server/security/turnstile";
 
-describe("turnstile security module", () => {
-  it("fails closed when secretKey is missing unless local bypass is explicitly authorized", async () => {
-    const blocked = await verifyTurnstileToken({
-      token: "tok",
-      secretKey: undefined,
-      allowBypassInLocalMode: false,
-    });
-    expect(blocked).toEqual({ ok: false, reason: "TURNSTILE_NOT_CONFIGURED" });
+describe("turnstile security module (F18)", () => {
+  it("fails closed when secretKey is missing/whitespace and forbids local bypass on Vercel or real prod", async () => {
+    expect(
+      await verifyTurnstileToken({
+        token: "tok",
+        secretKey: undefined,
+        allowBypassInLocalMode: false,
+      }),
+    ).toEqual({ ok: false, reason: "TURNSTILE_NOT_CONFIGURED" });
 
-    const bypassed = await verifyTurnstileToken({
-      token: undefined,
-      secretKey: undefined,
-      allowBypassInLocalMode: true,
-    });
-    expect(bypassed).toEqual({ ok: true, bypassed: true });
+    expect(
+      await verifyTurnstileToken({
+        token: "tok",
+        secretKey: "   ",
+        allowBypassInLocalMode: false,
+      }),
+    ).toEqual({ ok: false, reason: "TURNSTILE_NOT_CONFIGURED" });
+
+    // Local dev bypass succeeds ONLY off-Vercel & non-real-prod
+    expect(
+      await verifyTurnstileToken({
+        token: undefined,
+        secretKey: undefined,
+        allowBypassInLocalMode: true,
+        env: { NODE_ENV: "development" },
+      }),
+    ).toEqual({ ok: true, bypassed: true });
+
+    // Forbidden on Vercel or real production even if caller passes allowBypassInLocalMode: true
+    expect(
+      await verifyTurnstileToken({
+        token: undefined,
+        secretKey: undefined,
+        allowBypassInLocalMode: true,
+        env: { NODE_ENV: "development", VERCEL: "1" },
+      }),
+    ).toEqual({ ok: false, reason: "TURNSTILE_BYPASS_FORBIDDEN" });
+
+    expect(
+      await verifyTurnstileToken({
+        token: undefined,
+        secretKey: undefined,
+        allowBypassInLocalMode: true,
+        env: { NODE_ENV: "production", LOCAL_PENTEST_MODE: "false" },
+      }),
+    ).toEqual({ ok: false, reason: "TURNSTILE_BYPASS_FORBIDDEN" });
   });
 
   it("rejects empty, whitespace, or oversized (>2048) tokens", async () => {
@@ -35,7 +66,7 @@ describe("turnstile security module", () => {
     });
   });
 
-  it("sends exact URL, headers, form body (including remoteip except unknown) and validates action/hostname", async () => {
+  it("sends exact URL, redirect:error, headers, form body and validates action & case-insensitive hostname", async () => {
     let seenUrl = "";
     let seenInit: RequestInit | undefined;
 
@@ -51,14 +82,15 @@ describe("turnstile security module", () => {
     const valid = await verifyTurnstileToken({
       token: "  valid-token  ",
       remoteIp: "203.0.113.10",
-      secretKey: "secret-key",
-      expectedHostname: "sentineldesk.app",
+      secretKey: "  secret-key  ",
+      expectedHostname: "SentinelDesk.APP",
       expectedAction: "login",
       fetchImpl: okFetch,
     });
     expect(valid).toEqual({ ok: true, bypassed: false });
     expect(seenUrl).toBe(TURNSTILE_VERIFY_URL);
     expect(seenInit?.method).toBe("POST");
+    expect(seenInit?.redirect).toBe("error");
     expect(((seenInit?.headers ?? {}) as Record<string, string>)["content-type"]).toBe(
       "application/x-www-form-urlencoded",
     );
@@ -67,7 +99,6 @@ describe("turnstile security module", () => {
     expect(params.get("response")).toBe("valid-token");
     expect(params.get("remoteip")).toBe("203.0.113.10");
 
-    // remoteIp === "unknown" must NOT be sent
     await verifyTurnstileToken({
       token: "valid-token",
       remoteIp: "unknown",
@@ -76,7 +107,6 @@ describe("turnstile security module", () => {
     });
     expect(new URLSearchParams(String(seenInit?.body)).has("remoteip")).toBe(false);
 
-    // Mismatched action & hostname fail with distinct reasons
     expect(
       await verifyTurnstileToken({
         token: "valid-token",
@@ -96,40 +126,61 @@ describe("turnstile security module", () => {
     ).toEqual({ ok: false, reason: "TURNSTILE_HOSTNAME_MISMATCH" });
   });
 
-  it("handles network errors, non-200 HTTP errors, invalid JSON, and rejected responses", async () => {
-    const netFail = await verifyTurnstileToken({
-      token: "t",
-      secretKey: "s",
-      fetchImpl: async () => {
-        throw new Error("ECONNRESET");
-      },
-    });
-    expect(netFail).toEqual({ ok: false, reason: "TURNSTILE_NETWORK_ERROR" });
+  it("handles network errors, non-200 HTTP errors, invalid/null JSON, and rejected responses cleanly", async () => {
+    expect(
+      await verifyTurnstileToken({
+        token: "t",
+        secretKey: "s",
+        fetchImpl: async () => {
+          throw new Error("ECONNRESET");
+        },
+      }),
+    ).toEqual({ ok: false, reason: "TURNSTILE_NETWORK_ERROR" });
 
-    const httpFail = await verifyTurnstileToken({
-      token: "t",
-      secretKey: "s",
-      fetchImpl: async () => new Response("error", { status: 503 }),
-    });
-    expect(httpFail).toEqual({ ok: false, reason: "TURNSTILE_HTTP_ERROR" });
+    expect(
+      await verifyTurnstileToken({
+        token: "t",
+        secretKey: "s",
+        fetchImpl: async () => new Response("error", { status: 503 }),
+      }),
+    ).toEqual({ ok: false, reason: "TURNSTILE_HTTP_ERROR" });
 
-    const jsonFail = await verifyTurnstileToken({
-      token: "t",
-      secretKey: "s",
-      fetchImpl: async () => new Response("not-json", { status: 200 }),
-    });
-    expect(jsonFail).toEqual({ ok: false, reason: "TURNSTILE_INVALID_JSON" });
+    expect(
+      await verifyTurnstileToken({
+        token: "t",
+        secretKey: "s",
+        fetchImpl: async () => new Response("not-json", { status: 200 }),
+      }),
+    ).toEqual({ ok: false, reason: "TURNSTILE_INVALID_JSON" });
 
-    const rejected = await verifyTurnstileToken({
-      token: "t",
-      secretKey: "s",
-      fetchImpl: async () =>
-        new Response(
-          JSON.stringify({ success: false, "error-codes": ["invalid-input-response"] }),
-          { status: 200 },
-        ),
-    });
-    expect(rejected).toEqual({
+    // JSON "null" and "[]" must return TURNSTILE_INVALID_JSON without throwing TypeError (F18c)
+    expect(
+      await verifyTurnstileToken({
+        token: "t",
+        secretKey: "s",
+        fetchImpl: async () => new Response("null", { status: 200 }),
+      }),
+    ).toEqual({ ok: false, reason: "TURNSTILE_INVALID_JSON" });
+
+    expect(
+      await verifyTurnstileToken({
+        token: "t",
+        secretKey: "s",
+        fetchImpl: async () => new Response("[]", { status: 200 }),
+      }),
+    ).toEqual({ ok: false, reason: "TURNSTILE_INVALID_JSON" });
+
+    expect(
+      await verifyTurnstileToken({
+        token: "t",
+        secretKey: "s",
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({ success: false, "error-codes": ["invalid-input-response"] }),
+            { status: 200 },
+          ),
+      }),
+    ).toEqual({
       ok: false,
       reason: "TURNSTILE_REJECTED",
       errorCodes: ["invalid-input-response"],
@@ -137,8 +188,8 @@ describe("turnstile security module", () => {
   });
 });
 
-describe("logger security module (Pino redaction — ASVS 5.0 V16)", () => {
-  it("redacts passwords, tokens, secrets, cookies, and authorization headers and emits structured JSON", () => {
+describe("logger security module (Deep Pino redaction — ASVS 5.0 V16 / F19)", () => {
+  it("redacts deep nested objects, arrays, mixed-case headers, Error causes, and SentinelDesk domain secrets", () => {
     let captured = "";
     const stream = new Writable({
       write(chunk, _enc, cb) {
@@ -147,7 +198,14 @@ describe("logger security module (Pino redaction — ASVS 5.0 V16)", () => {
       },
     });
 
-    const log = createSecurityLogger(stream);
+    const log = createSecurityLogger(stream, { level: "bogus-invalid-level" });
+
+    const innerErr = Object.assign(new Error("inner failure"), { password: "InnerErrPassword!" });
+    const outerErr = Object.assign(new Error("outer failure", { cause: innerErr }), {
+      privateKey: "-----BEGIN PRIVATE KEY-----LEAK",
+      wrappedDek: "WRAPPED_DEK_LEAK",
+    });
+
     log.info(
       {
         event: "auth.attempt",
@@ -156,26 +214,129 @@ describe("logger security module (Pino redaction — ASVS 5.0 V16)", () => {
         refreshToken: "refresh-secret-value",
         totpSecret: "JBSWY3DPEHPK3PXP",
         nested: {
+          newPassword: "NewSecretPassword!",
+          currentPassword: "CurSecretPassword!",
+          wrappedDek: "NESTED_WRAPPED_DEK",
+          dek: "RAW_DEK_HEX",
+          privateKey: "NESTED_PRIV_KEY",
+          apiKey: "sd_live_secret_api_key",
+          "set-cookie": "sd_refresh=secret_refresh",
           cookie: "sd_access=secret",
           authorization: "Bearer sd_live_secret_pat",
         },
+        deep: {
+          level1: {
+            level2: {
+              password: "Depth3Password!",
+              token: "Depth3Token!",
+              secretBase32: "DEPTH3_BASE32_SECRET",
+              otpauthUri: "otpauth://totp/SentinelDesk:a?secret=LEAK",
+              plaintextCodes: ["ABCD-EFGH-JKLM-NPQR"],
+              restrictedEvidence: "CONFIDENTIAL_POC_PAYLOAD",
+            },
+          },
+        },
+        req: {
+          headers: {
+            Authorization: "Bearer CAPITALIZED_TOKEN",
+            Cookie: "CAPITALIZED_COOKIE=1",
+            "X-CSRF-Token": "CAPITALIZED_CSRF",
+          },
+        },
+        items: [{ password: "ArrayPassword!", secretBase32: "ARRAY_TOTP_SECRET" }],
+        err: outerErr,
         safeField: "visible-request-id",
       },
       "login attempt processed",
     );
 
-    const parsed = JSON.parse(captured.trim()) as Record<string, unknown>;
-    expect(parsed.service).toBe("sentineldesk");
-    expect(typeof parsed.time).toBe("string");
-    expect(parsed.safeField).toBe("visible-request-id");
-    expect(parsed.password).toBe("[Redacted]");
-    expect(parsed.accessToken).toBe("[Redacted]");
-    expect(parsed.refreshToken).toBe("[Redacted]");
-    expect(parsed.totpSecret).toBe("[Redacted]");
-    expect((parsed.nested as Record<string, unknown>).cookie).toBe("[Redacted]");
-    expect((parsed.nested as Record<string, unknown>).authorization).toBe("[Redacted]");
+    expect(captured).toContain("visible-request-id");
+    expect(captured).toContain("[Redacted]");
     expect(REDACTED_LOG_PATHS).toContain("wrappedDek");
-    expect(REDACTED_LOG_PATHS).toContain("privateKey");
+
+    for (const secret of [
+      "SuperSecretPassword123!",
+      "jwt-secret-value",
+      "refresh-secret-value",
+      "JBSWY3DPEHPK3PXP",
+      "NewSecretPassword!",
+      "CurSecretPassword!",
+      "NESTED_WRAPPED_DEK",
+      "RAW_DEK_HEX",
+      "NESTED_PRIV_KEY",
+      "sd_live_secret_api_key",
+      "sd_refresh=secret_refresh",
+      "sd_access=secret",
+      "sd_live_secret_pat",
+      "Depth3Password!",
+      "Depth3Token!",
+      "DEPTH3_BASE32_SECRET",
+      "otpauth://totp/SentinelDesk:a?secret=LEAK",
+      "ABCD-EFGH-JKLM-NPQR",
+      "CONFIDENTIAL_POC_PAYLOAD",
+      "CAPITALIZED_TOKEN",
+      "CAPITALIZED_COOKIE=1",
+      "CAPITALIZED_CSRF",
+      "ArrayPassword!",
+      "ARRAY_TOTP_SECRET",
+      "InnerErrPassword!",
+      "BEGIN PRIVATE KEY",
+      "WRAPPED_DEK_LEAK",
+    ]) {
+      expect(captured, `Secret leaked into logs: ${secret}`).not.toContain(secret);
+    }
+  });
+
+  it("handles Date, circular references, max-depth truncation, Error without cause, dek vs desk, and valid log levels", () => {
+    let captured = "";
+    const stream = new Writable({
+      write(chunk, _enc, cb) {
+        captured += chunk.toString();
+        cb();
+      },
+    });
+
+    const warnLog = createSecurityLogger(stream, { level: "warn" });
+    warnLog.info({ ignored: true }, "should not log at warn level");
+    expect(captured).toBe("");
+
+    const circular: Record<string, unknown> = { label: "root" };
+    circular.self = circular;
+
+    let deep: Record<string, unknown> = { leaf: "deep-leaf" };
+    for (let i = 0; i < 15; i++) {
+      deep = { next: deep };
+    }
+
+    const simpleErr = Object.assign(new Error("boom"), { code: "E_SAFE", dek: "RAW_DEK" });
+
+    warnLog.warn(
+      {
+        when: new Date("2026-11-29T00:00:00.000Z"),
+        circular,
+        deep,
+        simpleErr,
+        desk: "visible-desk-name",
+        dek: "TOP_DEK_SECRET",
+        nullVal: null,
+      },
+      "edge cases",
+    );
+
+    const parsed = JSON.parse(captured.trim()) as Record<string, unknown>;
+    expect(parsed.when).toBe("2026-11-29T00:00:00.000Z");
+    expect((parsed.circular as Record<string, unknown>).self).toBe("[Circular]");
+    expect(captured).toContain("[Truncated]");
+    expect(parsed.desk).toBe("visible-desk-name");
+    expect(parsed.dek).toBe("[Redacted]");
+    const errOut = parsed.simpleErr as Record<string, unknown>;
+    expect(errOut.type).toBe("Error");
+    expect(errOut.message).toBe("boom");
+    expect(errOut.code).toBe("E_SAFE");
+    expect(errOut.dek).toBe("[Redacted]");
+    expect("cause" in errOut).toBe(false);
+    expect(captured).not.toContain("RAW_DEK");
+    expect(captured).not.toContain("TOP_DEK_SECRET");
   });
 
   it("caches singleton logger via getSecurityLogger", () => {

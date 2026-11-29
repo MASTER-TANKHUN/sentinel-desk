@@ -1,12 +1,16 @@
 import "server-only";
 import crypto from "node:crypto";
 
-const HEX_KEY_RE = /^[0-9a-fA-F]{64,}$/;
-const KEK_VERSION_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const HEX_ONLY_RE = /^[0-9a-fA-F]+$/;
+const KEK_VERSION_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export function isValidHexSecret32B(value: string): boolean {
+  return value.length >= 64 && value.length % 2 === 0 && HEX_ONLY_RE.test(value);
+}
 
 export const HKDF_PURPOSES = {
   BACKUP_CODE_HMAC: "sentineldesk:v1:backup-code-hmac",
+  TOTP_REPLAY_HMAC: "sentineldesk:v1:totp-replay-hmac",
   REFRESH_MAC: "sentineldesk:v1:refresh-mac",
   UA_HMAC: "sentineldesk:v1:ua-hmac",
   WEBAUTHN_CHALLENGE_COOKIE: "sentineldesk:v1:webauthn-challenge-cookie",
@@ -25,11 +29,11 @@ export function deriveKeyFromHex(
   info: string,
   byteLength = 32,
 ): Buffer {
-  if (!HEX_KEY_RE.test(masterKeyHex)) {
-    throw new Error("HKDF masterKeyHex must be at least 64 hex characters (32 bytes).");
+  if (!isValidHexSecret32B(masterKeyHex)) {
+    throw new Error("HKDF masterKeyHex must be an even-length hex string (>= 64 hex chars).");
   }
-  if (!HEX_KEY_RE.test(saltHex)) {
-    throw new Error("HKDF saltHex must be at least 64 hex characters (32 bytes).");
+  if (!isValidHexSecret32B(saltHex)) {
+    throw new Error("HKDF saltHex must be an even-length hex string (>= 64 hex chars).");
   }
   if (info.length === 0) {
     throw new Error("HKDF info label must be non-empty.");

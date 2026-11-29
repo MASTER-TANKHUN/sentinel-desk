@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LocalSlidingWindowRateLimiter,
+  MAX_CACHED_UPSTASH_LIMITERS,
   type RateLimiter,
   ROUTE_RATE_LIMITS,
   UpstashRateLimiter,
@@ -37,17 +38,58 @@ function runRateLimiterContractSuite(
       expect(r4.resetAtMs).toBe(1_010_000);
       expect(r4.retryAfterSeconds).toBe(8);
 
-      // Different key or bucket stays isolated
-      const otherKey = await limiter.consume("loginIp", "ip-2", opts);
-      const otherBucket = await limiter.consume("signupIp", "ip-1", opts);
-      expect(otherKey.allowed).toBe(true);
-      expect(otherBucket.allowed).toBe(true);
+      // Key, bucket, and colon-delimiter isolation (F05d)
+      expect((await limiter.consume("loginIp", "ip-2", opts)).allowed).toBe(true);
+      expect((await limiter.consume("signupIp", "ip-1", opts)).allowed).toBe(true);
+      expect((await limiter.consume("a", "b:c", { limit: 1, windowMs: 10_000 })).allowed).toBe(
+        true,
+      );
+      expect((await limiter.consume("a:b", "c", { limit: 1, windowMs: 10_000 })).allowed).toBe(
+        true,
+      );
 
-      // Exactly at window boundary (ts === cutoff) should expire old entries
+      // Advance past window -> resets cleanly
       now = 1_010_000;
       const afterReset = await limiter.consume("loginIp", "ip-1", opts);
       expect(afterReset.allowed).toBe(true);
       expect(afterReset.remaining).toBe(2);
+    });
+
+    it("rejects NaN, Infinity, non-integer, and non-positive limit/windowMs inputs (F05c)", async () => {
+      const limiter = createLimiter(() => 1_000_000);
+      for (const badOpts of [
+        { limit: 0, windowMs: 1000 },
+        { limit: -1, windowMs: 1000 },
+        { limit: Number.NaN, windowMs: 1000 },
+        { limit: Number.POSITIVE_INFINITY, windowMs: 1000 },
+        { limit: 1.5, windowMs: 1000 },
+        { limit: 1, windowMs: 0 },
+        { limit: 1, windowMs: Number.NaN },
+        { limit: 1, windowMs: Number.POSITIVE_INFINITY },
+      ]) {
+        await expect(limiter.consume("b", "k", badOpts)).rejects.toThrow(/positive|finite/i);
+      }
+      await expect(limiter.consume("", "k", { limit: 1, windowMs: 1000 })).rejects.toThrow(
+        /bucket/i,
+      );
+      await expect(limiter.consume("   ", "k", { limit: 1, windowMs: 1000 })).rejects.toThrow(
+        /bucket/i,
+      );
+      await expect(
+        limiter.consume("b".repeat(129), "k", { limit: 1, windowMs: 1000 }),
+      ).rejects.toThrow(/bucket/i);
+      await expect(limiter.consume("b", "", { limit: 1, windowMs: 1000 })).rejects.toThrow(/key/i);
+      await expect(limiter.consume("b", "   ", { limit: 1, windowMs: 1000 })).rejects.toThrow(
+        /key/i,
+      );
+      await expect(
+        limiter.consume("b", "k".repeat(513), { limit: 1, windowMs: 1000 }),
+      ).rejects.toThrow(/key/i);
+      // Exact valid boundary lengths and windowMs = 1
+      expect(
+        (await limiter.consume("b".repeat(128), "k".repeat(512), { limit: 1, windowMs: 1 }))
+          .allowed,
+      ).toBe(true);
     });
 
     it("handles 20 concurrent burst requests atomically with zero errors and exact cap", async () => {
@@ -69,62 +111,106 @@ runRateLimiterContractSuite(
   (nowFn) => new LocalSlidingWindowRateLimiter({ now: nowFn }),
 );
 
-runRateLimiterContractSuite("UpstashRateLimiter (adapter contract)", (nowFn) => {
-  const backing = new LocalSlidingWindowRateLimiter({ now: nowFn });
+// Genuine Upstash adapter contract test using an independent in-memory sliding-window backend
+// (NOT delegating back to LocalSlidingWindowRateLimiter!) + asserting encoded identifier format
+runRateLimiterContractSuite("UpstashRateLimiter (independent adapter harness)", (nowFn) => {
+  const hitsByIdentifier = new Map<string, number[]>();
   return new UpstashRateLimiter({
     executeLimit: async (identifier, limit, windowMs) => {
-      const sep = identifier.indexOf(":");
-      const bucket = identifier.slice(0, sep);
-      const key = identifier.slice(sep + 1);
-      const res = await backing.consume(bucket, key, { limit, windowMs });
+      const now = nowFn();
+      const cutoff = now - windowMs;
+      const active = (hitsByIdentifier.get(identifier) ?? []).filter((ts) => ts > cutoff);
+      if (active.length >= limit) {
+        const reset = (active.at(0) ?? now) + windowMs;
+        hitsByIdentifier.set(identifier, active);
+        return { success: false, limit, remaining: 0, reset };
+      }
+      active.push(now);
+      hitsByIdentifier.set(identifier, active);
       return {
-        success: res.allowed,
-        limit: res.limit,
-        remaining: res.remaining,
-        reset: res.resetAtMs,
+        success: true,
+        limit,
+        remaining: Math.max(0, limit - active.length),
+        reset: (active.at(0) ?? now) + windowMs,
       };
     },
     now: nowFn,
   });
 });
 
-describe("LocalSlidingWindowRateLimiter edge cases and DoS eviction", () => {
-  it("validates positive limit and windowMs", async () => {
-    const limiter = new LocalSlidingWindowRateLimiter();
-    await expect(limiter.consume("b", "k", { limit: 0, windowMs: 1000 })).rejects.toThrow(
-      /positive/i,
-    );
-    await expect(limiter.consume("b", "k", { limit: 1, windowMs: 0 })).rejects.toThrow(/positive/i);
-  });
-
-  it("evicts expired entries first and drops oldest active entry when maxEntries is reached", async () => {
+describe("LocalSlidingWindowRateLimiter isolation & fail-closed saturation (F05a, F05b)", () => {
+  it("never wipes long-window auth lockouts when a short-window bucket hits maxEntries (F05a)", async () => {
     let now = 10_000;
-    const limiter = new LocalSlidingWindowRateLimiter({ now: () => now, maxEntries: 2 });
+    const limiter = new LocalSlidingWindowRateLimiter({ now: () => now, maxEntriesPerBucket: 2 });
 
-    await limiter.consume("b", "k1", { limit: 1, windowMs: 1_000 });
-    await limiter.consume("b", "k2", { limit: 1, windowMs: 1_000 });
+    // Lock out loginEmailIp (15m window)
+    expect(
+      (await limiter.consume("loginEmailIp", "victim@corp.com", { limit: 1, windowMs: 900_000 }))
+        .allowed,
+    ).toBe(true);
+    expect(
+      (await limiter.consume("loginEmailIp", "victim@corp.com", { limit: 1, windowMs: 900_000 }))
+        .allowed,
+    ).toBe(false);
 
-    // Still within window: adding k3 must drop oldest active key (k1) so k1 is fresh again
-    await limiter.consume("b", "k3", { limit: 1, windowMs: 1_000 });
-    const k1AfterDrop = await limiter.consume("b", "k1", { limit: 1, windowMs: 1_000 });
-    expect(k1AfterDrop.allowed).toBe(true);
+    // Advance 2 minutes and saturate patApi (60s window)
+    now += 120_000;
+    await limiter.consume("patApi", "tok-1", { limit: 5, windowMs: 60_000 });
+    await limiter.consume("patApi", "tok-2", { limit: 5, windowMs: 60_000 });
+    await limiter.consume("patApi", "tok-3", { limit: 5, windowMs: 60_000 });
 
-    // After window expires, adding a new key evicts expired entries cleanly
-    now += 2_000;
-    const k4 = await limiter.consume("b", "k4", { limit: 1, windowMs: 1_000 });
-    expect(k4.allowed).toBe(true);
-    expect(k4.resetAtMs).toBe(now + 1_000);
+    // victim@corp.com MUST STILL BE BLOCKED in loginEmailIp!
+    const stillBlocked = await limiter.consume("loginEmailIp", "victim@corp.com", {
+      limit: 1,
+      windowMs: 900_000,
+    });
+    expect(stillBlocked.allowed).toBe(false);
+    expect(stillBlocked.retryAfterSeconds).toBeGreaterThan(600);
   });
 
-  it("clamps minimum retryAfterSeconds to 1 when reset is in the past", async () => {
+  it("fails closed under unique-key flood with accurate earliest-expiry retryAfter instead of evicting active blocked keys (F05b)", async () => {
+    let now = 10_000;
+    const limiter = new LocalSlidingWindowRateLimiter({ now: () => now, maxEntriesPerBucket: 2 });
+
+    await limiter.consume("loginIp", "k1", { limit: 1, windowMs: 10_000 }); // expires at 20_000
+    await limiter.consume("loginIp", "k2", { limit: 1, windowMs: 60_000 }); // expires at 70_000
+
+    // Flood with unseen key k3 while k1 and k2 are still active -> fails closed with earliest expiry (20_000)
+    const floodRes = await limiter.consume("loginIp", "k3", { limit: 1, windowMs: 60_000 });
+    expect(floodRes.allowed).toBe(false);
+    expect(floodRes.resetAtMs).toBe(20_000);
+    expect(floodRes.retryAfterSeconds).toBe(10);
+
+    const k1StillBlocked = await limiter.consume("loginIp", "k1", { limit: 1, windowMs: 10_000 });
+    expect(k1StillBlocked.allowed).toBe(false);
+
+    // At exact expiry boundary (now === 20_000), k1 is swept and k4 is admitted cleanly
+    now = 20_000;
+    const k4AfterExpiry = await limiter.consume("loginIp", "k4", { limit: 1, windowMs: 60_000 });
+    expect(k4AfterExpiry.allowed).toBe(true);
+  });
+});
+
+describe("UpstashRateLimiter identifier encoding, bounds & retryAfter clamping (F05d, F05e, F24)", () => {
+  it("encodes bucket and key cleanly without delimiter collision and clamps minimum retryAfterSeconds", async () => {
+    const seenIds: string[] = [];
     const limiter = new UpstashRateLimiter({
-      executeLimit: async () => ({ success: false, limit: 5, remaining: -1, reset: 100 }),
+      executeLimit: async (identifier) => {
+        seenIds.push(identifier);
+        return { success: false, limit: 5, remaining: -1, reset: 100 };
+      },
       now: () => 500,
     });
-    const res = await limiter.consume("b", "k", { limit: 5, windowMs: 1000 });
-    expect(res.allowed).toBe(false);
-    expect(res.remaining).toBe(0);
-    expect(res.retryAfterSeconds).toBe(1);
+
+    const r1 = await limiter.consume("a", "b:c", { limit: 5, windowMs: 1000 });
+    const r2 = await limiter.consume("a:b", "c", { limit: 5, windowMs: 1000 });
+
+    expect(seenIds.at(0)).not.toBe(seenIds.at(1));
+    expect(r1.allowed).toBe(false);
+    expect(r1.remaining).toBe(0);
+    expect(r1.retryAfterSeconds).toBe(1);
+    expect(r2.allowed).toBe(false);
+    expect(MAX_CACHED_UPSTASH_LIMITERS).toBe(64);
   });
 
   it("requires url and token when executeLimit is not injected", () => {

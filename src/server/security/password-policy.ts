@@ -15,102 +15,192 @@ export type PasswordPolicyResult =
   | { valid: true }
   | { valid: false; reasons: PasswordPolicyViolation[] };
 
-// Curated subset of high-frequency breached & dictionary passwords (12+ chars & common stems)
-const BREACHED_PASSWORD_STEMS = new Set([
+const UNICODE_FORMAT_RE = /\p{Cf}/u;
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+// Curated root stems from top breached-password corpuses (checked after NFKC + digit/punct stripping)
+const BREACHED_ROOT_STEMS = new Set([
   "password",
-  "password123",
-  "password1234",
-  "password12345",
-  "password123456",
-  "123456789012",
-  "1234567890123",
-  "qwertyuiopas",
-  "qwerty123456",
-  "letmein12345",
-  "welcome12345",
-  "admin1234567",
+  "passw0rd",
+  "p@ssword",
+  "p@ssw0rd",
+  "qwerty",
+  "qwertyuiop",
+  "asdfgh",
+  "asdfghjkl",
+  "zxcvbn",
+  "zxcvbnm",
+  "welcome",
+  "letmein",
+  "admin",
   "administrator",
+  "root",
+  "superuser",
   "sentineldesk",
-  "changeme1234",
-  "iloveyou1234",
-  "football1234",
-  "trustno12345",
-  "abc123456789",
-  "aaaaaaaaaaaa",
-  "000000000000",
-  "111111111111",
-  "p@ssw0rd1234",
-  "passw0rd1234",
-  "security1234",
+  "changeme",
+  "iloveyou",
+  "football",
+  "baseball",
+  "basketball",
+  "soccer",
+  "trustno",
+  "dragon",
+  "monkey",
+  "sunshine",
+  "princess",
+  "shadow",
+  "master",
+  "superman",
+  "batman",
+  "pokemon",
+  "starwars",
+  "freedom",
+  "whatever",
+  "charlie",
+  "michael",
+  "jessica",
+  "ashley",
+  "daniel",
+  "andrew",
+  "joshua",
+  "matthew",
+  "nicole",
+  "jennifer",
+  "amanda",
+  "thomas",
+  "robert",
+  "jordan",
+  "hunter",
+  "killer",
+  "pepper",
+  "ginger",
+  "summer",
+  "winter",
+  "spring",
+  "autumn",
+  "orange",
+  "purple",
+  "yellow",
+  "silver",
+  "golden",
+  "diamond",
+  "secret",
+  "security",
+  "secure",
+  "access",
+  "default",
+  "testing",
+  "testuser",
+  "guest",
+  "sample",
+  "demo",
+  "qwertyasdf",
+  "qazwsx",
+  "qazwsxedc",
+  "abc",
+  "abcd",
+  "abcdef",
+  "abcdefg",
+  "abcdefgh",
+  "thailand",
+  "bangkok",
+  "sawasdee",
 ]);
 
-function hasControlCharacter(value: string): boolean {
+const BREACHED_NUMERIC_SEQUENCES = new Set([
+  "123456789012",
+  "1234567890123",
+  "012345678901",
+  "987654321098",
+  "123456123456",
+  "123123123123",
+  "111222333444",
+]);
+
+function hasControlOrFormatCharacter(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if ((code >= 0x00 && code <= 0x1f) || code === 0x7f) {
+    if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
       return true;
     }
   }
-  return false;
+  return UNICODE_FORMAT_RE.test(value);
+}
+
+function countGraphemes(value: string): number {
+  let count = 0;
+  for (const _segment of GRAPHEME_SEGMENTER.segment(value)) {
+    count += 1;
+  }
+  return count;
 }
 
 function normalizeForBreachCheck(password: string): string {
   return password
+    .normalize("NFKC")
     .trim()
     .toLowerCase()
     .replace(/[\s_.-]+/g, "");
+}
+
+function extractRootStem(normalized: string): string {
+  return normalized.replace(/^[0-9!@#$%^&*?+=~]+/, "").replace(/[0-9!@#$%^&*?+=~]+$/, "");
 }
 
 export function validatePasswordPolicy(
   password: string,
   context?: { email?: string; displayName?: string },
 ): PasswordPolicyResult {
-  const reasons: PasswordPolicyViolation[] = [];
-  const charCount = Array.from(password).length;
+  const reasons = new Set<PasswordPolicyViolation>();
+  const graphemeCount = countGraphemes(password);
   const byteLength = Buffer.byteLength(password, "utf8");
 
-  if (charCount < MIN_PASSWORD_LENGTH) {
-    reasons.push("TOO_SHORT");
+  if (graphemeCount < MIN_PASSWORD_LENGTH) {
+    reasons.add("TOO_SHORT");
   }
   if (byteLength > MAX_PASSWORD_BYTES) {
-    reasons.push("TOO_LONG");
+    reasons.add("TOO_LONG");
   }
   if (password.trim().length === 0) {
-    reasons.push("WHITESPACE_ONLY");
+    reasons.add("WHITESPACE_ONLY");
   }
-  if (hasControlCharacter(password)) {
-    reasons.push("CONTAINS_CONTROL_CHAR");
+  if (hasControlOrFormatCharacter(password)) {
+    reasons.add("CONTAINS_CONTROL_CHAR");
   }
 
   const normalized = normalizeForBreachCheck(password);
-  const strippedTrailingDigitsAndSymbols = normalized.replace(/[0-9!@#$%^&*]+$/, "");
+  const rootStem = extractRootStem(normalized);
+  const uniqueChars = new Set(Array.from(normalized));
+
   if (
-    BREACHED_PASSWORD_STEMS.has(normalized) ||
-    BREACHED_PASSWORD_STEMS.has(strippedTrailingDigitsAndSymbols)
+    (normalized.length > 0 && uniqueChars.size <= 2) ||
+    BREACHED_NUMERIC_SEQUENCES.has(normalized) ||
+    BREACHED_ROOT_STEMS.has(normalized) ||
+    (rootStem.length > 0 && BREACHED_ROOT_STEMS.has(rootStem))
   ) {
-    reasons.push("COMMON_OR_BREACHED");
+    reasons.add("COMMON_OR_BREACHED");
   }
 
-  const lowerPassword = password.toLowerCase();
+  const nfkcLower = password.normalize("NFKC").toLowerCase();
   if (context?.email) {
-    const emailLower = context.email.trim().toLowerCase();
+    const emailLower = context.email.normalize("NFKC").trim().toLowerCase();
     const localPart = emailLower.split("@").at(0) ?? "";
     if (
-      (emailLower.length >= 4 && lowerPassword.includes(emailLower)) ||
-      (localPart.length >= 4 && lowerPassword.includes(localPart))
+      (emailLower.length >= 4 && nfkcLower.includes(emailLower)) ||
+      (localPart.length >= 4 && nfkcLower.includes(localPart))
     ) {
-      reasons.push("CONTAINS_USER_CONTEXT");
+      reasons.add("CONTAINS_USER_CONTEXT");
     }
   }
   if (context?.displayName) {
-    const nameToken = context.displayName.trim().toLowerCase();
-    if (nameToken.length >= 4 && lowerPassword.includes(nameToken)) {
-      reasons.push("CONTAINS_USER_CONTEXT");
+    const nameToken = context.displayName.normalize("NFKC").trim().toLowerCase();
+    if (nameToken.length >= 4 && nfkcLower.includes(nameToken)) {
+      reasons.add("CONTAINS_USER_CONTEXT");
     }
   }
 
-  if (reasons.length > 0) {
-    return { valid: false, reasons };
+  if (reasons.size > 0) {
+    return { valid: false, reasons: [...reasons] };
   }
   return { valid: true };
 }

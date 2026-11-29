@@ -3,6 +3,7 @@ import "server-only";
 export const DEFAULT_REDIRECT_PATH = "/en/app";
 
 const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const DISALLOWED_DEST_RE = /^\/(?:api(?:\/|$)|_next(?:\/|$)|(?:(?:en|th)\/)?auth(?:\/|$))/i;
 const DUMMY_ORIGIN = "https://sentineldesk.invalid";
 
 function hasControlChar(value: string): boolean {
@@ -15,18 +16,22 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+function isValidSinglePathState(value: string): boolean {
+  return (
+    !hasControlChar(value) &&
+    !value.includes("\\") &&
+    value.startsWith("/") &&
+    !value.includes("//") &&
+    !value.startsWith("/@") &&
+    !SCHEME_PREFIX_RE.test(value) &&
+    !SCHEME_PREFIX_RE.test(value.slice(1))
+  );
+}
+
 function isSafeDecodedPath(pathSegment: string): boolean {
   let current = pathSegment;
   for (let round = 0; round < 3; round++) {
-    if (
-      hasControlChar(current) ||
-      current.includes("\\") ||
-      !current.startsWith("/") ||
-      current.startsWith("//") ||
-      current.startsWith("/@") ||
-      SCHEME_PREFIX_RE.test(current) ||
-      SCHEME_PREFIX_RE.test(current.slice(1))
-    ) {
+    if (!isValidSinglePathState(current)) {
       return false;
     }
     try {
@@ -39,13 +44,25 @@ function isSafeDecodedPath(pathSegment: string): boolean {
       return false;
     }
   }
-  return (
-    !hasControlChar(current) &&
-    !current.includes("\\") &&
-    current.startsWith("/") &&
-    !current.startsWith("//") &&
-    !current.startsWith("/@")
-  );
+
+  if (!isValidSinglePathState(current)) {
+    return false;
+  }
+
+  // Fail closed if path still changes after 3 decode rounds (4x+ obfuscation)
+  try {
+    if (decodeURIComponent(current) !== current) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  if (DISALLOWED_DEST_RE.test(current)) {
+    return false;
+  }
+
+  return true;
 }
 
 function trySanitizeSingle(raw: string | null | undefined): string | null {
@@ -57,13 +74,7 @@ function trySanitizeSingle(raw: string | null | undefined): string | null {
   }
 
   const trimmed = raw.trim();
-  if (
-    trimmed.length === 0 ||
-    !trimmed.startsWith("/") ||
-    trimmed.startsWith("//") ||
-    trimmed.startsWith("/@") ||
-    SCHEME_PREFIX_RE.test(trimmed)
-  ) {
+  if (trimmed.length === 0 || !isValidSinglePathState(trimmed)) {
     return null;
   }
 

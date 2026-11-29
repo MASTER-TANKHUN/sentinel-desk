@@ -5,6 +5,33 @@ import { timingSafeEqualHex } from "./hkdf";
 export const AUDIT_SHARD_COUNT = 16;
 export const AUDIT_GENESIS_HASH = "0".repeat(64);
 
+export type AuditSignatureDomain = "entry" | "checkpoint";
+
+const MAX_CANONICAL_DEPTH = 32;
+const LOWERCASE_SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const STRICT_BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+const CRITICAL_EVENT_PREFIXES = [
+  "admin.",
+  "auth.mfa.",
+  "auth.password.",
+  "user.delete",
+  "api_token.",
+] as const;
+
+const CRITICAL_EVENT_EXACT = new Set([
+  "auth.refresh.replay_detected",
+  "auth.token_family.revoked",
+  "finding.evidence.reveal",
+]);
+
+export function isCriticalAuditEvent(eventType: string): boolean {
+  if (CRITICAL_EVENT_EXACT.has(eventType)) {
+    return true;
+  }
+  return CRITICAL_EVENT_PREFIXES.some((prefix) => eventType.startsWith(prefix));
+}
+
 function normalizePem(raw: string): string {
   return raw.replace(/\\n/g, "\n").trim();
 }
@@ -23,31 +50,66 @@ export function computeAuditKeyVersion(publicPemRaw: string): string {
   return `ec-p256-${fingerprint}`;
 }
 
-function canonicalizeValue(value: unknown): unknown {
-  if (value === null || typeof value !== "object") {
+function canonicalizeValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (depth > MAX_CANONICAL_DEPTH) {
+    throw new Error(`Maximum canonical JSON depth (${MAX_CANONICAL_DEPTH}) exceeded.`);
+  }
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
     return value;
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => canonicalizeValue(item));
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new Error("Non-finite numbers (NaN/Infinity) are forbidden in canonical audit JSON.");
+    }
+    return Object.is(value, -0) ? 0 : value;
   }
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (typeof value !== "object") {
+    throw new Error(`Unsupported value type in canonical audit JSON: ${typeof value}`);
+  }
 
-  const sorted: Record<string, unknown> = Object.create(null);
-  for (const [k, v] of entries) {
-    Object.defineProperty(sorted, k, {
-      value: canonicalizeValue(v),
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+  if (seen.has(value)) {
+    throw new Error("Circular reference detected in canonical audit JSON.");
   }
-  return sorted;
+
+  // Respect toJSON() (Date, URL, Firestore Timestamp) before plain-object traversal
+  const maybeToJson = (value as { toJSON?: unknown }).toJSON;
+  if (typeof maybeToJson === "function") {
+    seen.add(value);
+    try {
+      const serialized = (maybeToJson as () => unknown).call(value);
+      return canonicalizeValue(serialized, depth + 1, seen);
+    } finally {
+      seen.delete(value);
+    }
+  }
+
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => canonicalizeValue(item, depth + 1, seen));
+    }
+
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+    const sorted: Record<string, unknown> = Object.create(null);
+    for (const [k, v] of entries) {
+      Object.defineProperty(sorted, k, {
+        value: canonicalizeValue(v, depth + 1, seen),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return sorted;
+  } finally {
+    seen.delete(value);
+  }
 }
 
 export function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalizeValue(value));
+  return JSON.stringify(canonicalizeValue(value, 0, new WeakSet<object>()));
 }
 
 export interface AuditHashPayload {
@@ -60,6 +122,7 @@ export interface AuditHashPayload {
   targetId: string;
   outcome: "success" | "failure" | "denied";
   ipHash: string;
+  userAgentSummary: string;
   requestId: string;
   createdAt: string;
   metadata: Record<string, unknown>;
@@ -82,6 +145,7 @@ export function computeAuditEntryHash(payload: AuditHashPayload): string {
     targetId: payload.targetId,
     outcome: payload.outcome,
     ipHash: payload.ipHash,
+    userAgentSummary: payload.userAgentSummary,
     requestId: payload.requestId,
     createdAt: payload.createdAt,
     metadata: payload.metadata,
@@ -89,17 +153,25 @@ export function computeAuditEntryHash(payload: AuditHashPayload): string {
   return crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
+function buildDomainSigningBytes(hashHex: string, domain: AuditSignatureDomain): Buffer {
+  return Buffer.from(`sentineldesk:audit-${domain}:v1:${hashHex}`, "utf8");
+}
+
 export function signAuditHash(
   entryHashHex: string,
   privateKeyPemRaw: string,
+  domain: AuditSignatureDomain = "entry",
 ): { signature: string; keyVersion: string } {
+  if (!LOWERCASE_SHA256_HEX_RE.test(entryHashHex)) {
+    throw new Error("Audit hash to sign must be a 64-character lowercase SHA-256 hex digest.");
+  }
   const privateKey = crypto.createPrivateKey(normalizePem(privateKeyPemRaw));
   assertEcP256Key(privateKey, "Audit private key");
   const publicKey = crypto.createPublicKey(privateKey);
   const der = publicKey.export({ type: "spki", format: "der" }) as Buffer;
   const keyVersion = `ec-p256-${crypto.createHash("sha256").update(der).digest("hex").slice(0, 16)}`;
 
-  const sig = crypto.sign("sha256", Buffer.from(entryHashHex, "utf8"), privateKey);
+  const sig = crypto.sign("sha256", buildDomainSigningBytes(entryHashHex, domain), privateKey);
   return {
     signature: sig.toString("base64url"),
     keyVersion,
@@ -150,14 +222,24 @@ export function verifyAuditHashSignature(
   signatureBase64Url: string,
   keyVersion: string,
   keyRing: ReadonlyMap<string, crypto.KeyObject>,
+  domain: AuditSignatureDomain = "entry",
 ): boolean {
   const publicKey = keyRing.get(keyVersion);
-  if (!publicKey || signatureBase64Url.length === 0) {
+  if (
+    !publicKey ||
+    !LOWERCASE_SHA256_HEX_RE.test(entryHashHex) ||
+    !STRICT_BASE64URL_RE.test(signatureBase64Url)
+  ) {
     return false;
   }
   try {
     const sigBuf = Buffer.from(signatureBase64Url, "base64url");
-    return crypto.verify("sha256", Buffer.from(entryHashHex, "utf8"), publicKey, sigBuf);
+    return crypto.verify(
+      "sha256",
+      buildDomainSigningBytes(entryHashHex, domain),
+      publicKey,
+      sigBuf,
+    );
   } catch {
     return false;
   }
@@ -169,10 +251,19 @@ export function selectAuditShard(input: {
   requestId: string;
 }): number {
   const uid = input.actorUid?.trim();
-  const isAuthenticated = Boolean(uid) && uid !== "anonymous" && uid !== "unauthenticated";
+  const lowerUid = uid?.toLowerCase();
+  const isAuthenticated =
+    Boolean(uid) && lowerUid !== "anonymous" && lowerUid !== "unauthenticated";
   const shardKey = isAuthenticated ? `actor:${uid}` : `unauth:${input.ipHash}:${input.requestId}`;
   const digest = crypto.createHash("sha256").update(shardKey, "utf8").digest();
   return (digest.at(0) ?? 0) % AUDIT_SHARD_COUNT;
+}
+
+export interface VerifyShardChainOptions {
+  anchorPrevHash?: string;
+  expectedShard?: number;
+  expectedStartSeq?: number;
+  requiresSignature?: (eventType: string) => boolean;
 }
 
 export type VerifyShardChainResult =
@@ -182,24 +273,48 @@ export type VerifyShardChainResult =
 export function verifyAuditShardChain(
   entries: readonly SignedAuditEntry[],
   keyRing: ReadonlyMap<string, crypto.KeyObject>,
-  anchorPrevHash: string = AUDIT_GENESIS_HASH,
+  options: VerifyShardChainOptions = {},
 ): VerifyShardChainResult {
+  const anchorPrevHash = options.anchorPrevHash ?? AUDIT_GENESIS_HASH;
+  const requiresSignature = options.requiresSignature ?? isCriticalAuditEvent;
+
   let expectedPrevHash = anchorPrevHash;
-  let expectedSeq: number | null = null;
+  let expectedSeq: number | null =
+    options.expectedStartSeq ?? (anchorPrevHash === AUDIT_GENESIS_HASH ? 1 : null);
+  let lockedShard: number | null = options.expectedShard ?? null;
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries.at(i);
     if (!entry) {
-      continue;
+      return { valid: false, failedIndex: i, reason: "MISSING_ENTRY" };
     }
 
+    if (
+      !Number.isInteger(entry.shard) ||
+      entry.shard < 0 ||
+      entry.shard >= AUDIT_SHARD_COUNT ||
+      (lockedShard !== null && entry.shard !== lockedShard)
+    ) {
+      return { valid: false, failedIndex: i, reason: "SHARD_MISMATCH" };
+    }
+    lockedShard = entry.shard;
+
     if (expectedSeq === null) {
-      if (!Number.isInteger(entry.seq) || entry.seq < 1) {
+      if (!Number.isSafeInteger(entry.seq) || entry.seq < 1) {
         return { valid: false, failedIndex: i, reason: "INVALID_INITIAL_SEQ" };
       }
       expectedSeq = entry.seq;
+    } else if (i === 0 && entry.seq !== expectedSeq) {
+      return { valid: false, failedIndex: i, reason: "INVALID_INITIAL_SEQ" };
     } else if (entry.seq !== expectedSeq) {
       return { valid: false, failedIndex: i, reason: "NON_MONOTONIC_SEQ" };
+    }
+
+    if (
+      !LOWERCASE_SHA256_HEX_RE.test(entry.prevHash) ||
+      !LOWERCASE_SHA256_HEX_RE.test(entry.entryHash)
+    ) {
+      return { valid: false, failedIndex: i, reason: "INVALID_HASH_FORMAT" };
     }
 
     if (!timingSafeEqualHex(entry.prevHash, expectedPrevHash)) {
@@ -211,11 +326,23 @@ export function verifyAuditShardChain(
       return { valid: false, failedIndex: i, reason: "ENTRY_HASH_MISMATCH" };
     }
 
-    if (entry.signature !== undefined || entry.keyVersion !== undefined) {
+    const mustSign = requiresSignature(entry.eventType);
+    const hasSigField = entry.signature !== undefined || entry.keyVersion !== undefined;
+    if (mustSign && !hasSigField) {
+      return { valid: false, failedIndex: i, reason: "MISSING_REQUIRED_SIGNATURE" };
+    }
+
+    if (mustSign || hasSigField) {
       if (
         !entry.signature ||
         !entry.keyVersion ||
-        !verifyAuditHashSignature(entry.entryHash, entry.signature, entry.keyVersion, keyRing)
+        !verifyAuditHashSignature(
+          entry.entryHash,
+          entry.signature,
+          entry.keyVersion,
+          keyRing,
+          "entry",
+        )
       ) {
         return { valid: false, failedIndex: i, reason: "INVALID_ECDSA_SIGNATURE" };
       }

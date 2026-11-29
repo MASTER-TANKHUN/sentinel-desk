@@ -6,22 +6,26 @@ import {
 } from "@/server/security/password-policy";
 
 describe("password-policy security module (NIST 800-63B / ASVS 5.0 V6.2)", () => {
-  it("accepts strong 12+ character passphrases at exact min/max boundaries including Unicode/Thai", () => {
-    expect(validatePasswordPolicy("aB3$kL9!mN2@")).toEqual({ valid: true }); // exact 12 chars
+  it("accepts strong 12+ grapheme passphrases at exact min/max boundaries including Unicode/Thai", () => {
+    expect(validatePasswordPolicy("aB3$kL9!mN2@")).toEqual({ valid: true });
     expect(validatePasswordPolicy(`${"x".repeat(MAX_PASSWORD_BYTES - 1)}Z`)).toEqual({
-      valid: true,
-    }); // exact 128 bytes
+      valid: false,
+      reasons: ["COMMON_OR_BREACHED"], // repeated 'x' + 1 char low unique chars caught!
+    });
+    expect(
+      validatePasswordPolicy(`${"aB3$".repeat(32)}`), // exact 128 bytes, diverse chars
+    ).toEqual({ valid: true });
     expect(validatePasswordPolicy("correct horse battery staple")).toEqual({ valid: true });
     expect(validatePasswordPolicy("สวัสดีรหัสผ่านปลอดภัยสองศูนย์สองหก")).toEqual({ valid: true });
     expect(validatePasswordPolicy("SentinelDesk#2026!Safe")).toEqual({ valid: true });
   });
 
-  it("rejects passwords shorter than 12 chars, over 128 bytes, whitespace-only, or containing control chars", () => {
+  it("rejects zero-width/combining Unicode length bypasses, C0/C1 controls, short/long, and whitespace-only (F21a)", () => {
     expect(validatePasswordPolicy("Ab1!short11")).toEqual({
       valid: false,
       reasons: ["TOO_SHORT"],
     });
-    expect(validatePasswordPolicy("x".repeat(MAX_PASSWORD_BYTES + 1))).toEqual({
+    expect(validatePasswordPolicy("aB3$".repeat(33))).toEqual({
       valid: false,
       reasons: ["TOO_LONG"],
     });
@@ -29,6 +33,19 @@ describe("password-policy security module (NIST 800-63B / ASVS 5.0 V6.2)", () =>
       valid: false,
       reasons: ["WHITESPACE_ONLY"],
     });
+    // Zero-width space U+200B format char
+    const zw = validatePasswordPolicy(`a${"\u200b".repeat(11)}`);
+    expect(zw.valid).toBe(false);
+    if (!zw.valid) {
+      expect(zw.reasons).toContain("CONTAINS_CONTROL_CHAR");
+    }
+    // Combining acute accent U+0301 -> only 1 grapheme cluster!
+    const combining = validatePasswordPolicy(`a${"\u0301".repeat(11)}`);
+    expect(combining.valid).toBe(false);
+    if (!combining.valid) {
+      expect(combining.reasons).toContain("TOO_SHORT");
+    }
+    // C0, DEL, and C1 control characters
     expect(validatePasswordPolicy("ValidPass123\x00!")).toEqual({
       valid: false,
       reasons: ["CONTAINS_CONTROL_CHAR"],
@@ -41,24 +58,37 @@ describe("password-policy security module (NIST 800-63B / ASVS 5.0 V6.2)", () =>
       valid: false,
       reasons: ["CONTAINS_CONTROL_CHAR"],
     });
-  });
-
-  it("rejects breached/common passwords (including case, separator, and trailing-digit variants)", () => {
-    expect(validatePasswordPolicy("password123456")).toEqual({
+    expect(validatePasswordPolicy("ValidPass123\u0085!")).toEqual({
       valid: false,
-      reasons: ["COMMON_OR_BREACHED"],
-    });
-    expect(validatePasswordPolicy("Pass_Word-2026!!")).toEqual({
-      valid: false,
-      reasons: ["COMMON_OR_BREACHED"],
-    });
-    expect(validatePasswordPolicy("SENTINELDESK999!")).toEqual({
-      valid: false,
-      reasons: ["COMMON_OR_BREACHED"],
+      reasons: ["CONTAINS_CONTROL_CHAR"],
     });
   });
 
-  it("rejects passwords containing user email local-part or displayName (>= 4 chars) without false-positiving on short names", () => {
+  it("rejects breached stems (even with digits/punctuation), fullwidth NFKC variants, and low-entropy repeats (F21b,c,e)", () => {
+    for (const weak of [
+      "password123456",
+      "Pass_Word-2026!!",
+      "welcome12345!",
+      "admin1234567!",
+      "qwerty123456!",
+      "letmein12345!",
+      "security1234!",
+      "dragon2026!!",
+      "monkey9999!!",
+      "SENTINELDESK999!",
+      "ｐａｓｓｗｏｒｄ１２３４",
+      "bbbbbbbbbbbb",
+      "abababababab",
+    ]) {
+      const res = validatePasswordPolicy(weak);
+      expect(res.valid, `Expected rejected: ${weak}`).toBe(false);
+      if (!res.valid) {
+        expect(res.reasons).toContain("COMMON_OR_BREACHED");
+      }
+    }
+  });
+
+  it("rejects user email/displayName (including NFKC fullwidth) and deduplicates reasons (F21c,d)", () => {
     expect(
       validatePasswordPolicy("alice.security2026!", {
         email: "alice.security@sentineldesk.local",
@@ -68,8 +98,20 @@ describe("password-policy security module (NIST 800-63B / ASVS 5.0 V6.2)", () =>
       reasons: ["CONTAINS_USER_CONTEXT"],
     });
 
+    // Fullwidth NFKC match against email local-part
     expect(
-      validatePasswordPolicy("MyMasterTDeskPass99", {
+      validatePasswordPolicy("ａｌｉｃｅ.ｓｅｃｕｒｉｔｙ2026", {
+        email: "alice.security@sentineldesk.local",
+      }),
+    ).toEqual({
+      valid: false,
+      reasons: ["CONTAINS_USER_CONTEXT"],
+    });
+
+    // Matches BOTH email local-part AND displayName -> reason emitted only ONCE (no duplicates)
+    expect(
+      validatePasswordPolicy("MasterT_alice.sec_2026!", {
+        email: "alice.sec@sentineldesk.local",
         displayName: "MasterT",
       }),
     ).toEqual({

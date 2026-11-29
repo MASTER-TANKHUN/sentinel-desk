@@ -1,6 +1,6 @@
 import "server-only";
 import crypto from "node:crypto";
-import type { KmsProvider } from "./kms";
+import { decodeStrictBase64Url, type KmsProvider } from "./kms";
 
 export const CURRENT_AAD_SCHEMA_VERSION = "v1" as const;
 
@@ -21,6 +21,19 @@ const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]{1,128}$/;
 function assertAadSegment(label: string, value: string): void {
   if (!SAFE_SEGMENT_RE.test(value)) {
     throw new Error(`Invalid AAD segment for ${label}.`);
+  }
+}
+
+function assertValidAad(aad: string, expectedVersion: string): void {
+  const segments = aad.split(":");
+  if (segments.length < 3 || segments.at(0) !== expectedVersion) {
+    throw new Error("Invalid AAD format or aadSchemaVersion prefix.");
+  }
+  for (let i = 1; i < segments.length; i++) {
+    const seg = segments.at(i);
+    if (!seg || !SAFE_SEGMENT_RE.test(seg)) {
+      throw new Error("Invalid AAD segment.");
+    }
   }
 }
 
@@ -50,9 +63,7 @@ export async function encryptEnvelope(
   aad: string,
   kms: KmsProvider,
 ): Promise<EnvelopeCiphertext> {
-  if (!aad.startsWith(`${CURRENT_AAD_SCHEMA_VERSION}:`)) {
-    throw new Error("AAD must start with canonical aadSchemaVersion prefix.");
-  }
+  assertValidAad(aad, CURRENT_AAD_SCHEMA_VERSION);
 
   const dek = crypto.randomBytes(DEK_BYTES);
   const iv = crypto.randomBytes(IV_BYTES);
@@ -84,13 +95,11 @@ export async function decryptEnvelope(
   if (envelope.aadSchemaVersion !== CURRENT_AAD_SCHEMA_VERSION) {
     throw new Error(`Unsupported aadSchemaVersion: ${envelope.aadSchemaVersion}`);
   }
-  if (!expectedAad.startsWith(`${envelope.aadSchemaVersion}:`)) {
-    throw new Error("Expected AAD schema version mismatch.");
-  }
+  assertValidAad(expectedAad, envelope.aadSchemaVersion);
 
-  const iv = Buffer.from(envelope.iv, "base64url");
-  const tag = Buffer.from(envelope.tag, "base64url");
-  const ciphertext = Buffer.from(envelope.ciphertext, "base64url");
+  const iv = decodeStrictBase64Url(envelope.iv, "iv");
+  const tag = decodeStrictBase64Url(envelope.tag, "tag");
+  const ciphertext = decodeStrictBase64Url(envelope.ciphertext, "ciphertext", true);
 
   if (iv.length !== IV_BYTES) {
     throw new Error("Invalid envelope IV length.");

@@ -40,10 +40,19 @@ describe("ip security module", () => {
       expect(extractClientIp({}, { mode: "vercel" })).toBe("unknown");
     });
 
-    it("parses x-forwarded-for right-to-left only when socketIp is trusted and handles missing/malformed/all-trusted XFF", () => {
+    it("canonicalizes IPv4-mapped IPv6 sockets and uppercase/uncompressed IPv6 hops in whitelist mode (F10a)", () => {
       const headers = new Headers({
-        "x-forwarded-for": "1.1.1.1, 203.0.113.55, 10.0.0.2",
+        "x-forwarded-for": "1.1.1.1, 203.0.113.55, 2001:0DB8:0000:0000:0000:0000:0000:0001",
       });
+      // Dual-stack Node socket reports ::ffff:10.0.0.1 while trustedProxies lists 10.0.0.1 & compressed 2001:db8::1
+      expect(
+        extractClientIp(headers, {
+          mode: "whitelist",
+          trustedProxies: ["10.0.0.1", "2001:db8::1"],
+          socketIp: "::ffff:10.0.0.1",
+        }),
+      ).toBe("203.0.113.55");
+
       // Untrusted direct caller cannot spoof XFF
       expect(
         extractClientIp(headers, {
@@ -53,16 +62,7 @@ describe("ip security module", () => {
         }),
       ).toBe("198.51.100.8");
 
-      // Trusted proxy skips rightmost trusted hop (10.0.0.2) and picks real client 203.0.113.55
-      expect(
-        extractClientIp(headers, {
-          mode: "whitelist",
-          trustedProxies: ["10.0.0.1", "10.0.0.2"],
-          socketIp: "10.0.0.1",
-        }),
-      ).toBe("203.0.113.55");
-
-      // Missing XFF -> socketIp
+      // Missing XFF -> canonicalized socketIp
       expect(
         extractClientIp(
           {},
@@ -92,7 +92,7 @@ describe("ip security module", () => {
       );
     });
 
-    it("rejects malformed, oversized, or injection header values", () => {
+    it("rejects malformed, bracketed/zoned IPv4 (F10b), oversized, or injection header values", () => {
       const headers = new Headers({
         "x-vercel-forwarded-for": "203.0.113.5; drop table",
       });
@@ -100,6 +100,10 @@ describe("ip security module", () => {
       expect(
         extractClientIp({ "x-real-ip": "a".repeat(65) }, { mode: "vercel", socketIp: "127.0.0.1" }),
       ).toBe("127.0.0.1");
+      expect(extractClientIp({ "x-real-ip": "[127.0.0.1]" }, { mode: "vercel" })).toBe("unknown");
+      expect(extractClientIp({ "x-real-ip": "127.0.0.1%garbage" }, { mode: "vercel" })).toBe(
+        "unknown",
+      );
     });
   });
 
@@ -121,12 +125,14 @@ describe("ip security module", () => {
       expect(normalizeIpForRateLimit("::1")).toBe("0000:0000:0000:0000::/64");
     });
 
-    it("returns unknown for invalid strings", () => {
+    it("returns unknown for invalid strings and bracketed/zoned IPv4 (F10b)", () => {
       expect(normalizeIpForRateLimit("")).toBe("unknown");
       expect(normalizeIpForRateLimit("   ")).toBe("unknown");
       expect(normalizeIpForRateLimit("not-an-ip")).toBe("unknown");
       expect(normalizeIpForRateLimit("999.999.999.999")).toBe("unknown");
       expect(normalizeIpForRateLimit("2001::db8::1")).toBe("unknown");
+      expect(normalizeIpForRateLimit("[127.0.0.1]")).toBe("unknown");
+      expect(normalizeIpForRateLimit("127.0.0.1%garbage")).toBe("unknown");
     });
 
     it("PBT: any two IPv6 addresses sharing the same /64 prefix normalize identically", () => {
@@ -177,9 +183,10 @@ describe("ip security module", () => {
       expect(h1).not.toBe(h3);
     });
 
-    it("throws if secretHex is shorter than 32 bytes or non-hex", () => {
-      expect(() => hashIp("127.0.0.1", "deadbeef")).toThrow(/64 hex/i);
-      expect(() => hashIp("127.0.0.1", `${TEST_SECRET}!`)).toThrow(/64 hex/i);
+    it("throws if secretHex is shorter than 32 bytes, odd-length (F22), or non-hex", () => {
+      expect(() => hashIp("127.0.0.1", "deadbeef")).toThrow(/hex/i);
+      expect(() => hashIp("127.0.0.1", `${TEST_SECRET}0`)).toThrow(/hex/i);
+      expect(() => hashIp("127.0.0.1", `${TEST_SECRET}!`)).toThrow(/hex/i);
     });
   });
 });

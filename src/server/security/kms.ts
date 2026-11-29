@@ -17,11 +17,38 @@ export interface KmsProvider {
 const DEK_LENGTH = 32;
 const WRAP_IV_LENGTH = 12;
 const WRAP_TAG_LENGTH = 16;
+const STRICT_BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const GCP_CRYPTO_KEY_RE = /^projects\/[^/]+\/locations\/[^/]+\/keyRings\/[^/]+\/cryptoKeys\/[^/]+$/;
+const GCP_VERSION_SUFFIX_RE = /^\/cryptoKeyVersions\/[1-9][0-9]*$/;
+
+export function decodeStrictBase64Url(encoded: string, label: string, allowEmpty = false): Buffer {
+  if (encoded.length === 0) {
+    if (allowEmpty) {
+      return Buffer.alloc(0);
+    }
+    throw new Error(`Invalid empty base64url for ${label}.`);
+  }
+  if (!STRICT_BASE64URL_RE.test(encoded)) {
+    throw new Error(`Invalid base64url characters in ${label}.`);
+  }
+  return Buffer.from(encoded, "base64url");
+}
+
+function assertLocalKmsAllowed(env: Readonly<Record<string, string | undefined>>): void {
+  const isVercel = env.VERCEL === "1" || Boolean(env.VERCEL_ENV);
+  const isRealProd = env.NODE_ENV === "production" && env.LOCAL_PENTEST_MODE !== "true";
+  if (isVercel || isRealProd) {
+    throw new Error(
+      "LocalKmsProvider is forbidden on Vercel or production deployments; configure KMS_PROVIDER=gcp-kms.",
+    );
+  }
+}
 
 export interface LocalKmsOptions {
   masterKeyHex: string;
   hkdfSaltHex: string;
   activeKekVersion?: string;
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 export class LocalKmsProvider implements KmsProvider {
@@ -30,10 +57,10 @@ export class LocalKmsProvider implements KmsProvider {
   private readonly hkdfSaltHex: string;
 
   constructor(options: LocalKmsOptions) {
+    assertLocalKmsAllowed(options.env ?? process.env);
     this.masterKeyHex = options.masterKeyHex;
     this.hkdfSaltHex = options.hkdfSaltHex;
     this.activeKekVersion = options.activeKekVersion ?? "v1";
-    // Validate inputs eagerly on construction
     deriveKeyFromHex(this.masterKeyHex, this.hkdfSaltHex, kekInfo(this.activeKekVersion), 32);
   }
 
@@ -57,7 +84,7 @@ export class LocalKmsProvider implements KmsProvider {
   }
 
   async unwrapKey(wrappedDek: string, kekVersion: string): Promise<Buffer> {
-    const raw = Buffer.from(wrappedDek, "base64url");
+    const raw = decodeStrictBase64Url(wrappedDek, "wrappedDek");
     if (raw.length !== WRAP_IV_LENGTH + WRAP_TAG_LENGTH + DEK_LENGTH) {
       throw new Error("Invalid wrapped DEK length.");
     }
@@ -72,6 +99,7 @@ export class LocalKmsProvider implements KmsProvider {
       decipher.setAuthTag(tag);
       const dek = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
       if (dek.length !== DEK_LENGTH) {
+        dek.fill(0);
         throw new Error("Unwrapped DEK length mismatch.");
       }
       return dek;
@@ -85,10 +113,12 @@ export interface GcpKmsClientLike {
   encrypt(request: {
     name: string;
     plaintext: Uint8Array;
+    additionalAuthenticatedData?: Uint8Array;
   }): Promise<readonly [{ name?: string | null; ciphertext?: Uint8Array | string | null }]>;
   decrypt(request: {
     name: string;
     ciphertext: Uint8Array;
+    additionalAuthenticatedData?: Uint8Array;
   }): Promise<readonly [{ plaintext?: Uint8Array | string | null }]>;
 }
 
@@ -100,15 +130,32 @@ export interface GcpKmsOptions {
 export class GcpKmsProvider implements KmsProvider {
   readonly activeKekVersion: string;
   private readonly keyResource: string;
+  private readonly kmsAad: Buffer;
   private client: GcpKmsClientLike | null;
 
   constructor(options: GcpKmsOptions) {
-    if (!options.keyResource.includes("/cryptoKeys/")) {
-      throw new Error("Invalid GCP KMS key resource path.");
+    if (!GCP_CRYPTO_KEY_RE.test(options.keyResource)) {
+      throw new Error(
+        "Invalid GCP KMS key resource path; must be a CryptoKey resource without /cryptoKeyVersions/.",
+      );
     }
     this.keyResource = options.keyResource;
     this.activeKekVersion = options.keyResource;
+    this.kmsAad = Buffer.from(`sentineldesk:dek-wrap:gcp-kms:${options.keyResource}`, "utf8");
     this.client = options.client ?? null;
+  }
+
+  private assertValidKekVersion(kekVersion: string): void {
+    if (kekVersion === this.keyResource) {
+      return;
+    }
+    if (
+      kekVersion.startsWith(this.keyResource) &&
+      GCP_VERSION_SUFFIX_RE.test(kekVersion.slice(this.keyResource.length))
+    ) {
+      return;
+    }
+    throw new Error(`Invalid kekVersion for configured GCP KMS CryptoKey: "${kekVersion}"`);
   }
 
   private getClient(): GcpKmsClientLike {
@@ -118,13 +165,17 @@ export class GcpKmsProvider implements KmsProvider {
     return this.client;
   }
 
-  async wrapKey(plaintextDek: Buffer): Promise<WrappedKeyResult> {
+  async wrapKey(plaintextDek: Buffer, kekVersion?: string): Promise<WrappedKeyResult> {
     if (plaintextDek.length !== DEK_LENGTH) {
       throw new Error(`DEK must be exactly ${DEK_LENGTH} bytes.`);
     }
+    const targetName = kekVersion ?? this.keyResource;
+    this.assertValidKekVersion(targetName);
+
     const [response] = await this.getClient().encrypt({
-      name: this.keyResource,
+      name: targetName,
       plaintext: plaintextDek,
+      additionalAuthenticatedData: this.kmsAad,
     });
     if (!response.ciphertext) {
       throw new Error("Cloud KMS encrypt returned empty ciphertext.");
@@ -136,15 +187,20 @@ export class GcpKmsProvider implements KmsProvider {
 
     return {
       wrappedDek: ctBuf.toString("base64url"),
-      kekVersion: response.name ?? this.keyResource,
+      kekVersion: response.name ?? targetName,
     };
   }
 
-  async unwrapKey(wrappedDek: string): Promise<Buffer> {
-    const ciphertext = Buffer.from(wrappedDek, "base64url");
+  async unwrapKey(wrappedDek: string, kekVersion: string): Promise<Buffer> {
+    this.assertValidKekVersion(kekVersion);
+    const ciphertext = decodeStrictBase64Url(wrappedDek, "wrappedDek");
+
+    // Per @google-cloud/kms symmetric decrypt API, `name` MUST be the CryptoKey resource;
+    // Cloud KMS resolves the exact CryptoKeyVersion from the ciphertext envelope itself.
     const [response] = await this.getClient().decrypt({
       name: this.keyResource,
       ciphertext,
+      additionalAuthenticatedData: this.kmsAad,
     });
     if (!response.plaintext) {
       throw new Error("Cloud KMS decrypt returned empty plaintext.");
@@ -154,6 +210,7 @@ export class GcpKmsProvider implements KmsProvider {
         ? Buffer.from(response.plaintext, "base64")
         : Buffer.from(response.plaintext);
     if (dek.length !== DEK_LENGTH) {
+      dek.fill(0);
       throw new Error("Cloud KMS unwrapped DEK length mismatch.");
     }
     return dek;

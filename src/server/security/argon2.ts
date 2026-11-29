@@ -1,5 +1,4 @@
 import "server-only";
-import crypto from "node:crypto";
 import { hash, verify } from "@node-rs/argon2";
 
 // Numeric constant for Argon2id (avoids TS 7 isolatedModules ambient const enum issue)
@@ -15,7 +14,27 @@ export const ARGON2_OWASP_OPTIONS = {
   outputLen: 32,
 } as const;
 
-let cachedDummyHashPromise: Promise<string> | null = null;
+// Precomputed Argon2id PHC hash of an unrecoverable 256-bit CSPRNG secret with exact OWASP params.
+// Eliminates serverless cold-start 2x timing spikes and poisoned-promise failures (F20).
+const STATIC_DUMMY_ARGON2ID_HASH =
+  "$argon2id$v=19$m=19456,t=2,p=1$EUmQGfxGFfA+mCpsZaTG1A$GBSmg9DauQL+AUr6U5487A7DGTzPtCnF1TQ2DxWRqB4";
+
+export function truncateUtf8Bytes(input: string, maxBytes: number): string {
+  if (maxBytes <= 0) {
+    return "";
+  }
+  let usedBytes = 0;
+  let result = "";
+  for (const ch of input) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (usedBytes + chBytes > maxBytes) {
+      break;
+    }
+    result += ch;
+    usedBytes += chBytes;
+  }
+  return result;
+}
 
 export async function hashPassword(password: string): Promise<string> {
   const bytes = Buffer.byteLength(password, "utf8");
@@ -25,19 +44,14 @@ export async function hashPassword(password: string): Promise<string> {
   return hash(password, ARGON2_OWASP_OPTIONS);
 }
 
-export function getDummyPasswordHash(): Promise<string> {
-  if (!cachedDummyHashPromise) {
-    const randomDummy = crypto.randomBytes(32).toString("hex");
-    cachedDummyHashPromise = hash(randomDummy, ARGON2_OWASP_OPTIONS);
-  }
-  return cachedDummyHashPromise;
+export async function getDummyPasswordHash(): Promise<string> {
+  return STATIC_DUMMY_ARGON2ID_HASH;
 }
 
 export async function verifyDummyPassword(candidate: string): Promise<false> {
-  const dummyHash = await getDummyPasswordHash();
-  const bounded = candidate.slice(0, ARGON2_MAX_PASSWORD_BYTES);
+  const bounded = truncateUtf8Bytes(candidate, ARGON2_MAX_PASSWORD_BYTES);
   try {
-    await verify(dummyHash, bounded);
+    await verify(STATIC_DUMMY_ARGON2ID_HASH, bounded);
   } catch {
     // Intentionally swallow to guarantee constant-shape dummy verification
   }

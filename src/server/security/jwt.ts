@@ -1,10 +1,15 @@
 import "server-only";
+import crypto from "node:crypto";
 import { jwtVerify, SignJWT } from "jose";
+import { isValidHexSecret32B } from "./hkdf";
 
 export const JWT_ISSUER = "sentineldesk" as const;
 export const JWT_AUDIENCE = "sentineldesk-web" as const;
 export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 export const MFA_SETUP_TOKEN_TTL_SECONDS = 10 * 60;
+export const ACCESS_TOKEN_TYP = "sd+access+jwt" as const;
+export const MFA_SETUP_TOKEN_TYP = "sd+mfa-setup+jwt" as const;
+export const MAX_JWT_LENGTH = 4096;
 
 export type UserRole = "user" | "admin";
 
@@ -26,13 +31,26 @@ export interface MfaSetupTokenClaims {
   uaHash: string;
 }
 
-const HEX_SECRET_RE = /^[0-9a-fA-F]{64,}$/;
-
-function decodeSecretKey(secretHex: string): Uint8Array {
-  if (!HEX_SECRET_RE.test(secretHex)) {
-    throw new Error("JWT secret must be at least 64 hex characters (32 bytes).");
+function deriveSigningKey(secretHex: string, domain: "access" | "mfa_setup"): Uint8Array {
+  if (!isValidHexSecret32B(secretHex)) {
+    throw new Error("JWT secret must be an even-length hex string (>= 64 hex chars).");
   }
-  return Buffer.from(secretHex, "hex");
+  return crypto
+    .createHmac("sha256", Buffer.from(secretHex, "hex"))
+    .update(`sentineldesk:jwt:${domain}`, "utf8")
+    .digest();
+}
+
+function assertValidTtl(ttlSeconds: number, maxTtl: number): void {
+  if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > maxTtl) {
+    throw new Error(`Invalid JWT ttlSeconds: must be an integer between 1 and ${maxTtl}.`);
+  }
+}
+
+function assertBoundedTokenLength(token: string): void {
+  if (token.length === 0 || token.length > MAX_JWT_LENGTH) {
+    throw new Error(`Invalid JWT token length (max ${MAX_JWT_LENGTH}).`);
+  }
 }
 
 function isNonEmptyString(v: unknown): v is string {
@@ -40,7 +58,7 @@ function isNonEmptyString(v: unknown): v is string {
 }
 
 function isValidSessionVersion(v: unknown): v is number {
-  return typeof v === "number" && Number.isInteger(v) && v >= 1;
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 }
 
 export async function signAccessToken(
@@ -48,7 +66,8 @@ export async function signAccessToken(
   secretHex: string,
   ttlSeconds = ACCESS_TOKEN_TTL_SECONDS,
 ): Promise<string> {
-  const key = decodeSecretKey(secretHex);
+  assertValidTtl(ttlSeconds, ACCESS_TOKEN_TTL_SECONDS);
+  const key = deriveSigningKey(secretHex, "access");
   const nowSec = Math.floor(Date.now() / 1000);
   return new SignJWT({
     type: "access",
@@ -59,7 +78,7 @@ export async function signAccessToken(
     sessionVersion: claims.sessionVersion,
     uaHash: claims.uaHash,
   })
-    .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+    .setProtectedHeader({ alg: "HS256", typ: ACCESS_TOKEN_TYP })
     .setIssuer(JWT_ISSUER)
     .setAudience(JWT_AUDIENCE)
     .setSubject(claims.uid)
@@ -72,17 +91,23 @@ export async function verifyAccessToken(
   token: string,
   secretHex: string,
 ): Promise<AccessTokenClaims> {
-  const key = decodeSecretKey(secretHex);
+  assertBoundedTokenLength(token);
+  const key = deriveSigningKey(secretHex, "access");
   const { payload } = await jwtVerify(token, key, {
     issuer: JWT_ISSUER,
     audience: JWT_AUDIENCE,
     algorithms: ["HS256"],
+    typ: ACCESS_TOKEN_TYP,
+    requiredClaims: ["exp", "iat", "sub"],
+    maxTokenAge: ACCESS_TOKEN_TTL_SECONDS,
   });
 
   if (payload.type !== "access") {
     throw new Error("Invalid JWT token type; expected access token.");
   }
   if (
+    typeof payload.aud !== "string" ||
+    payload.aud !== JWT_AUDIENCE ||
     !isNonEmptyString(payload.uid) ||
     payload.sub !== payload.uid ||
     !isNonEmptyString(payload.sid) ||
@@ -110,7 +135,8 @@ export async function signMfaSetupToken(
   secretHex: string,
   ttlSeconds = MFA_SETUP_TOKEN_TTL_SECONDS,
 ): Promise<string> {
-  const key = decodeSecretKey(secretHex);
+  assertValidTtl(ttlSeconds, MFA_SETUP_TOKEN_TTL_SECONDS);
+  const key = deriveSigningKey(secretHex, "mfa_setup");
   const nowSec = Math.floor(Date.now() / 1000);
   return new SignJWT({
     type: "mfa_setup",
@@ -119,7 +145,7 @@ export async function signMfaSetupToken(
     sessionVersion: claims.sessionVersion,
     uaHash: claims.uaHash,
   })
-    .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+    .setProtectedHeader({ alg: "HS256", typ: MFA_SETUP_TOKEN_TYP })
     .setIssuer(JWT_ISSUER)
     .setAudience(JWT_AUDIENCE)
     .setSubject(claims.uid)
@@ -132,17 +158,23 @@ export async function verifyMfaSetupToken(
   token: string,
   secretHex: string,
 ): Promise<MfaSetupTokenClaims> {
-  const key = decodeSecretKey(secretHex);
+  assertBoundedTokenLength(token);
+  const key = deriveSigningKey(secretHex, "mfa_setup");
   const { payload } = await jwtVerify(token, key, {
     issuer: JWT_ISSUER,
     audience: JWT_AUDIENCE,
     algorithms: ["HS256"],
+    typ: MFA_SETUP_TOKEN_TYP,
+    requiredClaims: ["exp", "iat", "sub"],
+    maxTokenAge: MFA_SETUP_TOKEN_TTL_SECONDS,
   });
 
   if (payload.type !== "mfa_setup") {
     throw new Error("Invalid JWT token type; expected mfa_setup token.");
   }
   if (
+    typeof payload.aud !== "string" ||
+    payload.aud !== JWT_AUDIENCE ||
     !isNonEmptyString(payload.uid) ||
     payload.sub !== payload.uid ||
     !isNonEmptyString(payload.sid) ||

@@ -163,14 +163,75 @@ describe("Phase 0 Smoke — Runtime, Argon2id (Node 26 LTS) & Hardened Fail-Clos
         NEXT_PUBLIC_FIREBASE_API_KEY: "AIzaFake",
       }),
     ).toThrow(/NEXT_PUBLIC_FIREBASE_/);
+
+    // F11a: Vercel preview with non-production NODE_ENV must still fail closed
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        NODE_ENV: "development",
+        VERCEL: "1",
+        VERCEL_ENV: "preview",
+        KMS_PROVIDER: "local",
+      }),
+    ).toThrow(/KMS_PROVIDER/);
+
+    // F11b: TRUST_PROXY_MODE=vercel forbidden off-Vercel in production
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        VERCEL: undefined,
+        VERCEL_ENV: undefined,
+        TRUST_PROXY_MODE: "vercel",
+      }),
+    ).toThrow(/TRUST_PROXY_MODE/);
+
+    // F11b: TRUST_PROXY_MODE=whitelist requires >= 1 valid IP in TRUST_PROXY_IPS
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        VERCEL: undefined,
+        VERCEL_ENV: undefined,
+        TRUST_PROXY_MODE: "whitelist",
+        TRUST_PROXY_IPS: "",
+      }),
+    ).toThrow(/TRUST_PROXY_IPS/);
+
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        VERCEL: undefined,
+        VERCEL_ENV: undefined,
+        TRUST_PROXY_MODE: "whitelist",
+        TRUST_PROXY_IPS: "10.0.0.1, not-an-ip",
+      }),
+    ).toThrow(/TRUST_PROXY_IPS/);
+
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        VERCEL: undefined,
+        VERCEL_ENV: undefined,
+        TRUST_PROXY_MODE: "whitelist",
+        TRUST_PROXY_IPS: "10.0.0.1, 2001:db8::1",
+      }),
+    ).not.toThrow();
   });
 
-  it("rejects reused hex secrets and invalid or mismatched ECDSA P-256 keypairs", () => {
+  it("rejects reused, odd-length hex secrets and invalid or mismatched ECDSA P-256 keypairs", () => {
     const secrets = makeDistinctHexSecrets();
     const pair = makeEcP256Pair();
     const otherPair = makeEcP256Pair();
 
     expect(() => validateServerCryptoMaterials({ ...secrets, ...pair })).not.toThrow();
+
+    // F22: odd-length 65-char hex secret must be rejected (prevents Buffer.from truncation collision)
+    expect(() =>
+      validateServerCryptoMaterials({
+        ...secrets,
+        JWT_ACCESS_SECRET: `${secrets.APP_MASTER_KEY}0`,
+        ...pair,
+      }),
+    ).toThrow(/even-length|distinct/i);
 
     expect(() =>
       validateServerCryptoMaterials({

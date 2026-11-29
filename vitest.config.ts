@@ -12,5 +12,10 @@ export default defineConfig({
     environment: "node",
     include: ["tests/unit/**/*.test.ts"],
     testTimeout: 15000,
+    server: {
+      deps: {
+        inline: ["next-intl"],
+      },
+    },
   },
 });

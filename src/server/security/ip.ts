@@ -1,6 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import net from "node:net";
+import { isValidHexSecret32B } from "./hkdf";
 
 export type TrustProxyMode = "none" | "vercel" | "whitelist";
 
@@ -11,6 +12,8 @@ export interface ExtractClientIpOptions {
 }
 
 type HeaderSource = Headers | Readonly<Record<string, string | undefined>>;
+
+const IPV6_ZONE_RE = /^[A-Za-z0-9._-]{1,32}$/;
 
 function getHeader(headers: HeaderSource, name: string): string | undefined {
   if (headers instanceof Headers) {
@@ -25,26 +28,36 @@ function getHeader(headers: HeaderSource, name: string): string | undefined {
   return undefined;
 }
 
-function stripBracketsAndZone(raw: string): string {
-  let s = raw.trim();
-  if (s.startsWith("[") && s.endsWith("]")) {
-    s = s.slice(1, -1);
-  }
-  const zoneIndex = s.indexOf("%");
-  if (zoneIndex !== -1) {
-    s = s.slice(0, zoneIndex);
-  }
-  return s;
-}
-
 function parseStrictIp(raw: string | undefined): string | null {
   if (!raw) {
     return null;
   }
-  const cleaned = stripBracketsAndZone(raw);
+  let cleaned = raw.trim();
   if (cleaned.length === 0 || cleaned.length > 64) {
     return null;
   }
+
+  // Only allow RFC 3986 brackets and RFC 6874 zone IDs on IPv6 (must contain ':')
+  if (cleaned.startsWith("[") || cleaned.endsWith("]")) {
+    if (!cleaned.startsWith("[") || !cleaned.endsWith("]")) {
+      return null;
+    }
+    cleaned = cleaned.slice(1, -1);
+    if (!cleaned.includes(":")) {
+      return null;
+    }
+  }
+
+  const zoneIndex = cleaned.indexOf("%");
+  if (zoneIndex !== -1) {
+    const addrPart = cleaned.slice(0, zoneIndex);
+    const zonePart = cleaned.slice(zoneIndex + 1);
+    if (!addrPart.includes(":") || !IPV6_ZONE_RE.test(zonePart)) {
+      return null;
+    }
+    cleaned = addrPart;
+  }
+
   const kind = net.isIP(cleaned);
   return kind === 4 || kind === 6 ? cleaned : null;
 }
@@ -110,6 +123,41 @@ function expandIpv6ToHextets(ip: string): number[] | null {
   return [...left, ...new Array<number>(missing).fill(0), ...right];
 }
 
+function unwrapMappedIpv4(hextets: readonly number[]): string | null {
+  if (
+    hextets.at(0) === 0 &&
+    hextets.at(1) === 0 &&
+    hextets.at(2) === 0 &&
+    hextets.at(3) === 0 &&
+    hextets.at(4) === 0 &&
+    hextets.at(5) === 0xffff
+  ) {
+    const hi = hextets.at(6) ?? 0;
+    const lo = hextets.at(7) ?? 0;
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return null;
+}
+
+function canonicalizeExactIp(raw: string | undefined): string | null {
+  const valid = parseStrictIp(raw);
+  if (!valid) {
+    return null;
+  }
+  if (net.isIPv4(valid)) {
+    return valid;
+  }
+  const hextets = expandIpv6ToHextets(valid);
+  if (!hextets) {
+    return null;
+  }
+  const mappedIpv4 = unwrapMappedIpv4(hextets);
+  if (mappedIpv4) {
+    return mappedIpv4;
+  }
+  return hextets.map((h) => h.toString(16).padStart(4, "0")).join(":");
+}
+
 export function normalizeIpForRateLimit(rawIp: string): string {
   const valid = parseStrictIp(rawIp);
   if (!valid) {
@@ -125,18 +173,9 @@ export function normalizeIpForRateLimit(rawIp: string): string {
     return "unknown";
   }
 
-  // Unwrap IPv4-mapped IPv6 (::ffff:0:0/96) to canonical IPv4
-  if (
-    hextets.at(0) === 0 &&
-    hextets.at(1) === 0 &&
-    hextets.at(2) === 0 &&
-    hextets.at(3) === 0 &&
-    hextets.at(4) === 0 &&
-    hextets.at(5) === 0xffff
-  ) {
-    const hi = hextets.at(6) ?? 0;
-    const lo = hextets.at(7) ?? 0;
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  const mappedIpv4 = unwrapMappedIpv4(hextets);
+  if (mappedIpv4) {
+    return mappedIpv4;
   }
 
   const prefix = hextets
@@ -147,7 +186,7 @@ export function normalizeIpForRateLimit(rawIp: string): string {
 }
 
 export function extractClientIp(headers: HeaderSource, options: ExtractClientIpOptions): string {
-  const safeSocketIp = parseStrictIp(options.socketIp);
+  const safeSocketIp = canonicalizeExactIp(options.socketIp);
 
   if (options.mode === "none") {
     return safeSocketIp ?? "unknown";
@@ -157,22 +196,22 @@ export function extractClientIp(headers: HeaderSource, options: ExtractClientIpO
     const vercelHeader = getHeader(headers, "x-vercel-forwarded-for");
     if (vercelHeader) {
       const firstEntry = vercelHeader.split(",").at(0);
-      const parsed = parseStrictIp(firstEntry);
+      const parsed = canonicalizeExactIp(firstEntry);
       if (parsed) {
         return parsed;
       }
     }
-    const realIp = parseStrictIp(getHeader(headers, "x-real-ip"));
+    const realIp = canonicalizeExactIp(getHeader(headers, "x-real-ip"));
     if (realIp) {
       return realIp;
     }
     return safeSocketIp ?? "unknown";
   }
 
-  // mode === "whitelist": right-to-left XFF parsing only when socketIp is a trusted proxy
+  // mode === "whitelist": right-to-left XFF parsing using canonicalized IPs
   const trustedSet = new Set(
     (options.trustedProxies ?? [])
-      .map((entry) => parseStrictIp(entry))
+      .map((entry) => canonicalizeExactIp(entry))
       .filter((entry): entry is string => entry !== null),
   );
 
@@ -187,7 +226,7 @@ export function extractClientIp(headers: HeaderSource, options: ExtractClientIpO
 
   const hops = xff.split(",").map((part) => part.trim());
   for (let i = hops.length - 1; i >= 0; i--) {
-    const hop = parseStrictIp(hops.at(i));
+    const hop = canonicalizeExactIp(hops.at(i));
     if (!hop) {
       return safeSocketIp;
     }
@@ -199,11 +238,9 @@ export function extractClientIp(headers: HeaderSource, options: ExtractClientIpO
   return safeSocketIp;
 }
 
-const HEX_SECRET_RE = /^[0-9a-fA-F]{64,}$/;
-
 export function hashIp(ip: string, secretHex: string): string {
-  if (!HEX_SECRET_RE.test(secretHex)) {
-    throw new Error("IP_HMAC_SECRET must be at least 64 hex characters (32 bytes).");
+  if (!isValidHexSecret32B(secretHex)) {
+    throw new Error("IP_HMAC_SECRET must be an even-length hex string (>= 64 hex chars).");
   }
   const normalized = normalizeIpForRateLimit(ip);
   return crypto

@@ -1,14 +1,17 @@
+import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
+import { proxy, config as proxyConfig } from "@/proxy";
 import {
   buildCspHeader,
   buildSecurityHeaders,
   classifyRouteZone,
   generateCspNonce,
+  mostRestrictiveZone,
   stripUntrustedRequestHeaders,
 } from "@/server/security/headers";
 
 describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", () => {
-  it("classifies public, auth, auth_token, private, and api routes accurately across en/th locales", () => {
+  it("classifies canonical, encoded, double-slash, uppercase-locale, and malformed routes fail-closed", () => {
     expect(classifyRouteZone("/")).toBe("public");
     expect(classifyRouteZone("/en")).toBe("public");
     expect(classifyRouteZone("/th")).toBe("public");
@@ -25,6 +28,17 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
     expect(classifyRouteZone("/th/auth/verify-email")).toBe("auth_token");
     expect(classifyRouteZone("/th/auth/verify-email/tok")).toBe("auth_token");
 
+    // F02 canonicalization desync defenses
+    expect(classifyRouteZone("/en//admin")).toBe("private");
+    expect(classifyRouteZone("/en/%61pp")).toBe("private");
+    expect(classifyRouteZone("/en/%61dmin")).toBe("private");
+    expect(classifyRouteZone("/en/auth/%72eset-password")).toBe("auth_token");
+    expect(classifyRouteZone("/en/auth/reset-%09password")).toBe("auth_token");
+    expect(classifyRouteZone("/EN/auth/reset-password")).toBe("auth_token");
+    expect(classifyRouteZone("/%61pi/v1/assets")).toBe("api");
+    expect(classifyRouteZone("/en/%ZZbad-encoding")).toBe("private");
+    expect(classifyRouteZone("/en/%252561dmin")).toBe("private");
+
     expect(classifyRouteZone("/en/app")).toBe("private");
     expect(classifyRouteZone("/th/app/findings/123")).toBe("private");
     expect(classifyRouteZone("/en/admin")).toBe("private");
@@ -36,31 +50,59 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
     expect(classifyRouteZone("/.well-known/security.txt")).toBe("api");
   });
 
-  it("strips spoofed identity, nonce, forwarded-host, and middleware-subrequest headers", () => {
+  it("orders route zones by strictness via mostRestrictiveZone", () => {
+    expect(mostRestrictiveZone("public", "private")).toBe("private");
+    expect(mostRestrictiveZone("auth", "auth_token")).toBe("auth_token");
+    expect(mostRestrictiveZone("private", "auth_token")).toBe("auth_token");
+    expect(mostRestrictiveZone("api", "public")).toBe("api");
+    expect(mostRestrictiveZone("public", "auth")).toBe("auth");
+  });
+
+  it("strips spoofed identity, nonce, forwarded-*, next-intl, invoke-*, nextjs-*, and middleware-* headers", () => {
     const incoming = new Headers({
       accept: "text/html",
       "x-user-id": "admin-spoof",
       "x-role": "admin",
       "x-nonce": "attacker-nonce",
       "x-forwarded-host": "evil.example",
+      "x-forwarded-proto": "http",
+      "x-forwarded-port": "8080",
+      "x-next-intl-locale": "th",
+      "x-request-id": "spoofed-req-id",
+      "content-security-policy": "default-src *",
       "x-middleware-subrequest": "src/proxy:src/proxy",
       "x-invoke-path": "/en/admin",
       "x-invoke-query": "all=1",
+      "x-invoke-status": "200",
+      "x-nextjs-rewrite": "/en/admin",
+      "x-nextjs-matched-path": "/en/admin",
       "x-middleware-override-headers": "x-role",
       "x-middleware-request-x-role": "admin",
     });
 
     const sanitized = stripUntrustedRequestHeaders(incoming);
     expect(sanitized.get("accept")).toBe("text/html");
-    expect(sanitized.get("x-user-id")).toBeNull();
-    expect(sanitized.get("x-role")).toBeNull();
-    expect(sanitized.get("x-nonce")).toBeNull();
-    expect(sanitized.get("x-forwarded-host")).toBeNull();
-    expect(sanitized.get("x-middleware-subrequest")).toBeNull();
-    expect(sanitized.get("x-invoke-path")).toBeNull();
-    expect(sanitized.get("x-invoke-query")).toBeNull();
-    expect(sanitized.get("x-middleware-override-headers")).toBeNull();
-    expect(sanitized.get("x-middleware-request-x-role")).toBeNull();
+    for (const h of [
+      "x-user-id",
+      "x-role",
+      "x-nonce",
+      "x-forwarded-host",
+      "x-forwarded-proto",
+      "x-forwarded-port",
+      "x-next-intl-locale",
+      "x-request-id",
+      "content-security-policy",
+      "x-middleware-subrequest",
+      "x-invoke-path",
+      "x-invoke-query",
+      "x-invoke-status",
+      "x-nextjs-rewrite",
+      "x-nextjs-matched-path",
+      "x-middleware-override-headers",
+      "x-middleware-request-x-role",
+    ]) {
+      expect(sanitized.get(h), `Header ${h} must be stripped`).toBeNull();
+    }
   });
 
   it("generates distinct cryptographic base64 nonces of at least 128 bits", () => {
@@ -70,7 +112,7 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
     expect(Buffer.from(n1, "base64").length).toBe(16);
   });
 
-  it("builds Split CSP policies with exact directives for public, auth, auth_token, private, api, and dev mode", () => {
+  it("builds Split CSP policies with exact directives for every zone", () => {
     const nonce = "dGVzdG5vbmNlMTIzNDU2";
 
     const publicCsp = buildCspHeader({
@@ -139,7 +181,7 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
     );
   });
 
-  it("sets exact security headers for every zone and enables HSTS only on HTTPS", () => {
+  it("sets Cache-Control: no-store, private on all nonced zones (M1 / F09) and enables HSTS only on HTTPS", () => {
     const nonce = "dGVzdG5vbmNlMTIzNDU2";
 
     const tokenHeaders = buildSecurityHeaders({
@@ -173,7 +215,75 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
       isHttps: false,
     });
     expect(localPublicHeaders.get("Referrer-Policy")).toBe("strict-origin-when-cross-origin");
-    expect(localPublicHeaders.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
+    expect(localPublicHeaders.get("Cache-Control")).toBe("no-store, private");
     expect(localPublicHeaders.get("Strict-Transport-Security")).toBeNull();
+  });
+
+  it("matches dynamic/API extension paths in proxy matcher while skipping only Next internals and anchored root static files (F03)", () => {
+    const expectedPattern =
+      "/((?!_next/static/|_next/image(?:/|$)|(?:favicon\\.ico|robots\\.txt|sitemap\\.xml)$).*)";
+    expect(proxyConfig.matcher[0]).toBe(expectedPattern);
+    const re =
+      /^\/((?!_next\/static\/|_next\/image(?:\/|$)|(?:favicon\.ico|robots\.txt|sitemap\.xml)$).*)$/;
+
+    // Must be intercepted by proxy.ts
+    for (const mustMatch of [
+      "/api/v1/assets/foo.png",
+      "/en/app/assets/host.svg",
+      "/en/auth/reset-password/tok.ico",
+      "/en/nonexistent.svg",
+      "/robots.txt/anything",
+      "/sitemap.xml/evil",
+      "/favicon.ico/evil",
+      "/en",
+      "/.well-known/security.txt",
+    ]) {
+      expect(re.test(mustMatch), `Expected proxy matcher to match: ${mustMatch}`).toBe(true);
+    }
+
+    // Must be skipped by proxy.ts
+    for (const mustSkip of [
+      "/_next/static/chunks/app.js",
+      "/_next/image?url=/a.png",
+      "/favicon.ico",
+      "/robots.txt",
+      "/sitemap.xml",
+    ]) {
+      const pathOnly = mustSkip.split("?")[0] ?? mustSkip;
+      expect(re.test(pathOnly), `Expected proxy matcher to skip: ${pathOnly}`).toBe(false);
+    }
+  });
+
+  it("prevents X-Forwarded-Host / double-slash Link poisoning and enforces post-intl zone headers in proxy() (F02, F04)", () => {
+    // X-Forwarded-Host must NOT poison Link header
+    const forgedHostReq = new NextRequest("http://localhost:3000/en", {
+      headers: {
+        "x-forwarded-host": "evil.example",
+        "x-forwarded-proto": "https",
+      },
+    });
+    const forgedHostRes = proxy(forgedHostReq);
+    expect(forgedHostRes.headers.get("link") ?? "").not.toContain("evil.example");
+    expect(forgedHostRes.headers.get("cache-control")).toBe("no-store, private");
+
+    // Double-slash //evil.example must NOT emit off-origin Link header
+    const doubleSlashReq = new NextRequest("http://localhost:3000/en//evil.example");
+    const doubleSlashRes = proxy(doubleSlashReq);
+    expect(doubleSlashRes.headers.get("link") ?? "").not.toContain("evil.example");
+
+    // Canonicalization desync paths must receive private / auth_token headers
+    const adminDoubleSlash = proxy(new NextRequest("http://localhost:3000/en//admin"));
+    expect(adminDoubleSlash.headers.get("cache-control")).toBe("no-store, private");
+
+    const encodedApp = proxy(new NextRequest("http://localhost:3000/en/%61pp"));
+    expect(encodedApp.headers.get("cache-control")).toBe("no-store, private");
+
+    const encodedReset = proxy(new NextRequest("http://localhost:3000/en/auth/%72eset-password"));
+    expect(encodedReset.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(encodedReset.headers.get("cache-control")).toBe("no-store, private");
+
+    const tabReset = proxy(new NextRequest("http://localhost:3000/en/auth/reset-%09password"));
+    expect(tabReset.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(tabReset.headers.get("cache-control")).toBe("no-store, private");
   });
 });

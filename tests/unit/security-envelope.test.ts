@@ -10,7 +10,7 @@ import {
   encryptEnvelope,
   rewrapEnvelopeDek,
 } from "@/server/security/envelope";
-import { GcpKmsProvider, LocalKmsProvider } from "@/server/security/kms";
+import { decodeStrictBase64Url, GcpKmsProvider, LocalKmsProvider } from "@/server/security/kms";
 
 const MASTER_HEX = "aa".repeat(32);
 const SALT_HEX = "bb".repeat(32);
@@ -38,6 +38,44 @@ describe("kms and envelope encryption (ADR-04)", () => {
     ).toThrow(/findingId/);
     expect(() => buildTotpAad("uid:bad")).toThrow(/uid/);
     expect(() => buildOutboxAad("")).toThrow(/outboxId/);
+  });
+
+  it("blocks LocalKmsProvider at runtime on Vercel or real production while allowing LOCAL_PENTEST_MODE (F12b)", () => {
+    expect(
+      () =>
+        new LocalKmsProvider({
+          masterKeyHex: MASTER_HEX,
+          hkdfSaltHex: SALT_HEX,
+          env: { NODE_ENV: "development", VERCEL: "1" },
+        }),
+    ).toThrow(/forbidden/i);
+
+    expect(
+      () =>
+        new LocalKmsProvider({
+          masterKeyHex: MASTER_HEX,
+          hkdfSaltHex: SALT_HEX,
+          env: { NODE_ENV: "development", VERCEL_ENV: "preview" },
+        }),
+    ).toThrow(/forbidden/i);
+
+    expect(
+      () =>
+        new LocalKmsProvider({
+          masterKeyHex: MASTER_HEX,
+          hkdfSaltHex: SALT_HEX,
+          env: { NODE_ENV: "production", LOCAL_PENTEST_MODE: "false" },
+        }),
+    ).toThrow(/forbidden/i);
+
+    expect(
+      () =>
+        new LocalKmsProvider({
+          masterKeyHex: MASTER_HEX,
+          hkdfSaltHex: SALT_HEX,
+          env: { NODE_ENV: "production", LOCAL_PENTEST_MODE: "true" },
+        }),
+    ).not.toThrow();
   });
 
   it("encrypts evidence with v1, rotates KEK to v2 via rewrapEnvelopeDek, and decrypts original plaintext", async () => {
@@ -72,7 +110,6 @@ describe("kms and envelope encryption (ADR-04)", () => {
     expect(encV2.tag).toBe(encV1.tag);
     expect(encV2.wrappedDek).not.toBe(encV1.wrappedDek);
 
-    // Explicit targetKekVersion on rewrap
     const encV3 = await rewrapEnvelopeDek(encV2, kmsV2, "v3");
     expect(encV3.kekVersion).toBe("v3");
     expect(await decryptEnvelope(encV3, aad, kmsV2)).toBe(secret);
@@ -81,7 +118,7 @@ describe("kms and envelope encryption (ADR-04)", () => {
     expect(await decryptEnvelope(encV2, aad, kmsV2)).toBe(secret);
   });
 
-  it("validates envelope schema version, AAD prefix, IV/tag lengths, DEK sizes, and fails closed on tampering", async () => {
+  it("rejects bare v1: AAD, invalid base64url characters, wrong lengths, and tampered ciphertext/tag (F12c)", async () => {
     const kms = new LocalKmsProvider({
       masterKeyHex: MASTER_HEX,
       hkdfSaltHex: SALT_HEX,
@@ -98,18 +135,24 @@ describe("kms and envelope encryption (ADR-04)", () => {
       findingId: "find-1",
     });
 
-    await expect(encryptEnvelope("data", "bad-aad-without-v1", kms)).rejects.toThrow(
-      /aadSchemaVersion/i,
-    );
+    await expect(encryptEnvelope("data", "bad-aad-without-v1", kms)).rejects.toThrow(/AAD/i);
+    await expect(encryptEnvelope("data", "v1:", kms)).rejects.toThrow(/AAD/i);
+    await expect(encryptEnvelope("data", "v1:bad$seg:id", kms)).rejects.toThrow(/AAD/i);
+    expect(() => decodeStrictBase64Url("", "iv")).toThrow(/empty base64url/i);
+    expect(decodeStrictBase64Url("", "ct", true).length).toBe(0);
+    expect(() => decodeStrictBase64Url("abc!", "iv")).toThrow(/base64url/i);
+    expect(() => decodeStrictBase64Url("!abc", "iv")).toThrow(/base64url/i);
     await expect(kms.wrapKey(Buffer.alloc(16))).rejects.toThrow(/32 bytes/i);
     await expect(kms.unwrapKey(Buffer.alloc(10).toString("base64url"), "v1")).rejects.toThrow(
       /wrapped DEK length/i,
     );
+    await expect(kms.unwrapKey("!!!invalid-base64url!!!", "v1")).rejects.toThrow(/base64url/i);
 
     const enc = await encryptEnvelope("top-secret-evidence", aadA, kms);
 
     await expect(decryptEnvelope(enc, aadB, kms)).rejects.toThrow();
-    await expect(decryptEnvelope(enc, "v2:wrong:prefix", kms)).rejects.toThrow(/schema version/i);
+    await expect(decryptEnvelope(enc, "v1:", kms)).rejects.toThrow(/AAD/i);
+    await expect(decryptEnvelope(enc, "v2:wrong:prefix", kms)).rejects.toThrow(/AAD/i);
     await expect(
       decryptEnvelope({ ...enc, aadSchemaVersion: "v2" as "v1" }, aadA, kms),
     ).rejects.toThrow(/Unsupported aadSchemaVersion/i);
@@ -117,6 +160,9 @@ describe("kms and envelope encryption (ADR-04)", () => {
       rewrapEnvelopeDek({ ...enc, aadSchemaVersion: "v2" as "v1" }, kms),
     ).rejects.toThrow(/Unsupported aadSchemaVersion/i);
 
+    await expect(decryptEnvelope({ ...enc, iv: "!!!badbase64!!!" }, aadA, kms)).rejects.toThrow(
+      /base64url/i,
+    );
     await expect(
       decryptEnvelope({ ...enc, iv: Buffer.alloc(11).toString("base64url") }, aadA, kms),
     ).rejects.toThrow(/IV length/i);
@@ -139,29 +185,52 @@ describe("kms and envelope encryption (ADR-04)", () => {
     await expect(decryptEnvelope({ ...enc, kekVersion: "v2" }, aadA, kms)).rejects.toThrow();
   });
 
-  it("supports GcpKmsProvider adapter (Uint8Array and base64 string responses) and rejects invalid responses", async () => {
-    expect(() => new GcpKmsProvider({ keyResource: "invalid-path" })).toThrow(/Invalid GCP KMS/i);
-
-    const fakeKey = crypto.randomBytes(32);
+  it("enforces strict CryptoKey path, KMS AAD, kekVersion ownership (keeping CryptoKey name on decrypt), and zeroing on error in GcpKmsProvider (F12a)", async () => {
     const keyResource = "projects/p/locations/asia-southeast1/keyRings/sd/cryptoKeys/ev";
     const keyVersionName = `${keyResource}/cryptoKeyVersions/3`;
 
+    expect(() => new GcpKmsProvider({ keyResource: "invalid-path" })).toThrow(/Invalid GCP KMS/i);
+    // Must reject /cryptoKeyVersions/ in constructor (Cloud KMS decrypt requires CryptoKey)
+    expect(() => new GcpKmsProvider({ keyResource: keyVersionName })).toThrow(/Invalid GCP KMS/i);
+
+    const fakeKey = crypto.randomBytes(32);
+    let lastEncryptName = "";
+    let lastDecryptName = "";
+    let lastEncryptAad = "";
+    let lastDecryptAad = "";
+
     const fakeClient = {
-      encrypt: async (req: { name: string; plaintext: Uint8Array }) => {
-        expect(req.name).toBe(keyResource);
+      encrypt: async (req: {
+        name: string;
+        plaintext: Uint8Array;
+        additionalAuthenticatedData?: Uint8Array;
+      }) => {
+        lastEncryptName = req.name;
+        lastEncryptAad = Buffer.from(req.additionalAuthenticatedData ?? []).toString("utf8");
         const iv = crypto.randomBytes(12);
         const cipher = crypto.createCipheriv("aes-256-gcm", fakeKey, iv);
+        if (req.additionalAuthenticatedData) {
+          cipher.setAAD(Buffer.from(req.additionalAuthenticatedData));
+        }
         const ct = Buffer.concat([cipher.update(req.plaintext), cipher.final()]);
         const tag = cipher.getAuthTag();
         return [{ name: keyVersionName, ciphertext: Buffer.concat([iv, tag, ct]) }] as const;
       },
-      decrypt: async (req: { name: string; ciphertext: Uint8Array }) => {
-        expect(req.name).toBe(keyResource);
+      decrypt: async (req: {
+        name: string;
+        ciphertext: Uint8Array;
+        additionalAuthenticatedData?: Uint8Array;
+      }) => {
+        lastDecryptName = req.name;
+        lastDecryptAad = Buffer.from(req.additionalAuthenticatedData ?? []).toString("utf8");
         const buf = Buffer.from(req.ciphertext);
         const iv = buf.subarray(0, 12);
         const tag = buf.subarray(12, 28);
         const ct = buf.subarray(28);
         const decipher = crypto.createDecipheriv("aes-256-gcm", fakeKey, iv);
+        if (req.additionalAuthenticatedData) {
+          decipher.setAAD(Buffer.from(req.additionalAuthenticatedData));
+        }
         decipher.setAuthTag(tag);
         return [{ plaintext: Buffer.concat([decipher.update(ct), decipher.final()]) }] as const;
       },
@@ -169,13 +238,39 @@ describe("kms and envelope encryption (ADR-04)", () => {
 
     const gcpKms = new GcpKmsProvider({ keyResource, client: fakeClient });
     expect(gcpKms.activeKekVersion).toBe(keyResource);
+
     const aad = buildTotpAad("uid-gcp-1");
     const enc: EnvelopeCiphertext = await encryptEnvelope("JBSWY3DPEHPK3PXP", aad, gcpKms);
     expect(enc.kekVersion).toBe(keyVersionName);
+    expect(lastEncryptName).toBe(keyResource);
+    expect(lastEncryptAad).toBe(`sentineldesk:dek-wrap:gcp-kms:${keyResource}`);
+
+    // Decrypting passes CryptoKey name (NOT version!) and validates kekVersion belongs to keyResource
     expect(await decryptEnvelope(enc, aad, gcpKms)).toBe("JBSWY3DPEHPK3PXP");
+    expect(lastDecryptName).toBe(keyResource);
+    expect(lastDecryptAad).toBe(`sentineldesk:dek-wrap:gcp-kms:${keyResource}`);
+
+    // Forged/unrelated kekVersion rejected on unwrap AND wrap
+    await expect(
+      decryptEnvelope(
+        {
+          ...enc,
+          kekVersion: "projects/other/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1",
+        },
+        aad,
+        gcpKms,
+      ),
+    ).rejects.toThrow(/kekVersion/i);
+    await expect(
+      gcpKms.wrapKey(Buffer.alloc(32, 1), "projects/other/locations/l/keyRings/r/cryptoKeys/k"),
+    ).rejects.toThrow(/kekVersion/i);
+    // Explicit valid CryptoKeyVersion target on wrap passes through
+    await gcpKms.wrapKey(Buffer.alloc(32, 2), keyVersionName);
+    expect(lastEncryptName).toBe(keyVersionName);
+
     await expect(gcpKms.wrapKey(Buffer.alloc(16))).rejects.toThrow(/32 bytes/i);
 
-    // Base64 string responses + empty/short error handling
+    // Base64 string responses + error handling + buffer zeroization
     const strClient = {
       encrypt: async () => [{ ciphertext: Buffer.alloc(32, 7).toString("base64") }] as const,
       decrypt: async () => [{ plaintext: Buffer.alloc(32, 9).toString("base64") }] as const,
@@ -183,15 +278,17 @@ describe("kms and envelope encryption (ADR-04)", () => {
     const strKms = new GcpKmsProvider({ keyResource, client: strClient });
     const wrapped = await strKms.wrapKey(Buffer.alloc(32, 1));
     expect(wrapped.kekVersion).toBe(keyResource);
-    expect((await strKms.unwrapKey(wrapped.wrappedDek)).length).toBe(32);
+    expect((await strKms.unwrapKey(wrapped.wrappedDek, wrapped.kekVersion)).length).toBe(32);
 
+    const badBuf = Buffer.alloc(10, 0xab);
     const badClient = {
       encrypt: async () => [{ ciphertext: null }] as const,
-      decrypt: async () => [{ plaintext: Buffer.alloc(10) }] as const,
+      decrypt: async () => [{ plaintext: badBuf }] as const,
     };
     const badKms = new GcpKmsProvider({ keyResource, client: badClient });
     await expect(badKms.wrapKey(Buffer.alloc(32))).rejects.toThrow(/empty ciphertext/i);
-    await expect(badKms.unwrapKey("AAAA")).rejects.toThrow(/DEK length mismatch/i);
+    await expect(badKms.unwrapKey("AAAA", keyResource)).rejects.toThrow(/DEK length mismatch/i);
+    await expect(badKms.unwrapKey("!!!bad!!!", keyResource)).rejects.toThrow(/base64url/i);
 
     const emptyDecryptKms = new GcpKmsProvider({
       keyResource,
@@ -200,10 +297,12 @@ describe("kms and envelope encryption (ADR-04)", () => {
         decrypt: async () => [{ plaintext: null }] as const,
       },
     });
-    await expect(emptyDecryptKms.unwrapKey("AAAA")).rejects.toThrow(/empty plaintext/i);
+    await expect(emptyDecryptKms.unwrapKey("AAAA", keyResource)).rejects.toThrow(
+      /empty plaintext/i,
+    );
   });
 
-  it("PBT: encryptEnvelope / decryptEnvelope roundtrips arbitrary UTF-8 payloads including Thai text", async () => {
+  it("PBT: encryptEnvelope / decryptEnvelope roundtrips arbitrary UTF-8 payloads including empty string and Thai text", async () => {
     const kms = new LocalKmsProvider({
       masterKeyHex: MASTER_HEX,
       hkdfSaltHex: SALT_HEX,

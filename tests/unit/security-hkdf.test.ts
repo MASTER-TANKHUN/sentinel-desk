@@ -4,6 +4,7 @@ import {
   deriveKeyFromHex,
   HKDF_PURPOSES,
   hmacHex,
+  isValidHexSecret32B,
   kekInfo,
   timingSafeEqualHex,
 } from "@/server/security/hkdf";
@@ -13,8 +14,9 @@ const SALT_HEX = "22".repeat(32);
 const ALT_SALT_HEX = "33".repeat(32);
 
 describe("hkdf security module", () => {
-  it("derives distinct keys per purpose, salt, and valid boundary lengths (16..64)", () => {
+  it("derives distinct keys per purpose (including dedicated TOTP_REPLAY_HMAC — F23), salt, and valid lengths (16..64)", () => {
     const kBackup = deriveKeyFromHex(MASTER_HEX, SALT_HEX, HKDF_PURPOSES.BACKUP_CODE_HMAC);
+    const kTotp = deriveKeyFromHex(MASTER_HEX, SALT_HEX, HKDF_PURPOSES.TOTP_REPLAY_HMAC);
     const kRefresh = deriveKeyFromHex(MASTER_HEX, SALT_HEX, HKDF_PURPOSES.REFRESH_MAC);
     const kUa = deriveKeyFromHex(MASTER_HEX, SALT_HEX, HKDF_PURPOSES.UA_HMAC);
     const kWebAuthn = deriveKeyFromHex(
@@ -25,22 +27,29 @@ describe("hkdf security module", () => {
     const kAltSalt = deriveKeyFromHex(MASTER_HEX, ALT_SALT_HEX, HKDF_PURPOSES.BACKUP_CODE_HMAC);
 
     expect(kBackup.length).toBe(32);
+    expect(kTotp.length).toBe(32);
     expect(deriveKeyFromHex(MASTER_HEX, SALT_HEX, "min-len", 16).length).toBe(16);
     expect(deriveKeyFromHex(MASTER_HEX, SALT_HEX, "max-len", 64).length).toBe(64);
-    expect(kBackup.equals(kRefresh)).toBe(false);
-    expect(kBackup.equals(kUa)).toBe(false);
-    expect(kBackup.equals(kWebAuthn)).toBe(false);
-    expect(kRefresh.equals(kUa)).toBe(false);
-    expect(kBackup.equals(kAltSalt)).toBe(false);
+
+    const uniqueKeys = new Set(
+      [kBackup, kTotp, kRefresh, kUa, kWebAuthn, kAltSalt].map((k) => k.toString("hex")),
+    );
+    expect(uniqueKeys.size).toBe(6);
   });
 
-  it("validates kekVersion and rejects malformed or out-of-range inputs", () => {
+  it("validates kekVersion and rejects malformed, odd-length hex (F22), or out-of-range inputs", () => {
+    expect(isValidHexSecret32B(MASTER_HEX)).toBe(true);
+    expect(isValidHexSecret32B(`${MASTER_HEX}0`)).toBe(false);
+    expect(isValidHexSecret32B("short")).toBe(false);
+
     expect(kekInfo("v1")).toBe("sentineldesk:v1:kek:v1");
     expect(kekInfo("v2.0_rc-1")).toBe("sentineldesk:v1:kek:v2.0_rc-1");
     expect(() => kekInfo("")).toThrow(/Invalid kekVersion/i);
     expect(() => kekInfo("-bad")).toThrow(/Invalid kekVersion/i);
     expect(() => kekInfo("v1:injected")).toThrow(/Invalid kekVersion/i);
     expect(() => deriveKeyFromHex("short", SALT_HEX, "info")).toThrow(/masterKeyHex/i);
+    expect(() => deriveKeyFromHex(`${MASTER_HEX}0`, SALT_HEX, "info")).toThrow(/masterKeyHex/i);
+    expect(() => deriveKeyFromHex(MASTER_HEX, `${SALT_HEX}0`, "info")).toThrow(/saltHex/i);
     expect(() => deriveKeyFromHex(`${MASTER_HEX}z`, SALT_HEX, "info")).toThrow(/masterKeyHex/i);
     expect(() => deriveKeyFromHex(MASTER_HEX, "short", "info")).toThrow(/saltHex/i);
     expect(() => deriveKeyFromHex(MASTER_HEX, SALT_HEX, "")).toThrow(/non-empty/i);

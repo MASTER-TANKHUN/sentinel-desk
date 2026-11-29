@@ -1,22 +1,83 @@
 export type RouteZone = "public" | "auth" | "auth_token" | "private" | "api";
 
+const ZONE_STRICTNESS: Record<RouteZone, number> = {
+  public: 0,
+  auth: 1,
+  private: 2,
+  api: 3,
+  auth_token: 4,
+};
+
 const UNTRUSTED_EXACT_HEADERS = new Set([
   "x-user-id",
   "x-role",
   "x-nonce",
-  "x-invoke-path",
-  "x-invoke-query",
+  "x-request-id",
+  "x-next-intl-locale",
   "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-forwarded-port",
+  "content-security-policy",
 ]);
 
-const LOCALE_PREFIX_RE = /^\/(?:en|th)(?=\/|$)/;
+const UNTRUSTED_HEADER_PREFIXES = ["x-middleware-", "x-invoke-", "x-nextjs-"] as const;
+
+const LOCALE_PREFIX_RE = /^\/(?:en|th)(?=\/|$)/i;
+const EXPLICIT_PUBLIC_PATHS = new Set(["/", "/credits"]);
+
+export function mostRestrictiveZone(a: RouteZone, b: RouteZone): RouteZone {
+  const rankA = ZONE_STRICTNESS[a];
+  const rankB = ZONE_STRICTNESS[b];
+  return rankA >= rankB ? a : b;
+}
+
+export function canonicalizeRoutePath(pathname: string): string | null {
+  let current = pathname;
+  for (let round = 0; round < 2; round++) {
+    try {
+      const decoded = decodeURIComponent(current);
+      if (decoded === current) {
+        break;
+      }
+      current = decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  // Fail closed if path is still percent-encoded past 2 rounds
+  try {
+    if (decodeURIComponent(current) !== current) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  // Match next-intl sanitizePathname stripping of tab/CR/LF and collapse slashes
+  const cleaned = current
+    .replace(/[\t\r\n]/g, "")
+    .replace(/\/{2,}/g, "/")
+    .toLowerCase();
+
+  return cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+}
 
 export function classifyRouteZone(pathname: string): RouteZone {
-  if (pathname === "/api" || pathname.startsWith("/api/") || pathname.startsWith("/.well-known/")) {
+  const canonical = canonicalizeRoutePath(pathname);
+  if (canonical === null) {
+    return "private";
+  }
+
+  if (
+    canonical === "/api" ||
+    canonical.startsWith("/api/") ||
+    canonical.startsWith("/.well-known/")
+  ) {
     return "api";
   }
 
-  const stripped = pathname.replace(LOCALE_PREFIX_RE, "") || "/";
+  const stripped = canonical.replace(LOCALE_PREFIX_RE, "") || "/";
 
   if (
     stripped === "/auth/reset-password" ||
@@ -40,14 +101,20 @@ export function classifyRouteZone(pathname: string): RouteZone {
     return "private";
   }
 
-  return "public";
+  // Allowlist explicit public pages; fail closed to "private" for unknown routes
+  const normalizedPublic =
+    stripped.length > 1 && stripped.endsWith("/") ? stripped.slice(0, -1) : stripped;
+  return EXPLICIT_PUBLIC_PATHS.has(normalizedPublic) ? "public" : "private";
 }
 
 export function stripUntrustedRequestHeaders(incoming: Headers): Headers {
   const sanitized = new Headers();
   incoming.forEach((value, key) => {
     const lower = key.toLowerCase();
-    if (UNTRUSTED_EXACT_HEADERS.has(lower) || lower.startsWith("x-middleware-")) {
+    if (UNTRUSTED_EXACT_HEADERS.has(lower)) {
+      return;
+    }
+    if (UNTRUSTED_HEADER_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
       return;
     }
     sanitized.set(key, value);
@@ -126,9 +193,8 @@ export function buildSecurityHeaders(options: CspBuildOptions): Headers {
       : "strict-origin-when-cross-origin";
   headers.set("Referrer-Policy", referrerPolicy);
 
-  const cacheControl =
-    options.zone === "public" ? "public, max-age=0, must-revalidate" : "no-store, private";
-  headers.set("Cache-Control", cacheControl);
+  // Per ADR-01 Mutation M1: every per-request nonced HTML / API response MUST be non-cacheable
+  headers.set("Cache-Control", "no-store, private");
 
   if (options.isHttps) {
     headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");

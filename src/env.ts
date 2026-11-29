@@ -1,11 +1,21 @@
 import "server-only";
 import crypto from "node:crypto";
+import net from "node:net";
 import { createEnv } from "@t3-oss/env-nextjs";
 import { z } from "zod";
 
+const HEX_ONLY_RE = /^[0-9a-fA-F]+$/;
+
+function isValidEvenHexSecret(value: string): boolean {
+  return value.length >= 64 && value.length % 2 === 0 && HEX_ONLY_RE.test(value);
+}
+
 const hexSecret64 = z
   .string()
-  .regex(/^[0-9a-fA-F]{64,}$/, "Must be a hex string of at least 32 bytes (64 hex chars)");
+  .refine(
+    isValidEvenHexSecret,
+    "Must be an even-length hex string of at least 32 bytes (64 hex chars)",
+  );
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
@@ -43,9 +53,16 @@ export function validateServerCryptoMaterials(input: {
     input.CSRF_SECRET,
     input.IP_HMAC_SECRET,
     input.EMAIL_HMAC_SECRET,
-  ].map((k) => k.toLowerCase());
+  ];
 
-  if (new Set(hexKeys).size !== hexKeys.length) {
+  for (const key of hexKeys) {
+    if (!isValidEvenHexSecret(key)) {
+      throw new Error("FATAL: All 6 server secrets must be even-length hex strings (>= 64 chars).");
+    }
+  }
+
+  const normalizedKeys = hexKeys.map((k) => Buffer.from(k, "hex").toString("hex"));
+  if (new Set(normalizedKeys).size !== normalizedKeys.length) {
     throw new Error(
       "FATAL: All 6 server hex secrets must be cryptographically distinct (no key reuse).",
     );
@@ -152,6 +169,7 @@ export interface ProductionGuardInput {
   RESEND_API_KEY?: string;
   EMAIL_FROM: string;
   TRUST_PROXY_MODE: string;
+  TRUST_PROXY_IPS?: string;
   TURNSTILE_SECRET_KEY?: string;
   ALLOW_INSECURE_LOCAL_COOKIES: string;
 }
@@ -192,9 +210,25 @@ export function assertFailClosedProductionConfig(
     return;
   }
 
-  const isRealProd = values.NODE_ENV === "production";
-  if (!isRealProd) {
+  if (values.TRUST_PROXY_MODE === "whitelist") {
+    const rawEntries = (values.TRUST_PROXY_IPS ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    if (rawEntries.length === 0 || rawEntries.some((entry) => net.isIP(entry) === 0)) {
+      throw new Error(
+        "FATAL: TRUST_PROXY_MODE=whitelist requires TRUST_PROXY_IPS with valid IP addresses.",
+      );
+    }
+  }
+
+  const isHostedOrProd = isVercel || values.NODE_ENV === "production";
+  if (!isHostedOrProd) {
     return;
+  }
+
+  if (!isVercel && values.TRUST_PROXY_MODE === "vercel") {
+    throw new Error("FATAL: TRUST_PROXY_MODE=vercel is only allowed on Vercel deployments.");
   }
 
   if (values.FIRESTORE_EMULATOR_HOST) {

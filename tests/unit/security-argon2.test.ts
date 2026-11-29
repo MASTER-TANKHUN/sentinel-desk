@@ -4,6 +4,7 @@ import {
   ARGON2_OWASP_OPTIONS,
   getDummyPasswordHash,
   hashPassword,
+  truncateUtf8Bytes,
   verifyDummyPassword,
   verifyPassword,
   withConstantTimeFloor,
@@ -43,12 +44,24 @@ describe("argon2 security module", () => {
     expect(await verifyPassword("", "CandidatePass123!")).toBe(false);
   });
 
-  it("caches a real Argon2id dummy hash and verifies against it safely", async () => {
+  it("returns static precomputed OWASP dummy hash without cold-start hash spike and truncates UTF-8 safely (F20)", async () => {
+    const t0 = performance.now();
     const d1 = await getDummyPasswordHash();
     const d2 = await getDummyPasswordHash();
+    expect(performance.now() - t0).toBeLessThan(10);
     expect(d1).toBe(d2);
-    expect(d1.startsWith("$argon2id$")).toBe(true);
-    expect(await verifyDummyPassword("anything-at-all")).toBe(false);
+    expect(d1).toContain("$argon2id$v=19$m=19456,t=2,p=1$");
+
+    // UTF-8 byte-safe truncation (Thai char = 3 bytes; emoji = 4 bytes surrogate pair)
+    const truncatedThai = truncateUtf8Bytes("ก".repeat(128), ARGON2_MAX_PASSWORD_BYTES);
+    expect(Buffer.byteLength(truncatedThai, "utf8")).toBeLessThanOrEqual(ARGON2_MAX_PASSWORD_BYTES);
+    expect(truncatedThai).not.toContain("\uFFFD");
+
+    const truncatedEmoji = truncateUtf8Bytes("🔐".repeat(50), 10);
+    expect(Buffer.byteLength(truncatedEmoji, "utf8")).toBe(8);
+    expect(truncatedEmoji).toBe("🔐🔐");
+
+    expect(await verifyDummyPassword("ก".repeat(200))).toBe(false);
   });
 
   it("enforces constant-time floor on fast success/error paths and does not pad slow operations", async () => {
@@ -67,7 +80,6 @@ describe("argon2 security module", () => {
     const elapsedErr = performance.now() - t1;
     expect(elapsedErr).toBeGreaterThanOrEqual(50);
 
-    // Operation already slower than floor finishes without adding another floor delay
     const t2 = performance.now();
     const slowRes = await withConstantTimeFloor(async () => {
       await new Promise((r) => setTimeout(r, 40));

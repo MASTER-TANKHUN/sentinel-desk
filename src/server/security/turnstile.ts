@@ -11,6 +11,7 @@ export interface VerifyTurnstileInput {
   expectedHostname?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 export type VerifyTurnstileResult =
@@ -24,11 +25,21 @@ interface TurnstileApiResponse {
   "error-codes"?: string[];
 }
 
+function isLocalBypassAllowed(env: Readonly<Record<string, string | undefined>>): boolean {
+  const isVercel = env.VERCEL === "1" || Boolean(env.VERCEL_ENV);
+  const isRealProd = env.NODE_ENV === "production" && env.LOCAL_PENTEST_MODE !== "true";
+  return !isVercel && !isRealProd;
+}
+
 export async function verifyTurnstileToken(
   input: VerifyTurnstileInput,
 ): Promise<VerifyTurnstileResult> {
-  if (!input.secretKey) {
+  const secretKey = input.secretKey?.trim();
+  if (!secretKey) {
     if (input.allowBypassInLocalMode === true) {
+      if (!isLocalBypassAllowed(input.env ?? process.env)) {
+        return { ok: false, reason: "TURNSTILE_BYPASS_FORBIDDEN" };
+      }
       return { ok: true, bypassed: true };
     }
     return { ok: false, reason: "TURNSTILE_NOT_CONFIGURED" };
@@ -40,7 +51,7 @@ export async function verifyTurnstileToken(
   }
 
   const form = new URLSearchParams();
-  form.set("secret", input.secretKey);
+  form.set("secret", secretKey);
   form.set("response", trimmedToken);
   if (input.remoteIp && input.remoteIp !== "unknown") {
     form.set("remoteip", input.remoteIp);
@@ -53,6 +64,7 @@ export async function verifyTurnstileToken(
   try {
     response = await fetcher(TURNSTILE_VERIFY_URL, {
       method: "POST",
+      redirect: "error",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: form.toString(),
       signal: AbortSignal.timeout(timeoutMs),
@@ -65,13 +77,18 @@ export async function verifyTurnstileToken(
     return { ok: false, reason: "TURNSTILE_HTTP_ERROR" };
   }
 
-  let body: TurnstileApiResponse;
+  let parsed: unknown;
   try {
-    body = (await response.json()) as TurnstileApiResponse;
+    parsed = await response.json();
   } catch {
     return { ok: false, reason: "TURNSTILE_INVALID_JSON" };
   }
 
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, reason: "TURNSTILE_INVALID_JSON" };
+  }
+
+  const body = parsed as TurnstileApiResponse;
   if (body.success !== true) {
     return {
       ok: false,
@@ -84,7 +101,10 @@ export async function verifyTurnstileToken(
     return { ok: false, reason: "TURNSTILE_ACTION_MISMATCH" };
   }
 
-  if (input.expectedHostname && body.hostname !== input.expectedHostname) {
+  if (
+    input.expectedHostname &&
+    body.hostname?.toLowerCase() !== input.expectedHostname.toLowerCase()
+  ) {
     return { ok: false, reason: "TURNSTILE_HOSTNAME_MISMATCH" };
   }
 

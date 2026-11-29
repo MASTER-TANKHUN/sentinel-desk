@@ -13,11 +13,11 @@ describe("redirect security module (open-redirect defense + PBT)", () => {
     expect(sanitizeRedirectPath(`/${"a".repeat(2047)}`)).toBe(`/${"a".repeat(2047)}`);
   });
 
-  it("blocks classic, double/triple-encoded, control-char, and oversized open-redirect bypass vectors", () => {
+  it("blocks classic, multi-encoded, scheme, API/auth-loop, double-slash, control-char, and oversized vectors (F13)", () => {
     const attacks = [
       "",
       "   ",
-      `/${"a".repeat(2048)}`, // > 2048 chars
+      `/${"a".repeat(2048)}`,
       "//evil.com",
       "///evil.com",
       "/\\evil.com",
@@ -35,6 +35,22 @@ describe("redirect security module (open-redirect defense + PBT)", () => {
       "/%252F%252Fevil.com",
       "/%25252F%25252Fevil.com",
       "/%252540evil.com",
+      // F13a: triple-encoded schemes
+      "/%25256aavascript:alert(1)",
+      "/%25256aavascript%25253aalert(1)",
+      "/%252568ttps://evil.com",
+      // F13b: 4x-encoded path
+      "/%2525252Fevil.com",
+      "/%2525255Cevil.com",
+      // F13c: disallowed internal/loop destinations & double slashes
+      "/api/v1/assets",
+      "/api/auth/logout",
+      "/_next/static/chunk.js",
+      "/en/auth/login",
+      "/th/auth/reset-password",
+      "/auth/login",
+      "/en//evil.com",
+      "/en//app",
       "/%ZZinvalid-percent",
       "/en/app\r\nSet-Cookie: evil=1",
       "/en/app\x00evil",
@@ -60,20 +76,50 @@ describe("redirect security module (open-redirect defense + PBT)", () => {
     expect(sanitizeRedirectPath("//evil.com", "https://evil.com")).toBe(DEFAULT_REDIRECT_PATH);
   });
 
-  it("PBT: output is always single-slash relative, contains no control chars/backslashes, and is idempotent", () => {
+  it("PBT (F24): full binary/encoded adversarial generator always returns safe non-API/non-auth relative path and is idempotent", () => {
+    const adversarial = fc.oneof(
+      fc.string({ unit: "binary", maxLength: 150 }),
+      fc
+        .array(
+          fc.constantFrom(
+            "/",
+            "//",
+            "\\",
+            "%2f",
+            "%25",
+            "%5c",
+            "%00",
+            "javascript:",
+            "en",
+            "th",
+            "auth",
+            "api",
+            "app",
+            "@",
+            "?",
+            "#",
+          ),
+          { maxLength: 12 },
+        )
+        .map((parts) => `/${parts.join("")}`),
+    );
+
     fc.assert(
-      fc.property(fc.string({ minLength: 0, maxLength: 150 }), (raw) => {
+      fc.property(adversarial, (raw) => {
         const result = sanitizeRedirectPath(raw);
         expect(result.startsWith("/")).toBe(true);
-        expect(result.startsWith("//")).toBe(false);
+        expect(result.includes("//")).toBe(false);
         expect(result.startsWith("/@")).toBe(false);
         expect(result.includes("\\")).toBe(false);
+        expect(result.toLowerCase()).not.toMatch(/^\/api(?:\/|$)/);
+        expect(result.toLowerCase()).not.toMatch(/^\/_next(?:\/|$)/);
+        expect(result.toLowerCase()).not.toMatch(/^\/(?:(?:en|th)\/)?auth(?:\/|$)/);
         expect(
           Array.from(result).some((ch) => ch.charCodeAt(0) <= 0x1f || ch.charCodeAt(0) === 0x7f),
         ).toBe(false);
         expect(sanitizeRedirectPath(result)).toBe(result);
       }),
-      { numRuns: 200 },
+      { numRuns: 250 },
     );
   });
 });

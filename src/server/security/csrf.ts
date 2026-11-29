@@ -1,10 +1,10 @@
 import "server-only";
 import crypto from "node:crypto";
-import { hmacHex, timingSafeEqualHex } from "./hkdf";
+import { hmacHex, isValidHexSecret32B, timingSafeEqualHex } from "./hkdf";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
-const HEX_SECRET_RE = /^[0-9a-fA-F]{64,}$/;
 const NONCE_HEX_RE = /^[0-9a-f]{64}$/;
+const DEFAULT_SESSION_BINDING = "anon";
 
 type HeaderSource = Headers | Readonly<Record<string, string | undefined>>;
 
@@ -22,16 +22,32 @@ function getHeader(headers: HeaderSource, name: string): string | undefined {
 }
 
 function getSecretBuffer(csrfSecretHex: string): Buffer {
-  if (!HEX_SECRET_RE.test(csrfSecretHex)) {
-    throw new Error("CSRF_SECRET must be at least 64 hex characters (32 bytes).");
+  if (!isValidHexSecret32B(csrfSecretHex)) {
+    throw new Error("CSRF_SECRET must be an even-length hex string (>= 64 hex chars).");
   }
   return Buffer.from(csrfSecretHex, "hex");
 }
 
-export function generateCsrfToken(csrfSecretHex: string): string {
+function assertCanonicalAllowedOrigin(allowedOrigin: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(allowedOrigin);
+  } catch {
+    throw new Error("Invalid allowedOrigin URL for CSRF verification.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("CSRF allowedOrigin must use http:// or https://.");
+  }
+  return parsed.origin;
+}
+
+export function generateCsrfToken(
+  csrfSecretHex: string,
+  sessionBinding = DEFAULT_SESSION_BINDING,
+): string {
   const secretBuf = getSecretBuffer(csrfSecretHex);
   const nonce = crypto.randomBytes(32).toString("hex");
-  const signature = hmacHex(secretBuf, `csrf:${nonce}`);
+  const signature = hmacHex(secretBuf, `csrf:v1:${sessionBinding}:${nonce}`);
   return `${nonce}.${signature}`;
 }
 
@@ -54,13 +70,14 @@ function parseCsrfParts(token: string | undefined): { nonce: string; signature: 
 export function verifyCsrfTokenFormatAndMac(
   token: string | undefined,
   csrfSecretHex: string,
+  sessionBinding = DEFAULT_SESSION_BINDING,
 ): boolean {
   const parts = parseCsrfParts(token);
   if (!parts) {
     return false;
   }
   const secretBuf = getSecretBuffer(csrfSecretHex);
-  const expectedSig = hmacHex(secretBuf, `csrf:${parts.nonce}`);
+  const expectedSig = hmacHex(secretBuf, `csrf:v1:${sessionBinding}:${parts.nonce}`);
   return timingSafeEqualHex(parts.signature, expectedSig);
 }
 
@@ -70,6 +87,7 @@ export interface VerifyCsrfRequestInput {
   cookieToken: string | undefined;
   allowedOrigin: string;
   csrfSecretHex: string;
+  sessionBinding?: string;
   requireJsonContentType?: boolean;
 }
 
@@ -81,8 +99,14 @@ export function verifyCsrfRequest(input: VerifyCsrfRequestInput): VerifyCsrfResu
     return { ok: true };
   }
 
+  const canonicalAllowed = assertCanonicalAllowedOrigin(input.allowedOrigin);
+  const sessionBinding = input.sessionBinding ?? DEFAULT_SESSION_BINDING;
+
   if (input.requireJsonContentType !== false) {
     const contentType = getHeader(input.headers, "content-type")?.trim().toLowerCase() ?? "";
+    if (contentType.includes(",")) {
+      return { ok: false, reason: "INVALID_CONTENT_TYPE" };
+    }
     const mediaType = contentType.split(";").at(0)?.trim();
     if (mediaType !== "application/json") {
       return { ok: false, reason: "INVALID_CONTENT_TYPE" };
@@ -94,17 +118,13 @@ export function verifyCsrfRequest(input: VerifyCsrfRequestInput): VerifyCsrfResu
     return { ok: false, reason: "CROSS_SITE_FETCH" };
   }
 
-  const canonicalAllowed = new URL(input.allowedOrigin).origin;
   const originHeader = getHeader(input.headers, "origin")?.trim();
   const refererHeader = getHeader(input.headers, "referer")?.trim();
 
   if (originHeader) {
-    try {
-      if (new URL(originHeader).origin !== canonicalAllowed) {
-        return { ok: false, reason: "ORIGIN_MISMATCH" };
-      }
-    } catch {
-      return { ok: false, reason: "ORIGIN_INVALID" };
+    // RFC 6454 exact Origin string match (rejects userinfo, paths, trailing slashes)
+    if (originHeader !== canonicalAllowed) {
+      return { ok: false, reason: "ORIGIN_MISMATCH" };
     }
   } else if (refererHeader) {
     try {
@@ -126,8 +146,8 @@ export function verifyCsrfRequest(input: VerifyCsrfRequestInput): VerifyCsrfResu
   }
 
   if (
-    !verifyCsrfTokenFormatAndMac(input.cookieToken, input.csrfSecretHex) ||
-    !verifyCsrfTokenFormatAndMac(headerToken, input.csrfSecretHex)
+    !verifyCsrfTokenFormatAndMac(input.cookieToken, input.csrfSecretHex, sessionBinding) ||
+    !verifyCsrfTokenFormatAndMac(headerToken, input.csrfSecretHex, sessionBinding)
   ) {
     return { ok: false, reason: "CSRF_TOKEN_INVALID_SIGNATURE" };
   }

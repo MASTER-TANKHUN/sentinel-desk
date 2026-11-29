@@ -62,14 +62,16 @@ export interface VerifyTotpInput {
   uid: string;
   hmacKey: Buffer;
   usedHashes?: readonly TotpUsedHashEntry[];
+  lastAcceptedStep?: number;
   nowMs?: number;
 }
 
 export interface VerifyTotpResult {
   valid: boolean;
+  matchedStep?: number;
   replayHash?: string;
   expiresAtMs?: number;
-  prunedUsedHashes: TotpUsedHashEntry[];
+  nextUsedHashes: TotpUsedHashEntry[];
 }
 
 export function verifyTotpCode(input: VerifyTotpInput): VerifyTotpResult {
@@ -79,7 +81,7 @@ export function verifyTotpCode(input: VerifyTotpInput): VerifyTotpResult {
   const normalizedCode = input.code.trim();
   const normalizedSecret = input.secretBase32.trim().toUpperCase();
   if (!TOTP_CODE_RE.test(normalizedCode) || !BASE32_RE.test(normalizedSecret)) {
-    return { valid: false, prunedUsedHashes: activeUsed };
+    return { valid: false, nextUsedHashes: activeUsed };
   }
 
   const totp = new OTPAuth.TOTP({
@@ -92,10 +94,16 @@ export function verifyTotpCode(input: VerifyTotpInput): VerifyTotpResult {
 
   const delta = totp.validate({ token: normalizedCode, window: 1, timestamp: nowMs });
   if (delta === null) {
-    return { valid: false, prunedUsedHashes: activeUsed };
+    return { valid: false, nextUsedHashes: activeUsed };
   }
 
   const matchedStep = Math.floor(nowMs / (TOTP_PERIOD_SECONDS * 1000)) + delta;
+
+  // RFC 6238 §5.2 monotonic step guard: disallow accepting older/same steps after a newer step
+  if (input.lastAcceptedStep !== undefined && matchedStep <= input.lastAcceptedStep) {
+    return { valid: false, nextUsedHashes: activeUsed };
+  }
+
   const replayHash = computeTotpReplayHash(input.uid, normalizedCode, matchedStep, input.hmacKey);
 
   let alreadyUsed = false;
@@ -106,13 +114,15 @@ export function verifyTotpCode(input: VerifyTotpInput): VerifyTotpResult {
   }
 
   if (alreadyUsed) {
-    return { valid: false, prunedUsedHashes: activeUsed };
+    return { valid: false, nextUsedHashes: activeUsed };
   }
 
+  const expiresAtMs = nowMs + TOTP_REPLAY_WINDOW_MS;
   return {
     valid: true,
+    matchedStep,
     replayHash,
-    expiresAtMs: nowMs + TOTP_REPLAY_WINDOW_MS,
-    prunedUsedHashes: activeUsed,
+    expiresAtMs,
+    nextUsedHashes: [...activeUsed, { hash: replayHash, expiresAtMs }],
   };
 }

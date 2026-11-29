@@ -15,9 +15,11 @@ export type SafeMarkdownBlock =
   | { type: "blockquote"; tokens: SafeInlineToken[] };
 
 export const MAX_MARKDOWN_LENGTH = 32_768;
+const MAX_URL_LENGTH = 2048;
 
 const ALLOWED_PROTOCOLS = new Set(["https:", "http:"]);
 const SAFE_LANG_RE = /^[a-z0-9_-]{0,24}$/i;
+const HEADING_LINE_RE = /^(#{1,6}) (.*)$/;
 
 export function escapeHtml(input: string): string {
   return input
@@ -28,23 +30,24 @@ export function escapeHtml(input: string): string {
     .replaceAll("'", "&#39;");
 }
 
-function stripControlChars(value: string): string {
-  let out = "";
+function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (code > 0x1f && code !== 0x7f) {
-      out += value.charAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
     }
   }
-  return out;
+  return false;
 }
 
 export function sanitizeMarkdownUrl(rawUrl: string): string | null {
-  const cleaned = stripControlChars(rawUrl).trim();
-  if (cleaned.length === 0 || cleaned.length > 2048) {
+  if (hasControlChar(rawUrl)) {
     return null;
   }
-  // Reject whitespace embedded in protocol or URL
+  const cleaned = rawUrl.trim();
+  if (cleaned.length === 0 || cleaned.length > MAX_URL_LENGTH) {
+    return null;
+  }
   if (/\s/.test(cleaned)) {
     return null;
   }
@@ -57,27 +60,38 @@ export function sanitizeMarkdownUrl(rawUrl: string): string | null {
   if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) {
     return null;
   }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return null;
+  }
   return parsed.toString();
 }
 
-function findMatchingCloseParen(line: string, openParenIdx: number): number {
-  let depth = 0;
-  for (let idx = openParenIdx; idx < line.length; idx++) {
-    const ch = line.charAt(idx);
+function buildMatchingParenMap(line: string): Map<number, number> {
+  const stack: number[] = [];
+  const matches = new Map<number, number>();
+  for (let i = 0; i < line.length; i++) {
+    const ch = line.charAt(i);
     if (ch === "(") {
-      depth += 1;
+      stack.push(i);
     } else if (ch === ")") {
-      depth -= 1;
-      if (depth === 0) {
-        return idx;
+      const openIdx = stack.pop();
+      if (openIdx !== undefined && i - openIdx <= MAX_URL_LENGTH + 2) {
+        matches.set(openIdx, i);
       }
     }
   }
-  return -1;
+  return matches;
 }
 
 function parseInlineTokens(line: string): SafeInlineToken[] {
   const tokens: SafeInlineToken[] = [];
+  const parenMap = buildMatchingParenMap(line);
+  const lastCloseBracket = line.lastIndexOf("]");
+  const lastTick = line.lastIndexOf("`");
+  const lastBold = line.lastIndexOf("**");
+  const lastStar = line.lastIndexOf("*");
+  const lastUnder = line.lastIndexOf("_");
+
   let i = 0;
   let plainBuffer = "";
 
@@ -92,11 +106,11 @@ function parseInlineTokens(line: string): SafeInlineToken[] {
     const ch = line.charAt(i);
 
     // Block all markdown images ![alt](url) to prevent external IP tracking pixels
-    if (ch === "!" && line.charAt(i + 1) === "[") {
+    if (ch === "!" && line.charAt(i + 1) === "[" && lastCloseBracket > i + 1) {
       const closeBracket = line.indexOf("]", i + 2);
       if (closeBracket !== -1 && line.charAt(closeBracket + 1) === "(") {
-        const closeParen = findMatchingCloseParen(line, closeBracket + 1);
-        if (closeParen !== -1) {
+        const closeParen = parenMap.get(closeBracket + 1);
+        if (closeParen !== undefined) {
           flushPlain();
           tokens.push({ type: "text", text: "[Image blocked]" });
           i = closeParen + 1;
@@ -106,11 +120,11 @@ function parseInlineTokens(line: string): SafeInlineToken[] {
     }
 
     // Inline links [label](url)
-    if (ch === "[") {
+    if (ch === "[" && lastCloseBracket > i) {
       const closeBracket = line.indexOf("]", i + 1);
       if (closeBracket !== -1 && line.charAt(closeBracket + 1) === "(") {
-        const closeParen = findMatchingCloseParen(line, closeBracket + 1);
-        if (closeParen !== -1) {
+        const closeParen = parenMap.get(closeBracket + 1);
+        if (closeParen !== undefined) {
           const label = line.slice(i + 1, closeBracket);
           const rawUrl = line.slice(closeBracket + 2, closeParen);
           const safeHref = sanitizeMarkdownUrl(rawUrl);
@@ -127,7 +141,7 @@ function parseInlineTokens(line: string): SafeInlineToken[] {
     }
 
     // Inline code `...`
-    if (ch === "`") {
+    if (ch === "`" && lastTick > i) {
       const endTick = line.indexOf("`", i + 1);
       if (endTick !== -1) {
         flushPlain();
@@ -138,7 +152,7 @@ function parseInlineTokens(line: string): SafeInlineToken[] {
     }
 
     // Bold **...**
-    if (ch === "*" && line.charAt(i + 1) === "*") {
+    if (ch === "*" && line.charAt(i + 1) === "*" && lastBold > i + 2) {
       const endBold = line.indexOf("**", i + 2);
       if (endBold !== -1 && endBold > i + 2) {
         flushPlain();
@@ -149,7 +163,7 @@ function parseInlineTokens(line: string): SafeInlineToken[] {
     }
 
     // Emphasis _..._ or *...*
-    if (ch === "_" || ch === "*") {
+    if ((ch === "*" && lastStar > i + 1) || (ch === "_" && lastUnder > i + 1)) {
       const endEm = line.indexOf(ch, i + 1);
       if (endEm !== -1 && endEm > i + 1) {
         flushPlain();
@@ -171,6 +185,13 @@ export function parseSafeMarkdown(
   input: string,
   maxLength = MAX_MARKDOWN_LENGTH,
 ): SafeMarkdownBlock[] {
+  if (!Number.isSafeInteger(maxLength) || maxLength < 0 || maxLength > MAX_MARKDOWN_LENGTH) {
+    throw new RangeError(`maxLength must be a safe integer between 0 and ${MAX_MARKDOWN_LENGTH}.`);
+  }
+  if (maxLength === 0) {
+    return [];
+  }
+
   const bounded = input.slice(0, maxLength).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   const lines = bounded.split("\n");
   const blocks: SafeMarkdownBlock[] = [];
@@ -204,17 +225,15 @@ export function parseSafeMarkdown(
       continue;
     }
 
-    // Heading (# through ######)
-    let hashes = 0;
-    while (hashes < 6 && line.charAt(hashes) === "#") {
-      hashes += 1;
-    }
-    if (hashes >= 1 && line.charAt(hashes) === " ") {
-      const level = hashes as 1 | 2 | 3 | 4 | 5 | 6;
+    // Heading (# through ###### followed strictly by ASCII space)
+    const headingMatch = HEADING_LINE_RE.exec(line);
+    if (headingMatch) {
+      const level = (headingMatch.at(1)?.length ?? 1) as 1 | 2 | 3 | 4 | 5 | 6;
+      const body = (headingMatch.at(2) ?? "").trim();
       blocks.push({
         type: "heading",
         level,
-        tokens: parseInlineTokens(line.slice(hashes + 1).trim()),
+        tokens: parseInlineTokens(body),
       });
       idx += 1;
       continue;
@@ -250,19 +269,23 @@ export function parseSafeMarkdown(
       continue;
     }
 
-    // Paragraph
+    // Paragraph (strictly shares HEADING_LINE_RE + guaranteed forward progress)
     const paraLines: string[] = [];
     while (idx < lines.length) {
       const cur = lines.at(idx) ?? "";
       const curTrim = cur.trim();
-      if (
+      const isSpecialBlock =
         curTrim.length === 0 ||
         curTrim.startsWith("```") ||
         curTrim.startsWith("> ") ||
         curTrim.startsWith("- ") ||
         curTrim.startsWith("* ") ||
-        /^#{1,6}\s/.test(cur)
-      ) {
+        HEADING_LINE_RE.test(cur);
+      if (isSpecialBlock) {
+        if (paraLines.length === 0) {
+          paraLines.push(curTrim);
+          idx += 1;
+        }
         break;
       }
       paraLines.push(curTrim);

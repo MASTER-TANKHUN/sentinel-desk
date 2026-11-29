@@ -19,6 +19,8 @@ export interface RateLimiter {
   consume(bucket: string, key: string, opts: RateLimitWindow): Promise<RateLimitResult>;
 }
 
+export const MAX_CACHED_UPSTASH_LIMITERS = 64;
+
 export const ROUTE_RATE_LIMITS = {
   loginIp: { limit: 20, windowMs: 15 * 60_000 },
   loginEmailIp: { limit: 8, windowMs: 15 * 60_000 },
@@ -32,59 +34,94 @@ export const ROUTE_RATE_LIMITS = {
 
 export type RouteRateLimitBucket = keyof typeof ROUTE_RATE_LIMITS;
 
+function validateRateLimitInputs(bucket: string, key: string, opts: RateLimitWindow): void {
+  if (bucket.trim().length === 0 || bucket.length > 128) {
+    throw new Error("Rate limit bucket must be a non-empty string.");
+  }
+  if (key.trim().length === 0 || key.length > 512) {
+    throw new Error("Rate limit key must be a non-empty string.");
+  }
+  if (!Number.isSafeInteger(opts.limit) || opts.limit < 1) {
+    throw new Error("Rate limit must be a positive finite integer.");
+  }
+  if (!Number.isFinite(opts.windowMs) || opts.windowMs < 1) {
+    throw new Error("Rate limit windowMs must be a positive finite number.");
+  }
+}
+
+interface BucketEntry {
+  timestamps: number[];
+  expiresAtMs: number;
+}
+
 export interface LocalRateLimiterOptions {
   now?: () => number;
-  maxEntries?: number;
+  maxEntriesPerBucket?: number;
 }
 
 export class LocalSlidingWindowRateLimiter implements RateLimiter {
-  private readonly store = new Map<string, number[]>();
+  private readonly buckets = new Map<string, Map<string, BucketEntry>>();
   private readonly now: () => number;
-  private readonly maxEntries: number;
+  private readonly maxEntriesPerBucket: number;
 
   constructor(options: LocalRateLimiterOptions = {}) {
     this.now = options.now ?? (() => Date.now());
-    this.maxEntries = options.maxEntries ?? 10_000;
+    this.maxEntriesPerBucket = options.maxEntriesPerBucket ?? 10_000;
   }
 
-  private evictIfNeeded(nowMs: number, windowMs: number): void {
-    if (this.store.size < this.maxEntries) {
-      return;
+  private getBucketMap(bucket: string): Map<string, BucketEntry> {
+    let bucketMap = this.buckets.get(bucket);
+    if (!bucketMap) {
+      bucketMap = new Map<string, BucketEntry>();
+      this.buckets.set(bucket, bucketMap);
     }
-    const cutoff = nowMs - windowMs;
-    for (const [k, timestamps] of this.store) {
-      const latest = timestamps.at(-1);
-      if (latest === undefined || latest <= cutoff) {
-        this.store.delete(k);
+    return bucketMap;
+  }
+
+  private sweepExpired(bucketMap: Map<string, BucketEntry>, nowMs: number): number {
+    let earliestExpiry = Number.POSITIVE_INFINITY;
+    for (const [k, entry] of bucketMap) {
+      if (entry.expiresAtMs <= nowMs) {
+        bucketMap.delete(k);
+      } else if (entry.expiresAtMs < earliestExpiry) {
+        earliestExpiry = entry.expiresAtMs;
       }
-      if (this.store.size < this.maxEntries) {
-        return;
-      }
     }
-    // If still full under sustained unique-key flood, drop oldest Map insertion key
-    const firstKey = this.store.keys().next().value;
-    if (firstKey !== undefined) {
-      this.store.delete(firstKey);
-    }
+    return earliestExpiry;
   }
 
   async consume(bucket: string, key: string, opts: RateLimitWindow): Promise<RateLimitResult> {
-    if (opts.limit < 1 || opts.windowMs < 1) {
-      throw new Error("Rate limit and windowMs must be positive numbers.");
-    }
+    validateRateLimitInputs(bucket, key, opts);
 
     const nowMs = this.now();
     const cutoff = nowMs - opts.windowMs;
-    const compositeKey = `${bucket}:${key}`;
+    const bucketMap = this.getBucketMap(bucket);
+    const existing = bucketMap.get(key);
 
-    const existing = this.store.get(compositeKey);
-    const active = existing ? existing.filter((ts) => ts > cutoff) : [];
+    if (!existing && bucketMap.size >= this.maxEntriesPerBucket) {
+      const earliestExpiry = this.sweepExpired(bucketMap, nowMs);
+      // Fail closed under active unique-key saturation — NEVER evict active blocked entries (F05b)
+      if (bucketMap.size >= this.maxEntriesPerBucket) {
+        const resetAtMs = Number.isFinite(earliestExpiry) ? earliestExpiry : nowMs + opts.windowMs;
+        const retryAfterSeconds = Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000));
+        return {
+          allowed: false,
+          limit: opts.limit,
+          remaining: 0,
+          resetAtMs,
+          retryAfterSeconds,
+        };
+      }
+    }
+
+    const active = existing ? existing.timestamps.filter((ts) => ts > cutoff) : [];
 
     if (active.length >= opts.limit) {
       const oldestActive = active.at(0) ?? nowMs;
+      const latestActive = active.at(-1) ?? nowMs;
       const resetAtMs = oldestActive + opts.windowMs;
       const retryAfterSeconds = Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000));
-      this.store.set(compositeKey, active);
+      bucketMap.set(key, { timestamps: active, expiresAtMs: latestActive + opts.windowMs });
       return {
         allowed: false,
         limit: opts.limit,
@@ -94,11 +131,8 @@ export class LocalSlidingWindowRateLimiter implements RateLimiter {
       };
     }
 
-    if (!existing) {
-      this.evictIfNeeded(nowMs, opts.windowMs);
-    }
     active.push(nowMs);
-    this.store.set(compositeKey, active);
+    bucketMap.set(key, { timestamps: active, expiresAtMs: nowMs + opts.windowMs });
 
     const oldestActive = active.at(0) ?? nowMs;
     return {
@@ -157,6 +191,12 @@ export class UpstashRateLimiter implements RateLimiter {
     if (!this.redis) {
       throw new Error("Redis client not initialized.");
     }
+    if (this.limiters.size >= MAX_CACHED_UPSTASH_LIMITERS) {
+      const oldestKey = this.limiters.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.limiters.delete(oldestKey);
+      }
+    }
     const windowSeconds = Math.max(1, Math.ceil(windowMs / 1000));
     const created = new Ratelimit({
       redis: this.redis,
@@ -168,7 +208,8 @@ export class UpstashRateLimiter implements RateLimiter {
   }
 
   async consume(bucket: string, key: string, opts: RateLimitWindow): Promise<RateLimitResult> {
-    const identifier = `${bucket}:${key}`;
+    validateRateLimitInputs(bucket, key, opts);
+    const identifier = `${encodeURIComponent(bucket)}:${encodeURIComponent(key)}`;
     const raw = this.executeLimit
       ? await this.executeLimit(identifier, opts.limit, opts.windowMs)
       : await this.getOrCreateRatelimit(opts.limit, opts.windowMs).limit(identifier);
