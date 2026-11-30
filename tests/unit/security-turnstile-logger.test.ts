@@ -339,6 +339,68 @@ describe("logger security module (Deep Pino redaction — ASVS 5.0 V16 / F19)", 
     expect(captured).not.toContain("TOP_DEK_SECRET");
   });
 
+  it("redacts secrets in child() and nested child().child() bindings and preserves err envelope on log.error(err, msg)", () => {
+    let captured = "";
+    const stream = new Writable({
+      write(chunk, _enc, cb) {
+        captured += chunk.toString();
+        cb();
+      },
+    });
+
+    const log = createSecurityLogger(stream, { level: "info" });
+    const child = log
+      .child({
+        requestId: "req-child-1",
+        user: {
+          password: "ChildPasswordSecret!",
+          token: "ChildTokenSecret!",
+          privateKey: "ChildPrivateKeySecret!",
+        },
+        req: {
+          headers: {
+            Authorization: "Bearer ChildAuthSecret!",
+            Cookie: "sd_refresh=ChildCookieSecret!",
+          },
+        },
+      })
+      .child({
+        nested: {
+          wrappedDek: "GrandChildWrappedDekSecret!",
+        },
+      });
+
+    const directErr = Object.assign(new Error("db write failed"), {
+      apiKey: "DirectErrApiKeySecret!",
+    });
+    child.error(directErr, "operation failed");
+
+    const parsed = JSON.parse(captured.trim()) as Record<string, unknown>;
+    expect(parsed.requestId).toBe("req-child-1");
+    expect(parsed.msg).toBe("operation failed");
+    expect(parsed.type).toBeUndefined();
+    const errField = parsed.err as Record<string, unknown>;
+    expect(errField).toBeDefined();
+    expect(errField.type).toBe("Error");
+    expect(errField.message).toBe("db write failed");
+    expect(errField.apiKey).toBe("[Redacted]");
+    expect(REDACTED_LOG_PATHS).toContain("*.password");
+    expect(REDACTED_LOG_PATHS).toContain("*.token");
+    expect(REDACTED_LOG_PATHS).toContain("*.secret");
+
+    for (const secret of [
+      "ChildPasswordSecret!",
+      "ChildTokenSecret!",
+      "ChildPrivateKeySecret!",
+      "ChildAuthSecret!",
+      "ChildCookieSecret!",
+      "GrandChildWrappedDekSecret!",
+      "DirectErrApiKeySecret!",
+    ]) {
+      expect(captured, `Child/Error secret leaked: ${secret}`).not.toContain(secret);
+    }
+  });
+
   it("caches singleton logger via getSecurityLogger", () => {
     const l1 = getSecurityLogger();
     const l2 = getSecurityLogger();

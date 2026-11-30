@@ -174,6 +174,13 @@ export interface ProductionGuardInput {
   ALLOW_INSECURE_LOCAL_COOKIES: string;
 }
 
+const GCP_KMS_CRYPTO_KEY_RE =
+  /^projects\/[^/\s]+\/locations\/[^/\s]+\/keyRings\/[^/\s]+\/cryptoKeys\/[^/\s]+$/;
+
+function hasNonEmptyValue(value: string | undefined): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 export function assertFailClosedProductionConfig(
   values: ProductionGuardInput,
   rawEnv: Record<string, string | undefined> = process.env,
@@ -183,31 +190,6 @@ export function assertFailClosedProductionConfig(
     if (key.startsWith("NEXT_PUBLIC_FIREBASE_") && rawEnv[key]) {
       throw new Error(`FATAL: Forbidden client Firebase env variable detected: ${key}`);
     }
-  }
-
-  const isVercel = values.VERCEL === "1" || Boolean(values.VERCEL_ENV);
-  const isLocalPentest = values.LOCAL_PENTEST_MODE === "true";
-
-  if (isVercel && isLocalPentest) {
-    throw new Error("FATAL: LOCAL_PENTEST_MODE cannot be enabled on Vercel deployments.");
-  }
-
-  if (isLocalPentest) {
-    if (!values.FIRESTORE_EMULATOR_HOST) {
-      throw new Error("FATAL: LOCAL_PENTEST_MODE requires FIRESTORE_EMULATOR_HOST.");
-    }
-    const emuHost = extractHostFromHostPort(values.FIRESTORE_EMULATOR_HOST);
-    if (!isLoopbackHost(emuHost)) {
-      throw new Error("FATAL: LOCAL_PENTEST_MODE requires a loopback FIRESTORE_EMULATOR_HOST.");
-    }
-    const baseHost = new URL(values.APP_BASE_URL).hostname;
-    if (!isLoopbackHost(baseHost)) {
-      throw new Error("FATAL: LOCAL_PENTEST_MODE requires a loopback APP_BASE_URL.");
-    }
-    if (values.GCP_SERVICE_ACCOUNT_JSON) {
-      throw new Error("FATAL: GCP_SERVICE_ACCOUNT_JSON must not be set in LOCAL_PENTEST_MODE.");
-    }
-    return;
   }
 
   if (values.TRUST_PROXY_MODE === "whitelist") {
@@ -222,6 +204,31 @@ export function assertFailClosedProductionConfig(
     }
   }
 
+  const isVercel = values.VERCEL === "1" || Boolean(values.VERCEL_ENV);
+  const isLocalPentest = values.LOCAL_PENTEST_MODE === "true";
+
+  if (isVercel && isLocalPentest) {
+    throw new Error("FATAL: LOCAL_PENTEST_MODE cannot be enabled on Vercel deployments.");
+  }
+
+  if (isLocalPentest) {
+    if (!hasNonEmptyValue(values.FIRESTORE_EMULATOR_HOST)) {
+      throw new Error("FATAL: LOCAL_PENTEST_MODE requires FIRESTORE_EMULATOR_HOST.");
+    }
+    const emuHost = extractHostFromHostPort(values.FIRESTORE_EMULATOR_HOST.trim());
+    if (!isLoopbackHost(emuHost)) {
+      throw new Error("FATAL: LOCAL_PENTEST_MODE requires a loopback FIRESTORE_EMULATOR_HOST.");
+    }
+    const baseHost = new URL(values.APP_BASE_URL).hostname;
+    if (!isLoopbackHost(baseHost)) {
+      throw new Error("FATAL: LOCAL_PENTEST_MODE requires a loopback APP_BASE_URL.");
+    }
+    if (hasNonEmptyValue(values.GCP_SERVICE_ACCOUNT_JSON)) {
+      throw new Error("FATAL: GCP_SERVICE_ACCOUNT_JSON must not be set in LOCAL_PENTEST_MODE.");
+    }
+    return;
+  }
+
   const isHostedOrProd = isVercel || values.NODE_ENV === "production";
   if (!isHostedOrProd) {
     return;
@@ -231,7 +238,7 @@ export function assertFailClosedProductionConfig(
     throw new Error("FATAL: TRUST_PROXY_MODE=vercel is only allowed on Vercel deployments.");
   }
 
-  if (values.FIRESTORE_EMULATOR_HOST) {
+  if (hasNonEmptyValue(values.FIRESTORE_EMULATOR_HOST)) {
     throw new Error("FATAL: FIRESTORE_EMULATOR_HOST must not be set in production.");
   }
   if (values.ALLOW_INSECURE_LOCAL_COOKIES === "true") {
@@ -247,26 +254,30 @@ export function assertFailClosedProductionConfig(
     throw new Error("FATAL: WEBAUTHN_RP_ID must be a non-localhost domain matching APP_BASE_URL.");
   }
 
-  if (values.KMS_PROVIDER !== "gcp-kms" || !values.GCP_KMS_KEY_RESOURCE) {
+  if (
+    values.KMS_PROVIDER !== "gcp-kms" ||
+    !hasNonEmptyValue(values.GCP_KMS_KEY_RESOURCE) ||
+    !GCP_KMS_CRYPTO_KEY_RE.test(values.GCP_KMS_KEY_RESOURCE.trim())
+  ) {
     throw new Error("FATAL: Production requires KMS_PROVIDER=gcp-kms and GCP_KMS_KEY_RESOURCE.");
   }
   if (
     values.RATE_LIMIT_BACKEND !== "upstash" ||
-    !values.UPSTASH_REDIS_REST_URL ||
-    !values.UPSTASH_REDIS_REST_URL.startsWith("https://") ||
-    !values.UPSTASH_REDIS_REST_TOKEN
+    !hasNonEmptyValue(values.UPSTASH_REDIS_REST_URL) ||
+    !values.UPSTASH_REDIS_REST_URL.trim().startsWith("https://") ||
+    !hasNonEmptyValue(values.UPSTASH_REDIS_REST_TOKEN)
   ) {
     throw new Error(
       "FATAL: Production requires RATE_LIMIT_BACKEND=upstash with https:// UPSTASH_REDIS_REST_URL and token.",
     );
   }
-  if (values.MAILER_PROVIDER !== "resend" || !values.RESEND_API_KEY) {
+  if (values.MAILER_PROVIDER !== "resend" || !hasNonEmptyValue(values.RESEND_API_KEY)) {
     throw new Error("FATAL: Production requires MAILER_PROVIDER=resend and RESEND_API_KEY.");
   }
   if (values.EMAIL_FROM.toLowerCase().endsWith(".local")) {
     throw new Error("FATAL: EMAIL_FROM must use a real verified domain in production.");
   }
-  if (!values.TURNSTILE_SECRET_KEY) {
+  if (!hasNonEmptyValue(values.TURNSTILE_SECRET_KEY)) {
     throw new Error("FATAL: Production requires TURNSTILE_SECRET_KEY.");
   }
   if (isVercel && values.TRUST_PROXY_MODE === "none") {

@@ -352,4 +352,31 @@ pnpm build
 pnpm scan:bundle
 pnpm test:e2e
 ```
-*(After all 5 batches pass every exit gate with exit code 0, proceed to Step 5 / Re-Doubt verification before starting Phase 2.)*
+
+---
+
+## Post-Fix Regression & Bug Audit (Round 2 — Post-`e4e6c08`, 2026-11-30)
+
+An independent read-only regression & bug-hunt subagent audited commit `e4e6c08` (`git diff cfe278c..e4e6c08`) against actual source and `node_modules` SDKs, identifying 11 concrete regressions/new-bugs/partial-fixes (+ 1 minor `NaN` step edge). All 12 items were resolved via strict TDD (`RED → GREEN`) and re-verified across all Phase 1 gates:
+
+| # | Area | Finding Verified Live | Resolution Applied |
+|---|---|---|---|
+| R1 | `logger.ts` | `logger.child(bindings)` bypassed `hooks.logMethod` after wildcard paths were dropped (`F19` regression) | Installed prototype-safe `installChildSanitizer` sanitizing `child()` and chained `child().child()` bindings + restored `*.password`/`*.token`/`*.secret` wildcards in `REDACTED_LOG_PATHS` |
+| R2 | `logger.ts` | `log.error(err, "msg")` flattened `Error` onto root JSON instead of Pino's `err: {...}` schema | Mapped `index === 0 && arg instanceof Error` to `{ err: sanitizeLogValue(...) }` + custom `serializers.err` preserving `type: "Error"` |
+| R3 | `proxy.ts` + `headers.ts` | Stripping `x-forwarded-host/proto/port` on App Router headers would break Next.js 16 Server Actions behind trusted proxies (`TRUST_PROXY_MODE=whitelist`/`vercel`) | Added `{ stripForwardedHost?: boolean }` to `stripUntrustedRequestHeaders`; strip `x-forwarded-*` unconditionally on `intlHeaders` and only on App Router headers when `TRUST_PROXY_MODE === "none"` |
+| R4 | `proxy.ts` | Raw `request.url` passed to `intlMiddleware` enabled `Host: evil.example` `307 Location` open redirect on `next start` | Rebased `intlRequest` URL & `host` header to `APP_BASE_URL` (`canonicalOrigin`) + added `anchorRedirectLocation` on redirect responses |
+| R5 | `password-policy.ts` | Delimiter-only passwords (`"------------"`, `"-._-._-._-._"`) normalized to `""`, bypassing low-entropy check | Checked `uniqueTrimmedChars` + rejected `normalized.length === 0` whenever `password.trim().length > 0` |
+| R6 | `audit-signer.ts` | `verifyAuditShardChain` crashed uncaught on tampered Firestore metadata containing `NaN`/`Infinity`/cycles | Wrapped `computeAuditEntryHash(entry)` in `try/catch`, returning `{ valid: false, failedIndex, reason: "INVALID_ENTRY_PAYLOAD" }` |
+| R7 | `safe-markdown.ts` | `line.indexOf("]", i + 1)` remained $O(N^2)$ on `"ก" + "[".repeat(32764) + "]"` (~30ms) | Replaced with single-pass $O(N)$ `buildNextCloseBracketTable` (`Int32Array`) built only when `parenMap.size > 0` |
+| R8 | `rate-limit.ts` | Saturated 10k bucket ran full $O(N)$ `sweepExpired` on every flood key + `UpstashRateLimiter` cache eviction had 0% test execution | Tracked per-bucket `nextPruneAtMs` ($O(1)$ flood reject until earliest expiry) + added injectable `createRatelimit`/`maxCachedLimiters` and real FIFO eviction unit test |
+| R9 | `env.ts` | Whitespace-only prod secrets (`"   "`) passed boot guard + `LOCAL_PENTEST_MODE` skipped `whitelist` IP check | Added `hasNonEmptyValue` + `GCP_KMS_CRYPTO_KEY_RE` checks and moved `TRUST_PROXY_MODE=whitelist` validation before `if (isLocalPentest)` |
+| R10 | `kms.ts` | `decodeStrictBase64Url` accepted `length % 4 === 1` (`"A"`) and non-zero trailing pad bits (`"AB"`) | Rejected `encoded.length % 4 === 1` and enforced exact canonical round-trip `decoded.toString("base64url") === encoded` |
+| R11 | `headers.ts` + `proxy.ts` | `mostRestrictiveZone("api"|"private", "auth_token")` returned `"auth_token"` (widening CSP with Turnstile) | Ranked `api (4) > private (3) > auth_token (2) > auth (1) > public (0)` + added orthogonal `forceNoReferrer` option in `buildSecurityHeaders` |
+| R12 | `totp.ts` | `lastAcceptedStep: Number.NaN` bypassed `matchedStep <= input.lastAcceptedStep` | Added `!Number.isSafeInteger(input.lastAcceptedStep)` fail-closed guard |
+
+**Re-Verified Exit Gates (2026-11-30 — All Exit 0):**
+- `pnpm typecheck` (`tsc --noEmit`, TS `7.0.2`): **Exit 0**
+- `pnpm lint` (Biome 71 files + ESLint Security): **Exit 0** (0 errors, 0 warnings)
+- `pnpm test:unit`: **Exit 0** — **21/21 files, 113/113 tests passed**
+- `pnpm test:mutation` (Stryker `10.1.1`): **Exit 0** — **`80.67%` total (`82.61%` covered)** across 17 files / 3,380 mutants (`2,657 killed`, `69 timeout`)
+- `pnpm build && pnpm scan:bundle && pnpm test:e2e`: **Exit 0** — `104.17 KB` gzipped modern JS, 0 leaks, **3/3 Playwright Chromium E2E tests passed**

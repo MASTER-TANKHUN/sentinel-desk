@@ -116,6 +116,15 @@ describe("Phase 0 Smoke — Runtime, Argon2id (Node 26 LTS) & Hardened Fail-Clos
         GCP_SERVICE_ACCOUNT_JSON: '{"type":"sa"}',
       }),
     ).toThrow(/GCP_SERVICE_ACCOUNT_JSON/);
+
+    // TRUST_PROXY_MODE=whitelist must be validated even when LOCAL_PENTEST_MODE=true
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...basePentest,
+        TRUST_PROXY_MODE: "whitelist",
+        TRUST_PROXY_IPS: "not-an-ip",
+      }),
+    ).toThrow(/TRUST_PROXY_IPS/);
   });
 
   it("enforces strict production invariants (KMS, HTTPS Upstash, RP_ID, Turnstile, Proxy, Email, Zero NEXT_PUBLIC_FIREBASE)", () => {
@@ -163,6 +172,43 @@ describe("Phase 0 Smoke — Runtime, Argon2id (Node 26 LTS) & Hardened Fail-Clos
         NEXT_PUBLIC_FIREBASE_API_KEY: "AIzaFake",
       }),
     ).toThrow(/NEXT_PUBLIC_FIREBASE_/);
+
+    // Whitespace-only production secrets and malformed GCP KMS key resources must fail closed
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        GCP_KMS_KEY_RESOURCE: "   ",
+      }),
+    ).toThrow(/GCP_KMS_KEY_RESOURCE/);
+
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        GCP_KMS_KEY_RESOURCE:
+          "projects/p/locations/asia-southeast1/keyRings/sd/cryptoKeys/ev/cryptoKeyVersions/1",
+      }),
+    ).toThrow(/GCP_KMS_KEY_RESOURCE/);
+
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        UPSTASH_REDIS_REST_TOKEN: "   ",
+      }),
+    ).toThrow(/UPSTASH_REDIS_REST_URL/);
+
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        RESEND_API_KEY: "   ",
+      }),
+    ).toThrow(/RESEND_API_KEY/);
+
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        TURNSTILE_SECRET_KEY: "   ",
+      }),
+    ).toThrow(/TURNSTILE_SECRET_KEY/);
 
     // F11a: Vercel preview with non-production NODE_ENV must still fail closed
     expect(() =>

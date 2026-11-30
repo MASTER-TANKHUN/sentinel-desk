@@ -1,7 +1,7 @@
 # SentinelDesk — Project Progress & Cold-Start Handoff
 
 > **Last Updated:** 2026-11-30
-> **Current Phase:** **Phase 1 COMPLETE & DOUBT-GATE-1 HARDENED** (all 17 `src/server/security/*` modules + `src/proxy.ts` + all 24 Doubt Gate 1 findings `F01`–`F24` reconciled & resolved via strict TDD)
+> **Current Phase:** **Phase 1 COMPLETE & DOUBT-GATE-1 + POST-FIX REGRESSION AUDIT VERIFIED** (all 17 `src/server/security/*` modules + `src/proxy.ts` + `src/env.ts` hardened through 3-pass Doubt Gate 1 `F01`–`F24` + Round 2 Post-Fix Regression Audit `R1`–`R12`)
 > **Next Phase:** **Phase 2 — `SecureAuth` Engine on Firestore (`src/server/firebase/admin.ts` + `src/server/auth/*`) & Auth Modules 1–3 (`/auth/login`, `/auth/signup`, `/auth/mfa`, `/auth/mfa-setup`, `/auth/verify-email`, `/auth/forgot-password`, `/auth/reset-password`) + Playwright Concurrency & Passkey Virtual Authenticator Tests + Doubt Gate 2**
 
 ---
@@ -33,7 +33,7 @@
 | **Firebase CLI** | Global `15.0.0` / DevDep `15.37.0` | Firestore (`127.0.0.1:8085`), Storage (`127.0.0.1:9199`), UI (`127.0.0.1:4005`) |
 | **Playwright Chromium** | Chrome for Testing `159.0.8154.6` (`v1255`) | Installed locally; runs against live `next start` |
 | **Local Secrets** | `.env.local` generated & gitignored | `LOCAL_PENTEST_MODE=true`, `FIRESTORE_EMULATOR_HOST=127.0.0.1:8085`, 6 distinct 256-bit hex secrets + ECDSA P-256 keypair (no `NODE_ENV` override) |
-| **Git Repository** | `main` branch initialized locally | Author: `Master T <MASTER-TANKHUN@users.noreply.github.com>` (`03a130e` Phase 0, `cfe278c` Phase 1 initial, plus Phase 1 Doubt Gate 1 closeout commit) |
+| **Git Repository** | `main` branch initialized locally | Author: `Master T <MASTER-TANKHUN@users.noreply.github.com>` (`03a130e` Phase 0, `cfe278c` Phase 1 initial, `e4e6c08` Doubt Gate 1 fixes, plus Post-Fix Regression Audit `R1`–`R12` closeout commit) |
 
 > **Windows Shell Reminder:** In fresh PowerShell shells, refresh PATH/JAVA_HOME before running commands:
 > `$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User"); $env:JAVA_HOME = [System.Environment]::GetEnvironmentVariable("JAVA_HOME","Machine")`
@@ -71,13 +71,13 @@ All 17 modules under `src/server/security/` (server-only except pure `headers.ts
 13. `audit-signer.ts`: `toJSON()`-aware `canonicalJson` (preserves `Date`/Firestore `Timestamp`, rejects `NaN`/`Infinity`/cycles/depth > 32), hashes `userAgentSummary`, domain-separated ECDSA P-256 signatures (`entry` vs `checkpoint`), case-insensitive `selectAuditShard`, hardened `verifyAuditShardChain` (mandatory critical-event ECDSA policy, genesis `seq === 1` + checkpoint `expectedStartSeq`, shard consistency, fail-closed sparse entries, strict lowercase 64-hex hashes — **Plan Mutation M3**).
 14. `turnstile.ts` & `logger.ts`: Turnstile runtime `VERCEL`/prod bypass guard + `redirect: "error"` + JSON `null`/array guard + case-insensitive hostname; Pino deep cycle-safe recursive case-insensitive redaction (`hooks.logMethod`) covering objects, arrays, mixed-case headers, `Error` + `cause`, and SentinelDesk domain secrets + allowlisted `LOG_LEVEL`.
 
-### Latest Verified Phase 1 Exit Gate Results (All Exit 0 — 2026-11-30)
+### Latest Verified Phase 1 Exit Gate Results (All Exit 0 — 2026-11-30, Post-Fix Regression Audit `R1`–`R12`)
 | Gate | Command | Verified Result |
 |---|---|---|
 | **Typecheck** | `pnpm typecheck` | **Exit 0** (`tsc --noEmit`, TS `7.0.2`) |
 | **Lint & Security** | `pnpm lint` | **Exit 0** — Biome `2.6.9` (71 files, **0 errors, 0 warnings**) + ESLint Security on 100% TS/TSX (**0 errors, 0 warnings**) |
-| **Unit + Binary/Unicode PBT** | `pnpm test:unit` | **Exit 0** — **21/21 files, 110/110 tests passed** (1.03s) |
-| **Stryker Mutation Gate** | `pnpm test:mutation` | **Exit 0** — **`80.52%` total (`82.81%` covered)** across 17 files / 3,291 mutants (`2,594 killed`, `55 timeout`, `>= 80%` threshold passed) |
+| **Unit + Binary/Unicode PBT** | `pnpm test:unit` | **Exit 0** — **21/21 files, 113/113 tests passed** (0.97s) |
+| **Stryker Mutation Gate** | `pnpm test:mutation` | **Exit 0** — **`80.67%` total (`82.61%` covered)** across 17 files / 3,380 mutants (`2,657 killed`, `69 timeout`, `>= 80%` threshold passed) |
 | **Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — Modern JS `340.98 KB raw / 104.17 KB gzipped` (`<= 190 KB` budget), Legacy `noModule` `69.91 KB gzipped`, **0 leaks, 0 `.map` files** |
 | **Playwright Live CSP/Headers E2E** | `pnpm test:e2e` | **Exit 0** — **3/3 Chromium tests passed** on live `next start` (**0 `securitypolicyviolation`**, **0 `pageerror`**, fresh per-request nonces, `no-store, private`, `X-Forwarded-Host` & `//evil.example` blocked, `/en/auth/%72eset-password` `no-referrer`, `/api/v1/assets/foo.png` & `/robots.txt/anything` protected) |
 | **Firestore & Storage Rules** | `pnpm test:rules` (Phase 0 baseline, unchanged rules) | **Exit 0** — **2/2 files, 5/5 tests passed** (100% client `deny all`) |

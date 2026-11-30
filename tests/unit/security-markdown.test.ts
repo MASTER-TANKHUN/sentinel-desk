@@ -50,10 +50,16 @@ describe("safe-markdown security module (ASVS 5.0 V1.2 / V1.5 + anti-tracking-pi
     const t0 = performance.now();
     const html1 = renderSafeMarkdownToHtml("![]((".repeat(6553));
     const html2 = renderSafeMarkdownToHtml("[](".repeat(10922));
+    const html3 = renderSafeMarkdownToHtml(`ก${"[".repeat(32764)}]`);
+    const html4 = renderSafeMarkdownToHtml(`ก${"![".repeat(16380)}]`);
+    const html5 = renderSafeMarkdownToHtml(`${"[".repeat(32760)}]()`);
     const elapsedMs = performance.now() - t0;
 
     expect(html1).toContain("<p>");
     expect(html2).toContain("<p>");
+    expect(html3).toContain("<p>");
+    expect(html4).toContain("<p>");
+    expect(html5).toContain("<p>");
     // Uninstrumented Node budget is < 50ms; Stryker per-statement instrumentation adds ~10x loop overhead
     const budgetMs = process.cwd().includes(".stryker-tmp") ? 800 : 50;
     expect(elapsedMs).toBeLessThan(budgetMs);

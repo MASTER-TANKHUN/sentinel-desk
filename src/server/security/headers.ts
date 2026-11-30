@@ -3,9 +3,9 @@ export type RouteZone = "public" | "auth" | "auth_token" | "private" | "api";
 const ZONE_STRICTNESS: Record<RouteZone, number> = {
   public: 0,
   auth: 1,
-  private: 2,
-  api: 3,
-  auth_token: 4,
+  auth_token: 2,
+  private: 3,
+  api: 4,
 };
 
 const UNTRUSTED_EXACT_HEADERS = new Set([
@@ -14,10 +14,13 @@ const UNTRUSTED_EXACT_HEADERS = new Set([
   "x-nonce",
   "x-request-id",
   "x-next-intl-locale",
+  "content-security-policy",
+]);
+
+const FORWARDED_HOST_HEADERS = new Set([
   "x-forwarded-host",
   "x-forwarded-proto",
   "x-forwarded-port",
-  "content-security-policy",
 ]);
 
 const UNTRUSTED_HEADER_PREFIXES = ["x-middleware-", "x-invoke-", "x-nextjs-"] as const;
@@ -107,11 +110,22 @@ export function classifyRouteZone(pathname: string): RouteZone {
   return EXPLICIT_PUBLIC_PATHS.has(normalizedPublic) ? "public" : "private";
 }
 
-export function stripUntrustedRequestHeaders(incoming: Headers): Headers {
+export interface StripHeaderOptions {
+  stripForwardedHost?: boolean;
+}
+
+export function stripUntrustedRequestHeaders(
+  incoming: Headers,
+  options: StripHeaderOptions = {},
+): Headers {
+  const stripForwardedHost = options.stripForwardedHost ?? true;
   const sanitized = new Headers();
   incoming.forEach((value, key) => {
     const lower = key.toLowerCase();
     if (UNTRUSTED_EXACT_HEADERS.has(lower)) {
+      return;
+    }
+    if (stripForwardedHost && FORWARDED_HOST_HEADERS.has(lower)) {
       return;
     }
     if (UNTRUSTED_HEADER_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
@@ -137,6 +151,7 @@ export interface CspBuildOptions {
   nonce: string;
   isDev: boolean;
   isHttps: boolean;
+  forceNoReferrer?: boolean;
 }
 
 export function buildCspHeader(options: CspBuildOptions): string {
@@ -188,7 +203,7 @@ export function buildSecurityHeaders(options: CspBuildOptions): Headers {
   );
 
   const referrerPolicy =
-    options.zone === "auth_token" || options.zone === "api"
+    options.forceNoReferrer || options.zone === "auth_token" || options.zone === "api"
       ? "no-referrer"
       : "strict-origin-when-cross-origin";
   headers.set("Referrer-Policy", referrerPolicy);

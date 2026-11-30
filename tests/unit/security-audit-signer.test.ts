@@ -353,6 +353,15 @@ describe("audit-signer security module (ADR-03)", () => {
     expect(
       verifyAuditShardChain([{ ...e1, signature: "AAAA" }], keyRing, { expectedShard: 5 }),
     ).toEqual({ valid: false, failedIndex: 0, reason: "INVALID_ECDSA_SIGNATURE" });
+
+    // Tampered/corrupted metadata (e.g. NaN or Infinity stored in Firestore) must return valid:false without crashing
+    expect(
+      verifyAuditShardChain(
+        [{ ...e1, metadata: { cvss: Number.NaN } }, e2UnsignedNonCritical],
+        keyRing,
+        { expectedShard: 5 },
+      ),
+    ).toEqual({ valid: false, failedIndex: 0, reason: "INVALID_ENTRY_PAYLOAD" });
   });
 
   it("shards authenticated events by actorUid and spreads anonymous/unauthenticated case-insensitively (F07g)", () => {

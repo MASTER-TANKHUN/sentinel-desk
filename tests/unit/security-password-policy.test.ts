@@ -119,6 +119,24 @@ describe("password-policy security module (NIST 800-63B / ASVS 5.0 V6.2)", () =>
       reasons: ["CONTAINS_USER_CONTEXT"],
     });
 
+    // Delimiter-only / separator-only passwords must NEVER bypass low-entropy check
+    for (const delimiterOnly of [
+      "------------",
+      "____________",
+      "............",
+      "-._-._-._-._",
+      "   ------   ",
+      "a-b-a-b-a-b-a-b",
+    ]) {
+      expect(
+        validatePasswordPolicy(delimiterOnly),
+        `Delimiter-only password must be rejected: ${delimiterOnly}`,
+      ).toEqual({
+        valid: false,
+        reasons: ["COMMON_OR_BREACHED"],
+      });
+    }
+
     // Short (<4 char) local-part or displayName must NOT trigger false positive
     expect(
       validatePasswordPolicy("al_StrongRandomPhrase99", {

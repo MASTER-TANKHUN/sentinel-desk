@@ -168,12 +168,15 @@ export function validatePasswordPolicy(
     reasons.add("CONTAINS_CONTROL_CHAR");
   }
 
+  const nfkcTrimmedLower = password.normalize("NFKC").trim().toLowerCase();
   const normalized = normalizeForBreachCheck(password);
   const rootStem = extractRootStem(normalized);
   const uniqueChars = new Set(Array.from(normalized));
+  const uniqueTrimmedChars = new Set(Array.from(nfkcTrimmedLower));
 
   if (
-    (normalized.length > 0 && uniqueChars.size <= 2) ||
+    (nfkcTrimmedLower.length > 0 &&
+      (normalized.length === 0 || uniqueChars.size <= 2 || uniqueTrimmedChars.size <= 2)) ||
     BREACHED_NUMERIC_SEQUENCES.has(normalized) ||
     BREACHED_ROOT_STEMS.has(normalized) ||
     (rootStem.length > 0 && BREACHED_ROOT_STEMS.has(rootStem))

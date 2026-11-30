@@ -99,8 +99,11 @@ export function verifyTotpCode(input: VerifyTotpInput): VerifyTotpResult {
 
   const matchedStep = Math.floor(nowMs / (TOTP_PERIOD_SECONDS * 1000)) + delta;
 
-  // RFC 6238 §5.2 monotonic step guard: disallow accepting older/same steps after a newer step
-  if (input.lastAcceptedStep !== undefined && matchedStep <= input.lastAcceptedStep) {
+  // RFC 6238 §5.2 monotonic step guard: disallow accepting older/same steps or non-integer step state
+  if (
+    input.lastAcceptedStep !== undefined &&
+    (!Number.isSafeInteger(input.lastAcceptedStep) || matchedStep <= input.lastAcceptedStep)
+  ) {
     return { valid: false, nextUsedHashes: activeUsed };
   }
 

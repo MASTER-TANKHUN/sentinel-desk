@@ -50,10 +50,11 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
     expect(classifyRouteZone("/.well-known/security.txt")).toBe("api");
   });
 
-  it("orders route zones by strictness via mostRestrictiveZone", () => {
+  it("orders route zones by CSP strictness without widening private/api CSP via mostRestrictiveZone", () => {
     expect(mostRestrictiveZone("public", "private")).toBe("private");
     expect(mostRestrictiveZone("auth", "auth_token")).toBe("auth_token");
-    expect(mostRestrictiveZone("private", "auth_token")).toBe("auth_token");
+    expect(mostRestrictiveZone("private", "auth_token")).toBe("private");
+    expect(mostRestrictiveZone("api", "auth_token")).toBe("api");
     expect(mostRestrictiveZone("api", "public")).toBe("api");
     expect(mostRestrictiveZone("public", "auth")).toBe("auth");
   });
@@ -103,6 +104,16 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
     ]) {
       expect(sanitized.get(h), `Header ${h} must be stripped`).toBeNull();
     }
+
+    // Trusted proxy mode option preserves x-forwarded-host/proto/port for Next.js 16 Server Actions while still stripping spoofed identity/internal headers
+    const trustedProxySanitized = stripUntrustedRequestHeaders(incoming, {
+      stripForwardedHost: false,
+    });
+    expect(trustedProxySanitized.get("x-forwarded-host")).toBe("evil.example");
+    expect(trustedProxySanitized.get("x-forwarded-proto")).toBe("http");
+    expect(trustedProxySanitized.get("x-forwarded-port")).toBe("8080");
+    expect(trustedProxySanitized.get("x-user-id")).toBeNull();
+    expect(trustedProxySanitized.get("x-middleware-subrequest")).toBeNull();
   });
 
   it("generates distinct cryptographic base64 nonces of at least 128 bits", () => {
@@ -277,6 +288,45 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
 
     const encodedApp = proxy(new NextRequest("http://localhost:3000/en/%61pp"));
     expect(encodedApp.headers.get("cache-control")).toBe("no-store, private");
+
+    // Host-header open redirect defense on non-Vercel / next start: anchor Location to APP_BASE_URL
+    const prevBase = process.env.APP_BASE_URL;
+    const prevTrust = process.env.TRUST_PROXY_MODE;
+    try {
+      process.env.APP_BASE_URL = "http://localhost:3000";
+      const spoofedHostRedirect = proxy(
+        new NextRequest("http://evil.example/", {
+          headers: { host: "evil.example" },
+        }),
+      );
+      expect(spoofedHostRedirect.status).toBe(307);
+      expect(spoofedHostRedirect.headers.get("location")).toBe("http://localhost:3000/en");
+
+      // Behind TRUST_PROXY_MODE=whitelist, App Router keeps x-forwarded-host for Server Actions while next-intl Link stays clean
+      process.env.TRUST_PROXY_MODE = "whitelist";
+      const proxiedReq = new NextRequest("http://127.0.0.1:3000/en", {
+        headers: {
+          "x-forwarded-host": "sentineldesk.example",
+          "x-forwarded-proto": "https",
+        },
+      });
+      const proxiedRes = proxy(proxiedReq);
+      expect(proxiedRes.headers.get("x-middleware-request-x-forwarded-host")).toBe(
+        "sentineldesk.example",
+      );
+      expect(proxiedRes.headers.get("link") ?? "").not.toContain("sentineldesk.example");
+    } finally {
+      if (prevBase === undefined) {
+        delete process.env.APP_BASE_URL;
+      } else {
+        process.env.APP_BASE_URL = prevBase;
+      }
+      if (prevTrust === undefined) {
+        delete process.env.TRUST_PROXY_MODE;
+      } else {
+        process.env.TRUST_PROXY_MODE = prevTrust;
+      }
+    }
 
     const encodedReset = proxy(new NextRequest("http://localhost:3000/en/auth/%72eset-password"));
     expect(encodedReset.headers.get("referrer-policy")).toBe("no-referrer");

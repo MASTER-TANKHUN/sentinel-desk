@@ -83,10 +83,23 @@ function buildMatchingParenMap(line: string): Map<number, number> {
   return matches;
 }
 
+function buildNextCloseBracketTable(line: string): Int32Array {
+  const next = new Int32Array(line.length + 1);
+  let closest = -1;
+  next[line.length] = -1;
+  for (let i = line.length - 1; i >= 0; i--) {
+    if (line.charAt(i) === "]") {
+      closest = i;
+    }
+    next[i] = closest;
+  }
+  return next;
+}
+
 function parseInlineTokens(line: string): SafeInlineToken[] {
   const tokens: SafeInlineToken[] = [];
   const parenMap = buildMatchingParenMap(line);
-  const lastCloseBracket = line.lastIndexOf("]");
+  const nextCloseBracket = parenMap.size > 0 ? buildNextCloseBracketTable(line) : null;
   const lastTick = line.lastIndexOf("`");
   const lastBold = line.lastIndexOf("**");
   const lastStar = line.lastIndexOf("*");
@@ -106,8 +119,8 @@ function parseInlineTokens(line: string): SafeInlineToken[] {
     const ch = line.charAt(i);
 
     // Block all markdown images ![alt](url) to prevent external IP tracking pixels
-    if (ch === "!" && line.charAt(i + 1) === "[" && lastCloseBracket > i + 1) {
-      const closeBracket = line.indexOf("]", i + 2);
+    if (ch === "!" && line.charAt(i + 1) === "[" && nextCloseBracket !== null) {
+      const closeBracket = nextCloseBracket[i + 2] ?? -1;
       if (closeBracket !== -1 && line.charAt(closeBracket + 1) === "(") {
         const closeParen = parenMap.get(closeBracket + 1);
         if (closeParen !== undefined) {
@@ -120,8 +133,8 @@ function parseInlineTokens(line: string): SafeInlineToken[] {
     }
 
     // Inline links [label](url)
-    if (ch === "[" && lastCloseBracket > i) {
-      const closeBracket = line.indexOf("]", i + 1);
+    if (ch === "[" && nextCloseBracket !== null) {
+      const closeBracket = nextCloseBracket[i + 1] ?? -1;
       if (closeBracket !== -1 && line.charAt(closeBracket + 1) === "(") {
         const closeParen = parenMap.get(closeBracket + 1);
         if (closeParen !== undefined) {

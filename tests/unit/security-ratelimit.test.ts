@@ -189,9 +189,59 @@ describe("LocalSlidingWindowRateLimiter isolation & fail-closed saturation (F05a
     const k4AfterExpiry = await limiter.consume("loginIp", "k4", { limit: 1, windowMs: 60_000 });
     expect(k4AfterExpiry.allowed).toBe(true);
   });
+
+  it("handles large saturated bucket floods in O(1) per unseen key using nextPruneAtMs", async () => {
+    const now = 10_000;
+    const limiter = new LocalSlidingWindowRateLimiter({
+      now: () => now,
+      maxEntriesPerBucket: 5000,
+    });
+    for (let i = 0; i < 5000; i++) {
+      await limiter.consume("floodBucket", `seed-${i}`, { limit: 1, windowMs: 60_000 });
+    }
+
+    const t0 = performance.now();
+    for (let i = 0; i < 500; i++) {
+      const res = await limiter.consume("floodBucket", `attacker-${i}`, {
+        limit: 1,
+        windowMs: 60_000,
+      });
+      expect(res.allowed).toBe(false);
+      expect(res.resetAtMs).toBe(70_000);
+    }
+    const elapsedMs = performance.now() - t0;
+    const budgetMs = process.cwd().includes(".stryker-tmp") ? 200 : 15;
+    expect(elapsedMs).toBeLessThan(budgetMs);
+  });
 });
 
 describe("UpstashRateLimiter identifier encoding, bounds & retryAfter clamping (F05d, F05e, F24)", () => {
+  it("caches and FIFO-evicts Ratelimit instances when exceeding maxCachedLimiters", async () => {
+    const createdSpecs: string[] = [];
+    const seenIdentifiers: string[] = [];
+    const limiter = new UpstashRateLimiter({
+      maxCachedLimiters: 2,
+      createRatelimit: (limit, windowMs) => {
+        createdSpecs.push(`${limit}:${windowMs}`);
+        return {
+          limit: async (identifier: string) => {
+            seenIdentifiers.push(identifier);
+            return { success: true, limit, remaining: limit - 1, reset: 2000 };
+          },
+        };
+      },
+      now: () => 1000,
+    });
+
+    await limiter.consume("b", "k1", { limit: 5, windowMs: 1000 });
+    await limiter.consume("b", "k2", { limit: 5, windowMs: 1000 }); // cache hit
+    await limiter.consume("b", "k3", { limit: 10, windowMs: 2000 }); // cache size = 2
+    await limiter.consume("b", "k4", { limit: 15, windowMs: 3000 }); // evicts 5:1000
+    await limiter.consume("b", "k5", { limit: 5, windowMs: 1000 }); // recreated after eviction
+
+    expect(createdSpecs).toEqual(["5:1000", "10:2000", "15:3000", "5:1000"]);
+    expect(seenIdentifiers).toHaveLength(5);
+  });
   it("encodes bucket and key cleanly without delimiter collision and clamps minimum retryAfterSeconds", async () => {
     const seenIds: string[] = [];
     const limiter = new UpstashRateLimiter({

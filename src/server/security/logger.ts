@@ -31,6 +31,19 @@ export const REDACTED_LOG_PATHS = [
   "authorization",
   "cookie",
   "set-cookie",
+  "*.password",
+  "*.passwordHash",
+  "*.newPassword",
+  "*.currentPassword",
+  "*.token",
+  "*.accessToken",
+  "*.refreshToken",
+  "*.csrfToken",
+  "*.totpSecret",
+  "*.secret",
+  "*.wrappedDek",
+  "*.privateKey",
+  "*.apiKey",
   "req.headers.authorization",
   "req.headers.cookie",
   "res.headers['set-cookie']",
@@ -127,6 +140,19 @@ export interface SecurityLoggerOptions {
   level?: string;
 }
 
+function installChildSanitizer(logger: Logger): Logger {
+  const rawChild = logger.child;
+  logger.child = function sanitizedChild<ChildCustomLevels extends string = never>(
+    this: Logger,
+    bindings: pino.Bindings,
+    childOptions?: pino.ChildLoggerOptions<ChildCustomLevels>,
+  ): Logger<ChildCustomLevels> {
+    const safeBindings = sanitizeLogValue(bindings, 0, new WeakSet<object>()) as pino.Bindings;
+    return Reflect.apply(rawChild, this, [safeBindings, childOptions]) as Logger<ChildCustomLevels>;
+  };
+  return logger;
+}
+
 export function createSecurityLogger(
   destination?: DestinationStream,
   loggerOptions?: SecurityLoggerOptions,
@@ -140,20 +166,29 @@ export function createSecurityLogger(
     base: {
       service: "sentineldesk",
     },
+    serializers: {
+      err(err: unknown) {
+        return sanitizeLogValue(err, 0, new WeakSet<object>());
+      },
+    },
     timestamp: pino.stdTimeFunctions.isoTime,
     hooks: {
       logMethod(inputArgs, method) {
-        const sanitizedArgs = inputArgs.map((arg) =>
-          arg !== null && typeof arg === "object"
+        const sanitizedArgs = inputArgs.map((arg, index) => {
+          if (index === 0 && arg instanceof Error) {
+            return { err: sanitizeLogValue(arg, 0, new WeakSet<object>()) };
+          }
+          return arg !== null && typeof arg === "object"
             ? sanitizeLogValue(arg, 0, new WeakSet<object>())
-            : arg,
-        );
+            : arg;
+        });
         return method.apply(this, sanitizedArgs as Parameters<typeof method>);
       },
     },
   };
 
-  return destination ? pino(options, destination) : pino(options);
+  const logger = destination ? pino(options, destination) : pino(options);
+  return installChildSanitizer(logger);
 }
 
 let defaultLogger: Logger | null = null;

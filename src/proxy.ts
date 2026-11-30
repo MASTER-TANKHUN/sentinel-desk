@@ -57,6 +57,19 @@ function sanitizeAlternateLinkHeader(
   return rawLink;
 }
 
+function anchorRedirectLocation(rawLocation: string, canonicalOrigin: string): string {
+  const safeUrl = new URL(canonicalOrigin);
+  try {
+    const parsed = new URL(rawLocation, canonicalOrigin);
+    safeUrl.pathname = parsed.pathname.replace(/^\/{2,}/, "/");
+    safeUrl.search = parsed.search;
+    safeUrl.hash = parsed.hash;
+    return safeUrl.toString();
+  } catch {
+    return safeUrl.toString();
+  }
+}
+
 function applySecurityHeaders(
   response: NextResponse,
   secHeaders: Headers,
@@ -77,7 +90,10 @@ export function proxy(request: NextRequest): NextResponse {
   const isHttps = isHttpsRequest(request);
   const canonicalOrigin = getCanonicalOrigin(request);
 
-  const sanitizedRequestHeaders = stripUntrustedRequestHeaders(request.headers);
+  const stripForwardedOnApp = (process.env.TRUST_PROXY_MODE ?? "none") === "none";
+  const sanitizedRequestHeaders = stripUntrustedRequestHeaders(request.headers, {
+    stripForwardedHost: stripForwardedOnApp,
+  });
   sanitizedRequestHeaders.set("x-nonce", nonce);
   sanitizedRequestHeaders.set("x-request-id", requestId);
 
@@ -94,9 +110,13 @@ export function proxy(request: NextRequest): NextResponse {
     return apiResponse;
   }
 
-  // Pass a sanitized NextRequest (no spoofed x-forwarded-host/proto/port/x-next-intl-locale) to next-intl
-  const intlHeaders = stripUntrustedRequestHeaders(request.headers);
-  const intlRequest = new NextRequest(request.url, {
+  // Pass a canonicalized, sanitized NextRequest (no spoofed Host / x-forwarded-host/proto/port / x-next-intl-locale) to next-intl
+  const intlHeaders = stripUntrustedRequestHeaders(request.headers, { stripForwardedHost: true });
+  const canonicalRequestUrl = new URL(canonicalOrigin);
+  canonicalRequestUrl.pathname = request.nextUrl.pathname;
+  canonicalRequestUrl.search = request.nextUrl.search;
+  intlHeaders.set("host", canonicalRequestUrl.host);
+  const intlRequest = new NextRequest(canonicalRequestUrl, {
     method: request.method,
     headers: intlHeaders,
   });
@@ -105,35 +125,39 @@ export function proxy(request: NextRequest): NextResponse {
   const locationHeader = intlResponse.headers.get("location");
   const rewriteUrl = intlResponse.headers.get("x-middleware-rewrite");
 
-  let targetZone: RouteZone = rawZone;
+  let postIntlZone: RouteZone = rawZone;
   if (locationHeader) {
     try {
-      targetZone = mostRestrictiveZone(
-        rawZone,
-        classifyRouteZone(new URL(locationHeader, canonicalOrigin).pathname),
-      );
+      postIntlZone = classifyRouteZone(new URL(locationHeader, canonicalOrigin).pathname);
     } catch {
-      targetZone = mostRestrictiveZone(rawZone, "private");
+      postIntlZone = "private";
     }
   } else if (rewriteUrl) {
     try {
-      targetZone = mostRestrictiveZone(
-        rawZone,
-        classifyRouteZone(new URL(rewriteUrl, canonicalOrigin).pathname),
-      );
+      postIntlZone = classifyRouteZone(new URL(rewriteUrl, canonicalOrigin).pathname);
     } catch {
-      targetZone = mostRestrictiveZone(rawZone, "private");
+      postIntlZone = "private";
     }
   }
 
-  const securityHeaders = buildSecurityHeaders({ zone: targetZone, nonce, isDev, isHttps });
+  const targetZone = mostRestrictiveZone(rawZone, postIntlZone);
+  const forceNoReferrer =
+    rawZone === "auth_token" || postIntlZone === "auth_token" || targetZone === "api";
+  const securityHeaders = buildSecurityHeaders({
+    zone: targetZone,
+    nonce,
+    isDev,
+    isHttps,
+    forceNoReferrer,
+  });
   sanitizedRequestHeaders.set(
     "content-security-policy",
     securityHeaders.get("Content-Security-Policy") ?? "",
   );
 
-  // Preserve redirects (e.g., / -> /en or /th) while adding strictest security headers
+  // Preserve redirects (e.g., / -> /en or /th) while anchoring Location origin to APP_BASE_URL and adding strictest security headers
   if (locationHeader) {
+    intlResponse.headers.set("Location", anchorRedirectLocation(locationHeader, canonicalOrigin));
     applySecurityHeaders(intlResponse, securityHeaders, requestId);
     return intlResponse;
   }

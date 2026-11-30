@@ -321,7 +321,12 @@ export function verifyAuditShardChain(
       return { valid: false, failedIndex: i, reason: "BROKEN_PREV_HASH" };
     }
 
-    const recomputed = computeAuditEntryHash(entry);
+    let recomputed: string;
+    try {
+      recomputed = computeAuditEntryHash(entry);
+    } catch {
+      return { valid: false, failedIndex: i, reason: "INVALID_ENTRY_PAYLOAD" };
+    }
     if (!timingSafeEqualHex(entry.entryHash, recomputed)) {
       return { valid: false, failedIndex: i, reason: "ENTRY_HASH_MISMATCH" };
     }

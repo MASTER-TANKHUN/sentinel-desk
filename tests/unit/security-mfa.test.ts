@@ -161,6 +161,18 @@ describe("totp security module (ASVS 5.0 V6.3.3 / RFC 6238 §5.2)", () => {
     expect(res.valid).toBe(true);
     expect(res.nextUsedHashes).toHaveLength(2);
     expect(res.nextUsedHashes.map((e) => e.hash)).toEqual(["b".repeat(64), res.replayHash]);
+    // Non-finite / non-integer lastAcceptedStep must fail closed
+    expect(
+      verifyTotpCode({
+        secretBase32: enroll.secretBase32,
+        code,
+        uid: "uid-carol",
+        hmacKey: TOTP_HMAC_KEY,
+        usedHashes: [],
+        lastAcceptedStep: Number.NaN,
+        nowMs,
+      }).valid,
+    ).toBe(false);
   });
 });
 

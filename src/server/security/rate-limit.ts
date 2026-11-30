@@ -54,13 +54,18 @@ interface BucketEntry {
   expiresAtMs: number;
 }
 
+interface BucketState {
+  entries: Map<string, BucketEntry>;
+  nextPruneAtMs: number;
+}
+
 export interface LocalRateLimiterOptions {
   now?: () => number;
   maxEntriesPerBucket?: number;
 }
 
 export class LocalSlidingWindowRateLimiter implements RateLimiter {
-  private readonly buckets = new Map<string, Map<string, BucketEntry>>();
+  private readonly buckets = new Map<string, BucketState>();
   private readonly now: () => number;
   private readonly maxEntriesPerBucket: number;
 
@@ -69,24 +74,25 @@ export class LocalSlidingWindowRateLimiter implements RateLimiter {
     this.maxEntriesPerBucket = options.maxEntriesPerBucket ?? 10_000;
   }
 
-  private getBucketMap(bucket: string): Map<string, BucketEntry> {
-    let bucketMap = this.buckets.get(bucket);
-    if (!bucketMap) {
-      bucketMap = new Map<string, BucketEntry>();
-      this.buckets.set(bucket, bucketMap);
+  private getBucketState(bucket: string): BucketState {
+    let state = this.buckets.get(bucket);
+    if (!state) {
+      state = { entries: new Map<string, BucketEntry>(), nextPruneAtMs: Number.POSITIVE_INFINITY };
+      this.buckets.set(bucket, state);
     }
-    return bucketMap;
+    return state;
   }
 
-  private sweepExpired(bucketMap: Map<string, BucketEntry>, nowMs: number): number {
+  private sweepExpired(state: BucketState, nowMs: number): number {
     let earliestExpiry = Number.POSITIVE_INFINITY;
-    for (const [k, entry] of bucketMap) {
+    for (const [k, entry] of state.entries) {
       if (entry.expiresAtMs <= nowMs) {
-        bucketMap.delete(k);
+        state.entries.delete(k);
       } else if (entry.expiresAtMs < earliestExpiry) {
         earliestExpiry = entry.expiresAtMs;
       }
     }
+    state.nextPruneAtMs = earliestExpiry;
     return earliestExpiry;
   }
 
@@ -95,11 +101,13 @@ export class LocalSlidingWindowRateLimiter implements RateLimiter {
 
     const nowMs = this.now();
     const cutoff = nowMs - opts.windowMs;
-    const bucketMap = this.getBucketMap(bucket);
+    const state = this.getBucketState(bucket);
+    const bucketMap = state.entries;
     const existing = bucketMap.get(key);
 
     if (!existing && bucketMap.size >= this.maxEntriesPerBucket) {
-      const earliestExpiry = this.sweepExpired(bucketMap, nowMs);
+      const earliestExpiry =
+        nowMs >= state.nextPruneAtMs ? this.sweepExpired(state, nowMs) : state.nextPruneAtMs;
       // Fail closed under active unique-key saturation — NEVER evict active blocked entries (F05b)
       if (bucketMap.size >= this.maxEntriesPerBucket) {
         const resetAtMs = Number.isFinite(earliestExpiry) ? earliestExpiry : nowMs + opts.windowMs;
@@ -119,9 +127,13 @@ export class LocalSlidingWindowRateLimiter implements RateLimiter {
     if (active.length >= opts.limit) {
       const oldestActive = active.at(0) ?? nowMs;
       const latestActive = active.at(-1) ?? nowMs;
+      const expiresAtMs = latestActive + opts.windowMs;
       const resetAtMs = oldestActive + opts.windowMs;
       const retryAfterSeconds = Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000));
-      bucketMap.set(key, { timestamps: active, expiresAtMs: latestActive + opts.windowMs });
+      bucketMap.set(key, { timestamps: active, expiresAtMs });
+      if (expiresAtMs < state.nextPruneAtMs) {
+        state.nextPruneAtMs = expiresAtMs;
+      }
       return {
         allowed: false,
         limit: opts.limit,
@@ -132,7 +144,11 @@ export class LocalSlidingWindowRateLimiter implements RateLimiter {
     }
 
     active.push(nowMs);
-    bucketMap.set(key, { timestamps: active, expiresAtMs: nowMs + opts.windowMs });
+    const expiresAtMs = nowMs + opts.windowMs;
+    bucketMap.set(key, { timestamps: active, expiresAtMs });
+    if (expiresAtMs < state.nextPruneAtMs) {
+      state.nextPruneAtMs = expiresAtMs;
+    }
 
     const oldestActive = active.at(0) ?? nowMs;
     return {
@@ -152,6 +168,10 @@ export interface UpstashLimitResponse {
   reset: number;
 }
 
+export interface UpstashLimitHandle {
+  limit(identifier: string): Promise<UpstashLimitResponse>;
+}
+
 export interface UpstashRateLimiterOptions {
   url?: string;
   token?: string;
@@ -160,19 +180,25 @@ export interface UpstashRateLimiterOptions {
     limit: number,
     windowMs: number,
   ) => Promise<UpstashLimitResponse>;
+  createRatelimit?: (limit: number, windowMs: number) => UpstashLimitHandle;
+  maxCachedLimiters?: number;
   now?: () => number;
 }
 
 export class UpstashRateLimiter implements RateLimiter {
   private readonly redis: Redis | null;
-  private readonly limiters = new Map<string, Ratelimit>();
+  private readonly limiters = new Map<string, UpstashLimitHandle>();
   private readonly executeLimit?: UpstashRateLimiterOptions["executeLimit"];
+  private readonly createRatelimit?: UpstashRateLimiterOptions["createRatelimit"];
+  private readonly maxCachedLimiters: number;
   private readonly now: () => number;
 
   constructor(options: UpstashRateLimiterOptions) {
     this.now = options.now ?? (() => Date.now());
     this.executeLimit = options.executeLimit;
-    if (options.executeLimit) {
+    this.createRatelimit = options.createRatelimit;
+    this.maxCachedLimiters = options.maxCachedLimiters ?? MAX_CACHED_UPSTASH_LIMITERS;
+    if (options.executeLimit || options.createRatelimit) {
       this.redis = null;
     } else {
       if (!options.url || !options.token) {
@@ -182,27 +208,32 @@ export class UpstashRateLimiter implements RateLimiter {
     }
   }
 
-  private getOrCreateRatelimit(limit: number, windowMs: number): Ratelimit {
+  private getOrCreateRatelimit(limit: number, windowMs: number): UpstashLimitHandle {
     const cacheKey = `${limit}:${windowMs}`;
     const cached = this.limiters.get(cacheKey);
     if (cached) {
       return cached;
     }
-    if (!this.redis) {
-      throw new Error("Redis client not initialized.");
-    }
-    if (this.limiters.size >= MAX_CACHED_UPSTASH_LIMITERS) {
+    if (this.limiters.size >= this.maxCachedLimiters) {
       const oldestKey = this.limiters.keys().next().value;
       if (oldestKey !== undefined) {
         this.limiters.delete(oldestKey);
       }
     }
-    const windowSeconds = Math.max(1, Math.ceil(windowMs / 1000));
-    const created = new Ratelimit({
-      redis: this.redis,
-      limiter: Ratelimit.slidingWindow(limit, `${windowSeconds} s`),
-      prefix: "sentineldesk:rl",
-    });
+    let created: UpstashLimitHandle;
+    if (this.createRatelimit) {
+      created = this.createRatelimit(limit, windowMs);
+    } else {
+      if (!this.redis) {
+        throw new Error("Redis client not initialized.");
+      }
+      const windowSeconds = Math.max(1, Math.ceil(windowMs / 1000));
+      created = new Ratelimit({
+        redis: this.redis,
+        limiter: Ratelimit.slidingWindow(limit, `${windowSeconds} s`),
+        prefix: "sentineldesk:rl",
+      });
+    }
     this.limiters.set(cacheKey, created);
     return created;
   }

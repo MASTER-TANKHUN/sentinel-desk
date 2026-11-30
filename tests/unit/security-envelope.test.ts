@@ -142,6 +142,10 @@ describe("kms and envelope encryption (ADR-04)", () => {
     expect(decodeStrictBase64Url("", "ct", true).length).toBe(0);
     expect(() => decodeStrictBase64Url("abc!", "iv")).toThrow(/base64url/i);
     expect(() => decodeStrictBase64Url("!abc", "iv")).toThrow(/base64url/i);
+    // Reject non-canonical base64url (length % 4 === 1 and non-zero trailing pad bits)
+    expect(() => decodeStrictBase64Url("A", "ct")).toThrow(/base64url/i);
+    expect(() => decodeStrictBase64Url("AB", "ct")).toThrow(/base64url/i);
+    expect(decodeStrictBase64Url("AA", "ct")).toEqual(Buffer.from([0]));
     await expect(kms.wrapKey(Buffer.alloc(16))).rejects.toThrow(/32 bytes/i);
     await expect(kms.unwrapKey(Buffer.alloc(10).toString("base64url"), "v1")).rejects.toThrow(
       /wrapped DEK length/i,

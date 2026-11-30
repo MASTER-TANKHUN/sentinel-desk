@@ -28,10 +28,14 @@ export function decodeStrictBase64Url(encoded: string, label: string, allowEmpty
     }
     throw new Error(`Invalid empty base64url for ${label}.`);
   }
-  if (!STRICT_BASE64URL_RE.test(encoded)) {
+  if (encoded.length % 4 === 1 || !STRICT_BASE64URL_RE.test(encoded)) {
     throw new Error(`Invalid base64url characters in ${label}.`);
   }
-  return Buffer.from(encoded, "base64url");
+  const decoded = Buffer.from(encoded, "base64url");
+  if (decoded.toString("base64url") !== encoded) {
+    throw new Error(`Non-canonical base64url encoding in ${label}.`);
+  }
+  return decoded;
 }
 
 function assertLocalKmsAllowed(env: Readonly<Record<string, string | undefined>>): void {
