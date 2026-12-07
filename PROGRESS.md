@@ -1,112 +1,112 @@
 # SentinelDesk — Project Progress & Cold-Start Handoff
 
-> **Last Updated:** 2026-11-30
-> **Current Phase:** **Phase 1 COMPLETE & DOUBT-GATE-1 + POST-FIX REGRESSION AUDIT VERIFIED** (all 17 `src/server/security/*` modules + `src/proxy.ts` + `src/env.ts` hardened through 3-pass Doubt Gate 1 `F01`–`F24` + Round 2 Post-Fix Regression Audit `R1`–`R12`)
-> **Next Phase:** **Phase 2 — `SecureAuth` Engine on Firestore (`src/server/firebase/admin.ts` + `src/server/auth/*`) & Auth Modules 1–3 (`/auth/login`, `/auth/signup`, `/auth/mfa`, `/auth/mfa-setup`, `/auth/verify-email`, `/auth/forgot-password`, `/auth/reset-password`) + Playwright Concurrency & Passkey Virtual Authenticator Tests + Doubt Gate 2**
+> **Last Updated:** 2026-12-07
+> **Current Milestone:** **PHASE 2 COMPLETE, HARDENED THROUGH DOUBT GATE 2 (`P2-01`–`P2-23`), STAGE 3 PBT + STAGE 3.5 LIGHT DST + STRYKER `81.79%` PASSED — COMMITTED ON `main` (READY FOR `/compact`)**
+> **Active External Review Stage:** User-run full-system audit by **Opus 5.5** prepared in gitignored [Review/2026-12-07_Opus-5.5/PROMPT.md](./Review/2026-12-07_Opus-5.5/PROMPT.md).
+> **Next Step After `/compact`:**
+> 1. If user returns with findings from **Opus 5.5** (`Review/2026-12-07_Opus-5.5/`), independently verify every finding against real source files & installed SDKs, record any Plan Mutations in `Plan.md` first, fix verified issues via strict TDD, and re-verify all gates.
+> 2. Once external review is clean/closed, begin **Phase 3 (Parallel 3A/3B: Dashboard, Assets, Findings FSM + Stage 3.5 DST, Remediations, Checklists, Scoped PATs, Workspace RBAC)**.
 
 ---
 
 ## 1. Quick Context (Read First After `/compact` or New Session)
-- **Product:** **SentinelDesk** — Hardened Vulnerability, Findings & Remediation Triage Platform (12 modules, bilingual `en`/`th`, SEO-ready).
-- **Source-of-Truth Docs (always keep docs inside workspace folder):**
-  - [Plan.md](./Plan.md) — v2.1+ Locked Architecture (including Plan Mutations **M1–M3** from Doubt Gate 1), ADRs 01–04, OWASP ASVS 5.0 L2 Full + L3 Application Controls, 21 Core Skills + `ui-ux-award`, 12 Modules, 17 Firestore Collections.
+- **Product:** **SentinelDesk** — Hardened Vulnerability, Findings & Remediation Triage Platform (12 modules, bilingual `en`/`th`, international SEO-ready).
+- **Source-of-Truth Docs (always keep inside workspace folder):**
+  - [Plan.md](./Plan.md) — Locked Architecture including Plan Mutations **M1–M3** (Doubt Gate 1) and **M4–M6** (Doubt Gate 2), ADRs 01–04, OWASP ASVS 5.0 L2 Full + L3 Application Controls, 12 Modules, 17+1 (`session_families`) Firestore Collections.
   - [DESIGN.md](./DESIGN.md) — Visual System Contract (F8 Data Instrument / Lab + F10 Clean Utility, WCAG 2.2 AA Light/Dark tokens, Thai typography, motion rules).
-  - [docs/PHASE1-AUDIT-RECONCILIATION.md](./docs/PHASE1-AUDIT-RECONCILIATION.md) — Full 3-pass Doubt Gate 1 reconciliation (Auditor #1 + Red-Team Hunter #2 + Independent Verifier #3) with verdicts on `F01`–`F24`, false-positive refutations, and 5-Batch TDD plan.
+  - [docs/PHASE1-AUDIT-RECONCILIATION.md](./docs/PHASE1-AUDIT-RECONCILIATION.md) — Doubt Gate 1 reconciliation (`F01`–`F24`).
+  - [docs/PHASE2-AUDIT-RECONCILIATION.md](./docs/PHASE2-AUDIT-RECONCILIATION.md) — Doubt Gate 2 reconciliation (`P2-01`–`P2-23`), SDK verifications (`@simplewebauthn/server@14.1.0`, `resend@6.41.0`, `@marsidev/react-turnstile@1.6.3`), Plan Mutations `M4`–`M6`, and 5-batch TDD plan.
   - [report.md](./report.md) — Reference pentest defense report motivating Zero-Client-DB, Zero-Oracle, Multi-layer Rate Limit, and DAL authorization.
 - **Reference Security Baseline:** [MASTER-TANKHUN/SecureAuth](https://github.com/MASTER-TANKHUN/SecureAuth) — All 16 security controls + 14 audit checks carried forward.
 
-## 2. Hard Rules (Never Violate)
+## 2. Hard Rules & Agreed Testing Ladder (Never Violate)
 1. **Workspace Doc Rule:** Keep all plan, progress, and audit docs inside `c:\Users\OS\Downloads\firebase_CRUD_BestPractice\`.
 2. **Creator Privacy Hard Rule (Global Constraint #9):** NEVER write the creator's real legal name or PII anywhere in code, UI, metadata, JSON-LD, docs, or git commits. Use ONLY **`Master T`** and **`https://github.com/MASTER-TANKHUN`** (repo-local git author locked to `Master T <MASTER-TANKHUN@users.noreply.github.com>`).
-3. **Zero Client Firebase Exposure (Global Constraint #1):** Never import `firebase` / `firebase/*` / `@firebase/*` outside `tests/rules/**`, and never define `NEXT_PUBLIC_FIREBASE_*`.
-4. **TDD & Evidence Iron Laws:** Always write failing test first (RED → Verify RED → Minimal GREEN → Verify GREEN) and run full verification commands before claiming pass.
-5. **Doubt Gate & Verification Discipline:** Before moving to the next phase, run adversarial review (`doubt-driven-development`), independently verify findings against real source/SDKs (never blindly rubber-stamp — caught critical Cloud KMS `decrypt()` API refutation in `F12(a)`!), apply Plan Mutations in `Plan.md` before code changes, and keep `.env.local` strictly gitignored.
+3. **Zero Client Firebase Exposure (Global Constraint #1):** Never import `firebase` / `firebase/*` / `@firebase/*` outside `tests/rules/**`, and never define `NEXT_PUBLIC_FIREBASE_*`. `firestore.rules` & `storage.rules` stay 100% locked (`allow read, write: if false;`).
+4. **TDD & Verification Iron Law:** Always write failing test first (`RED → Verify RED → Minimal GREEN → Verify GREEN`) and run fresh commands to Exit 0 before claiming pass.
+5. **Agreed Testing & Verification Ladder (Approved by User):**
+   - **Stage 1:** Strict TDD (Unit + Real Firestore Emulator Integration + Playwright E2E + Axe WCAG AA + Client Bundle Scanner).
+   - **Stage 2:** Targeted Memory-Safe **Stryker Mutation Testing (`>= 80%`)** on `src/server/security/**` + `src/server/auth/**` (26 files).
+   - **Stage 3:** **Property-Based Testing / Fuzzing (`fast-check`)** on parsers, redirect/markdown sanitizers, crypto/cookie codecs, password policy, IP/UA/CSRF helpers.
+   - **Stage 3.5:** **Light Deterministic Stateful Simulation (`fc.asyncModelRun`)** on critical security state machines (Auth multi-device/refresh/MFA/reset FSM in Phase 2; Finding lifecycle & RBAC/PAT FSM in Phase 3).
+   - **Doubt Gate:** 2 independent READ-ONLY adversarial subagents (Artifact + Contract only) + independent line-by-line & SDK verification before fixing.
+   - *(Skip Full DST / Chaos Infra & Formal Verification TLA+/Lean as overkill for this project scope.)*
+6. **Gitignored Local-Only Files (NEVER Commit):** `.env.local`, `INTERNAL-AI-PENTEST-AUTHORIZATION.pdf`, `sentineldesk-auth-security-bundle.txt`, `Review/`, `.local-mail/`, `.local-audit/`, `.stryker-tmp/`, `reports/`.
 
 ---
 
-## 3. Verified Local Toolchain, Environment & Git State
+## 3. Verified Local Toolchain, Environment & Operational Notes
 | Tool / Asset | Verified Value | Notes |
 |---|---|---|
 | **Node.js** | `v26.13.1` Active LTS | Matches Vercel default; closes `CVE-2026-56848` |
-| **npm / pnpm** | `11.20.0` / `11.5.0` | `pnpm-workspace.yaml` approves only the 6 required build scripts |
+| **npm / pnpm** | `11.20.0` / `11.5.0` | `pnpm-workspace.yaml` approves only required build scripts |
 | **Java (JDK)** | Temurin OpenJDK `21.0.13.1+2-LTS` | `JAVA_HOME=C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot\` |
 | **Firebase CLI** | Global `15.0.0` / DevDep `15.37.0` | Firestore (`127.0.0.1:8085`), Storage (`127.0.0.1:9199`), UI (`127.0.0.1:4005`) |
 | **Playwright Chromium** | Chrome for Testing `159.0.8154.6` (`v1255`) | Installed locally; runs against live `next start` |
-| **Local Secrets** | `.env.local` generated & gitignored | `LOCAL_PENTEST_MODE=true`, `FIRESTORE_EMULATOR_HOST=127.0.0.1:8085`, 6 distinct 256-bit hex secrets + ECDSA P-256 keypair (no `NODE_ENV` override) |
-| **Git Repository** | `main` branch initialized locally | Author: `Master T <MASTER-TANKHUN@users.noreply.github.com>` (`03a130e` Phase 0, `cfe278c` Phase 1 initial, `e4e6c08` Doubt Gate 1 fixes, plus Post-Fix Regression Audit `R1`–`R12` closeout commit) |
+| **Local Secrets** | `.env.local` generated & gitignored | `LOCAL_PENTEST_MODE=true`, `FIRESTORE_EMULATOR_HOST=127.0.0.1:8085`, 6 distinct 256-bit hex secrets + ECDSA P-256 keypair |
+| **Git Author (Repo-Local)** | `Master T <MASTER-TANKHUN@users.noreply.github.com>` | Branch: `main` (`03a130e` Phase 0 → `cfe278c`/`e4e6c08`/`e10858b` Phase 1 → Phase 2 commit) |
 
-> **Windows Shell Reminder:** In fresh PowerShell shells, refresh PATH/JAVA_HOME before running commands:
+> **Windows Shell Reminder:** Refresh `PATH` and `JAVA_HOME` in fresh PowerShell shells:
 > `$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User"); $env:JAVA_HOME = [System.Environment]::GetEnvironmentVariable("JAVA_HOME","Machine")`
 
+> **Stryker Memory-Safe Run Rule (Prevents Drive C Pagefile Swap Spike):**
+> Native Rust `@node-rs/argon2` allocates `19.5 MiB` outside V8 per hash. Always run Stryker with:
+> `$env:NODE_OPTIONS = "--max-old-space-size=1024"; pnpm test:mutation` (and delete `.stryker-tmp` immediately after).
+> `vitest.stryker.config.ts` (`fileParallelism: false`, `maxWorkers: 1`, `auth-pbt-dst.test.ts` excluded from Stryker only — still runs in `pnpm test:unit`) + `stryker.config.mjs` (`concurrency: 4`, `timeoutMS: 4000`, `maxTestRunnerReuse: 15`) keeps Drive C rock-solid (`~27.3 GB` before/after).
+
 ---
 
-## 4. Phase 0 & Phase 1 Completed Deliverables & Measured Baseline (2026-11-30)
+## 4. Phase 0 & Phase 1 Completed Summary (Committed `03a130e` → `e10858b`)
+- **Phase 0:** Next.js `16.4.6`, React `19.3.1`, TypeScript `7.0.2`, Tailwind `4.3.5`, Firebase Admin `14.5.1`, `@google-cloud/kms@6.3.0`, `@node-rs/argon2@2.2.2`, `jose@6.2.18`, `otpauth@9.6.0`, `@simplewebauthn/{server,browser}@14.x`, `zod@4.6.7`, `@upstash/ratelimit@2.2.3`, `next-intl@4.16.2`, `pino@10.4.0`, locked `firestore.rules` & `storage.rules` (`deny all`), 18 composite indexes, fail-closed `src/env.ts` + `src/instrumentation.ts`, SHA-pinned CI, Biome + ESLint Security (100% TS/TSX), `scripts/scan-client-bundle.ts`.
+- **Phase 1:** Split CSP with per-request 128-bit nonce + `'strict-dynamic'` + `no-store, private` (**M1**), sanitized `src/proxy.ts` (blocks `X-Forwarded-Host`, double-slash `Link` poisoning, encoded route policy bypass), plus all 17 hardened modules in `src/server/security/*` (`headers`, `ip`, `hkdf`, `argon2`, `kms`, `envelope`, `jwt`, `totp`, `backup-codes` 80-bit **M2**, `csrf`, `rate-limit`, `redirect`, `password-policy`, `safe-markdown`, `audit-signer` **M3**, `turnstile`, `logger`). Hardened through 3-pass Doubt Gate 1 (`F01`–`F24`) + Post-Fix Regression Audit (`R1`–`R12`).
 
-### Phase 0 (Hardened Foundation)
-- Next.js `16.4.6` + React `19.3.1` + TypeScript `7.0.2` + Tailwind `4.3.5` + Firebase Admin `14.5.1` + `@google-cloud/kms@6.3.0` + `@node-rs/argon2@2.2.2` + `jose@6.2.18` + `otpauth@9.6.0` + `qrcode@1.5.4` + `@simplewebauthn/server@14.1.0` + `@simplewebauthn/browser@14.0.0` + `zod@4.6.7` + `@upstash/ratelimit@2.2.3` + `next-intl@4.16.2` + `pino@10.4.0`.
-- `firestore.rules` & `storage.rules` (`allow read, write: if false;`), `firestore.indexes.json` (18 composite indexes).
-- `src/env.ts` + `src/instrumentation.ts`: Fail-closed boot guard hardened in Phase 1 (enforces even-length 64+ hex secrets, Vercel preview + prod hosted checks, forbids `TRUST_PROXY_MODE=vercel` off-Vercel, validates `TRUST_PROXY_IPS` in `whitelist` mode, blocks `NEXT_PUBLIC_FIREBASE_*`).
-- `next.config.ts`: `poweredByHeader: false`, `productionBrowserSourceMaps: false`, `images.remotePatterns: []`, plus universal fallback security headers (`X-Frame-Options`, `X-Content-Type-Options`, `Permissions-Policy`, `COOP`, `CORP`, `X-DNS-Prefetch-Control`).
-- CI/Governance: SHA-pinned `.github/workflows/ci.yml`, daily `.github/dependabot.yml`, `.github/CODEOWNERS`, Biome `2.6.9`, ESLint `10.16.0` + Babel 8 + `eslint-plugin-security` covering 100% TS/TSX, `scripts/scan-client-bundle.ts`.
+---
 
-### Phase 1 (Perimeter & 17-Module Security/Crypto Core — Hardened Through 3-Pass Doubt Gate 1)
-All 17 modules under `src/server/security/` (server-only except pure `headers.ts` shared with `proxy.ts`):
-1. `headers.ts` & `src/proxy.ts` + `src/app/[locale]/layout.tsx`:
-   - Split CSP with per-request 128-bit cryptographic nonce + `'strict-dynamic'` (zero `'unsafe-inline'` in `script-src`, zero `'unsafe-eval'` in prod, Turnstile allowlist ONLY on `/auth/*`, `default-src 'none'` on `/api/*` & `/.well-known/*`).
-   - `Cache-Control: no-store, private` on all per-request nonced HTML/API responses (**Plan Mutation M1**).
-   - Path canonicalization (`canonicalizeRoutePath` + `mostRestrictiveZone` post-`intlMiddleware`), fails closed to `"private"`, strips `x-user-id`, `x-role`, `x-nonce`, `x-request-id`, `x-next-intl-locale`, `x-forwarded-{host,proto,port}`, `content-security-policy`, `x-middleware-*`, `x-invoke-*`, `x-nextjs-*`.
-   - Passes sanitized `NextRequest` to `intlMiddleware` & validates `Link` alternate header origin (blocks `X-Forwarded-Host` and `/en//evil.example` poisoning).
-   - Tightened matcher (`_next/static/`, `_next/image(?:/|$)`, anchored `favicon.ico$`, `robots.txt$`, `sitemap.xml$`) — never bypasses `/api/*` or app routes ending in `.png`/`.svg`/`.ico`.
-2. `ip.ts`: Trust-proxy `none`/`vercel`/`whitelist`, rejects bracketed/zoned IPv4, canonicalizes IPv4-mapped IPv6 (`::ffff:10.0.0.1`) and uppercase/uncompressed IPv6 hops in `whitelist` mode, masks IPv6 to `/64` for rate limiting, even-length HMAC `hashIp`.
-3. `hkdf.ts`: `isValidHexSecret32B`, dedicated `HKDF_PURPOSES` (`BACKUP_CODE_HMAC`, `TOTP_REPLAY_HMAC`, `REFRESH_MAC`, `UA_HMAC`, `WEBAUTHN_CHALLENGE_COOKIE`), `kekInfo`, `hmacHex`, `timingSafeEqualHex`.
-4. `argon2.ts`: OWASP Argon2id (`m=19456, t=2, p=1`), static precomputed OWASP dummy PHC hash (zero cold-start 2× timing spike, zero promise poisoning), UTF-8 byte-safe `truncateUtf8Bytes`, `withConstantTimeFloor` covering both success & error paths.
-5. `kms.ts` & `envelope.ts`: `LocalKmsProvider` (runtime `VERCEL`/prod guard + versioned HKDF KEK wrap), `GcpKmsProvider` (strict `CryptoKey` regex rejecting `/cryptoKeyVersions/` in constructor, KMS `additionalAuthenticatedData`, `kekVersion` ownership check while passing `CryptoKey` name to Cloud KMS `decrypt()`, zeroization on error), strict AAD & base64url checks, lossless `rewrapEnvelopeDek` rotation (`v1 → v2 → v3`).
-6. `jwt.ts`: Separate derived HMAC subkeys + RFC 8725 `typ` (`sd+access+jwt` vs `sd+mfa-setup+jwt`), `MAX_JWT_LENGTH = 4096`, `requiredClaims: ["exp", "iat", "sub"]`, `maxTokenAge`, single-string `aud` check, `isSafeInteger` on `sessionVersion`, TTL bounds on signing.
-7. `totp.ts` & `backup-codes.ts`: RFC 6238 TOTP + local SVG QR + monotonic `lastAcceptedStep` guard (§5.2) + persistence-ready `nextUsedHashes`; **80-bit** (`XXXX-XXXX-XXXX-XXXX`, 10 CSPRNG bytes, zero modulo bias) `uid`-bound backup codes (**Plan Mutation M2**, ASVS 5.0 V6.4.2).
-8. `csrf.ts`: Session-bound Double-Submit HMAC-SHA256 (`csrf:v1:${sessionBinding}:${nonce}`), exact RFC 6454 `Origin` match, `Sec-Fetch-Site: same-origin`, duplicate `Content-Type` comma rejection, HTTP(S)-only `allowedOrigin`.
-9. `rate-limit.ts`: Per-bucket isolated `LocalSlidingWindowRateLimiter` (fail-closed saturation — never evicts active blocked keys; eliminates cross-bucket window wipe), `UpstashRateLimiter` (`encodeURIComponent` delimiter isolation + `MAX_CACHED_UPSTASH_LIMITERS = 64`), shared `validateRateLimitInputs` blocking `NaN`/`Infinity`/non-integers, 8 `ROUTE_RATE_LIMITS`.
-10. `redirect.ts`: Multi-decode loop with full pre/post scheme check, rejects >3-layer encoding, rejects `//`, `\`, control chars, `/api/*`, `/_next/*`, and `/auth/*` loops; binary/encoded `fast-check` PBT idempotence verified.
-11. `password-policy.ts`: `Intl.Segmenter` grapheme counting (Thai-safe, blocks combining-mark bypass), C0/C1/`\p{Cf}` control/format rejection, NFKC normalization, low-entropy guard, 90+ clean root stems + numeric sequences, deduplicated `reasons`.
-12. `safe-markdown.ts`: Unified ASCII-space heading predicate + progress guard (eliminates 2-byte `"#\t"` OOM infinite loop), strict $O(N)$ linear paren/inline scanner (< 30ms on 32KB worst-case payloads), rejects control chars & phishing userinfo URLs, blocks all external images, strict `maxLength` bounds, full binary/Unicode `fast-check` PBT.
-13. `audit-signer.ts`: `toJSON()`-aware `canonicalJson` (preserves `Date`/Firestore `Timestamp`, rejects `NaN`/`Infinity`/cycles/depth > 32), hashes `userAgentSummary`, domain-separated ECDSA P-256 signatures (`entry` vs `checkpoint`), case-insensitive `selectAuditShard`, hardened `verifyAuditShardChain` (mandatory critical-event ECDSA policy, genesis `seq === 1` + checkpoint `expectedStartSeq`, shard consistency, fail-closed sparse entries, strict lowercase 64-hex hashes — **Plan Mutation M3**).
-14. `turnstile.ts` & `logger.ts`: Turnstile runtime `VERCEL`/prod bypass guard + `redirect: "error"` + JSON `null`/array guard + case-insensitive hostname; Pino deep cycle-safe recursive case-insensitive redaction (`hooks.logMethod`) covering objects, arrays, mixed-case headers, `Error` + `cause`, and SentinelDesk domain secrets + allowlisted `LOG_LEVEL`.
+## 5. Phase 2 Completed Deliverables & Doubt Gate 2 Hardening (2026-12-07)
 
-### Latest Verified Phase 1 Exit Gate Results (All Exit 0 — 2026-11-30, Post-Fix Regression Audit `R1`–`R12`)
+### Core Implementation + Doubt Gate 2 Fixes (`P2-01`–`P2-23`, Plan Mutations `M4`–`M6`)
+1. **Infrastructure & Adapters:**
+   - `src/server/firebase/admin.ts`: `globalThis`-cached Firebase Admin singleton safe across Next.js 16 Turbopack chunk boundaries.
+   - `src/server/security/runtime.ts`: `getKmsProvider()`, `globalThis`-shared `getRateLimiter()`, `getAuditKeyRing()`, `deriveServerPurposeKey()`.
+   - `src/server/audit/log.ts`: 16-shard transactional hash-chained writer (`audit_heads/shard_{0..15}`, `audit_logs/s{shard}_{seq}` + 180d `expiresAt`, ECDSA P-256 critical signing), default `LocalFileAuditAnchorSink` off-Vercel, 500-doc `startAfter` paginated `verifyAllAuditShards()` anchoring `seq > 1` from ECDSA-verified `audit_checkpoints` + asserting tail `(seq, entryHash)` against `audit_heads/shard_{N}` (`P2-17`).
+   - `src/server/mail/outbox.ts` & `scripts/sweep-outbox.ts` (`pnpm outbox:sweep`): Transactional encrypted `email_outbox`, transactional `"sending"` 60s lease, terminal `"dead_letter"` at 5 failures, `payloadEnc: null` scrub on `"sent"`, `orderBy("createdAt", "asc")` sweep, `getServerEnv().EMAIL_FROM`, Resend `{ idempotencyKey: outboxId, signal: AbortSignal.timeout(10_000) }` (`P2-13`, **M6**).
+2. **Hardened `SecureAuth` Core (`src/server/auth/*`):**
+   - `cookies.ts` & `route-guard.ts`: `applyMfaSetupCookie` & `clearStaleAuthCookiesForMfaVerify` purge stale cookies; `resolveEnrollmentActor` fails closed `401` if `sd_access` + `sd_mfa_setup` coexist (`P2-02`) and enforces `assertStepUpFresh(session)` on all 4 post-MFA enrollment routes (`P2-03`); `verifyPreAuthRouteCsrf` accepts verified `sd_refresh` and `sd_mfa_setup` bindings (`P2-18`); `getRouteRequestMeta` forwards `socketIp` (`P2-09`) and `src/env.ts` forbids `TRUST_PROXY_MODE="none"` in real production.
+   - `helpers.ts`: Streaming chunk-bounded `readBoundedJsonBody` (`request.body.getReader()`, immediate `413` cancel on byte cap — `P2-14`), `extractRequestMeta` `socketIp` passthrough, `hmacEmail`, `computeRefreshTokenMac`, `computeUaHash`.
+   - `session.ts` & `refresh.ts`: Dedicated `session_families/{familyId}` tombstone collection (**M4**, `P2-05`) checked in `requireSessionCore` & `rotateRefreshToken` and revoked atomically inside refresh tx (closes concurrent-refresh TOCTOU); chunked batch revocation (`MAX_FIRESTORE_BATCH_WRITES = 400`, fixes Firestore 500-write batch crash); `requireMfaSetupSessionCore` rejects `user.mfaEnabled === true` (`P2-01`); `verifyRefreshCookieForSessionBinding` supports expired-access CSRF refresh & logout revocation (`P2-08`).
+   - `signup.ts`: Atomic `email_index` (`pendingExpiresAt` 24h TTL + atomic reclamation of expired unverified reservations — `P2-16`) + `users` + `workspaces` + `auth_tokens` + `email_outbox`, zero enumeration, Turnstile `expectedAction`/`expectedHostname` (`P2-07`), `verifyEmailToken` checks `user.status === "active"` and `email_index.uid === tokenData.uid`.
+   - `login.ts`: 15 expanded `ROUTE_RATE_LIMITS` (**M5**, `P2-06`: `loginEmailIp: 5`, `loginEmail: 20`, `forgotPasswordEmail: 5`, `verifyEmailIp: 15`, `resetPasswordIp: 10`, `passkeyOptionsIp: 20`, `mfaSetupUser: 10`, `csrfIp: 60`, etc.), Turnstile `expectedAction`/`expectedHostname`, `mfa_challenges.sessionVersion` binding (`P2-10`), `actorUid: null` on unauthenticated `auth.login.failed` (`P2-12`).
+   - `mfa.ts`: Atomic `input.issueSession && user.mfaEnabled` abort (`P2-01`), `409 TOTP_ALREADY_ENABLED` guard (`P2-03`), 5-attempt cap on `totp_setup` (`P2-06`), in-tx `sessionVersion` + status re-verification (`P2-10`), `actorUid: null` on failed MFA verify (`P2-12`).
+   - `passkeys.ts`: `@simplewebauthn/server@14.1.0` FIDO2 L3 — passes `counter: 0` to `verifyImpl` so cryptographic signature verification ALWAYS executes before our atomic Firestore tx enforces monotonic counter progression (`freshPk.counter > 0 && newCounter <= freshPk.counter` → ECDSA `auth.mfa.passkey_counter_anomaly` + `401`, `P2-04`); `MAX_PASSKEYS_PER_USER = 10` enforced pre-check + in-tx (`P2-19`); fail-closed `401 INVALID_CHALLENGE` on explicit invalid `mfaChallengeToken` + tx-returned `backupCodes` (`P2-15`); narrowed WebAuthn `transports` Zod enum.
+   - `password-reset.ts`: O(1) atomic `users.activeResetTokenHash`, in-tx `freshUser.status` & `freshUser.passwordHash` re-check, atomic `sessionVersion` bump inside tx + chunked `revokeAllUserSessions(..., { bumpSessionVersion: false })` (`P2-11`), 5-attempt cap on `reset_password` (`P2-06`), Turnstile `expectedAction`/`expectedHostname` (`P2-07`).
+3. **16 Auth API Routes & Bilingual UI (Modules 1–3 + `/app` DAL Gate):**
+   - All 16 routes under `src/app/api/auth/*`, plus `TurnstileField.tsx` (`@marsidev/react-turnstile`), `auth-client.ts` (`isSafeClientPath`, `resolveAuthErrorMessage`, `coordinatedRefreshSession`), `auth-messages.ts`, `messages/{en,th}.json`, accessible `role="tablist"`/`role="tab"`/`aria-selected` in MFA forms, `AppSessionBar` `try/finally` logout (`P2-20`–`P2-23`).
+4. **Tests Added in Phase 2:**
+   - `tests/helpers/fake-firestore.ts` (real 500-write batch limit + `startAfter` cursor pagination)
+   - `tests/unit/{infra-audit-outbox,auth-session-cookies,auth-flows,auth-mfa-passkeys,auth-hardening-edges,auth-rsc-wrappers,auth-doubt-gate2,auth-doubt-gate2-coverage,auth-mutation-kill,auth-pbt-dst}.test.ts` (includes **Stage 3 `fast-check` PBT** + **Stage 3.5 Light Deterministic Stateful Simulation** verifying 8 invariants + 16-shard ECDSA audit chain)
+   - `tests/integration/auth-emulator.test.ts` (Real Firestore Emulator)
+   - `tests/e2e/auth-concurrency-passkey.spec.ts` (Playwright CDP WebAuthn Virtual Authenticator + Multi-Tab Refresh + Axe WCAG AA)
+
+### Final Verified Phase 2 Gate Results (All Exit 0 — 2026-12-07, Fresh Runs After Final Byte)
 | Gate | Command | Verified Result |
 |---|---|---|
-| **Typecheck** | `pnpm typecheck` | **Exit 0** (`tsc --noEmit`, TS `7.0.2`) |
-| **Lint & Security** | `pnpm lint` | **Exit 0** — Biome `2.6.9` (71 files, **0 errors, 0 warnings**) + ESLint Security on 100% TS/TSX (**0 errors, 0 warnings**) |
-| **Unit + Binary/Unicode PBT** | `pnpm test:unit` | **Exit 0** — **21/21 files, 113/113 tests passed** (0.97s) |
-| **Stryker Mutation Gate** | `pnpm test:mutation` | **Exit 0** — **`80.67%` total (`82.61%` covered)** across 17 files / 3,380 mutants (`2,657 killed`, `69 timeout`, `>= 80%` threshold passed) |
-| **Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — Modern JS `340.98 KB raw / 104.17 KB gzipped` (`<= 190 KB` budget), Legacy `noModule` `69.91 KB gzipped`, **0 leaks, 0 `.map` files** |
-| **Playwright Live CSP/Headers E2E** | `pnpm test:e2e` | **Exit 0** — **3/3 Chromium tests passed** on live `next start` (**0 `securitypolicyviolation`**, **0 `pageerror`**, fresh per-request nonces, `no-store, private`, `X-Forwarded-Host` & `//evil.example` blocked, `/en/auth/%72eset-password` `no-referrer`, `/api/v1/assets/foo.png` & `/robots.txt/anything` protected) |
-| **Firestore & Storage Rules** | `pnpm test:rules` (Phase 0 baseline, unchanged rules) | **Exit 0** — **2/2 files, 5/5 tests passed** (100% client `deny all`) |
+| **Format + Typecheck + Lint** | `pnpm format && pnpm typecheck && pnpm lint` | **Exit 0** — Biome `137 files` (0 errors, 0 warnings), `tsc --noEmit`, ESLint Security (0 errors, 0 warnings) |
+| **Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **Exit 0** — **31/31 files, 167/167 tests passed** (`2.51s`) |
+| **Stryker Mutation Gate (`>= 80%`)** | `$env:NODE_OPTIONS="--max-old-space-size=1024"; pnpm test:mutation` | **Exit 0 — `81.79%` total (`83.22%` covered)** across 26 files / 6,080 mutants (`4,899 killed`, `70 timeout` — `auth/*`: `82.53%`, `security/*`: `81.21%`); Drive C stable `27.32 → 27.31 GB` |
+| **Real Firestore Emulator Integration** | `pnpm test:integration` | **Exit 0 — 1/1 passed** (`6.28s`, real Firestore Emulator) |
+| **Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0 — `145.95 KB` gzipped** (`<= 190 KB` budget), **0 Firebase keys, 0 secrets, 0 `.map` files** |
+| **Playwright E2E + Real Emulator** | `pnpm exec firebase emulators:exec --only firestore "pnpm test:e2e"` | **Exit 0 — 5/5 passed** (`13.4s`, CDP Passkey Virtual Authenticator + Multi-Tab Refresh + 0 Axe violations + Split CSP) |
+| **Firestore & Storage Rules** | `pnpm test:rules` (unchanged `deny all` rules) | **Exit 0 — 2/2 files, 5/5 tests passed** |
 
 ---
 
-## 5. Resume Checklist — Next Session (Start Phase 2: `SecureAuth` Engine + Modules 1–3)
-
-Execute Phase 2 strictly via **TDD (`test-driven-development`) + Stryker ≥ 80% on `src/server/auth/**` + Playwright E2E + Doubt Gate 2**:
-
-1. **Add `src/server/auth/**/*.ts` back into `stryker.config.mjs` `mutate`** once Phase 2 auth files exist.
-2. **Firestore Admin & Core Repositories (`src/server/firebase/admin.ts`, `src/server/audit/log.ts`, `src/server/mail/outbox.ts`):**
-   - `admin.ts`: Singleton `firebase-admin/app` + `firebase-admin/firestore` wired to `getServerEnv()` (connects to `127.0.0.1:8085` locally via `FIRESTORE_EMULATOR_HOST`, GCP service account / ADC in Prod).
-   - `audit/log.ts`: 16-shard transactional hash-chained audit writer (`audit_heads/shard_{0..15}` + `audit_logs/s{shard}_{seq}` + `audit_checkpoints`) using `src/server/security/audit-signer.ts` + `AuditAnchorSink` (`.local-audit/` locally, GCS WORM Cron interface for Prod).
-   - `mail/outbox.ts`: Transactional `email_outbox` writer (encrypts payload with `buildOutboxAad(outboxId)`), best-effort `after()` dispatcher (`local-outbox` appends to `.local-mail/outbox.jsonl` outside webroot; `resend` in Prod), plus idempotent retry sweep helper so emails survive process restarts.
-3. **`SecureAuth` Core Engine (`src/server/auth/*`):**
-   - `cookies.ts`: `HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` (except `ALLOW_INSECURE_LOCAL_COOKIES=true` in local dev/pentest) cookies (`sd_access`, `sd_refresh`, `sd_mfa_setup`, `sd_csrf`, `sd_webauthn_ch`).
-   - `session.ts`: `requireSession()` (verifies `sd_access` JWT `sd+access+jwt`, checks Firestore `users/{uid}` `status === "active"` & `sessionVersion` match + `sessions/{sid}` active & `uaHash` match + Admin L3 timeouts `15m idle / 8h abs`), `requireAdminSession()` (dual-verified RBAC), `requireStepUp()` (`5m` window), `requireMfaSetupSession()` (`sd+mfa-setup+jwt` ONLY — rejected by `requireSession()`).
-   - `signup.ts` & `verify-email.ts`: Atomic `email_index/{hmacNormalizedEmail}` reservation (`tx.create`) + `users/{uid}` + default `workspaces/{wsId}` + `auth_tokens` + `email_outbox` in ONE Firestore transaction; Zero Enumeration (`200 CHECK_YOUR_EMAIL`).
-   - `login.ts` & `throttle.ts`: Source-based throttling (`login_throttle/{HMAC(email + ip64)}`) + route rate limits + Argon2id with static dummy hash + constant-time floor → issues `mfa_challenge` (if MFA enabled) or `mfa_setup` token (if MFA not yet configured — enforces ASVS 5.0 V6.3.3 mandatory MFA before `/app`!).
-   - `refresh.ts`: Per-device `familyId` rotating opaque refresh token (256-bit + HKDF MAC) + server **Concurrency Grace Window `≤ 5s` (`graceHitCount ≤ 2`, `uaHash + sessionId` match → `409 REFRESH_IN_PROGRESS` without revoking sibling tabs/devices)** + **Stolen-Token Family Revocation** (revokes ONLY compromised `familyId` + ECDSA Critical Alert; does NOT kick mobile/other devices).
-   - `mfa.ts` & `passkeys.ts`: TOTP enrollment (local SVG QR + `buildTotpAad(uid)` envelope encryption) + verification (monotonic `lastAcceptedStep` + `nextUsedHashes`), 80-bit `uid`-bound backup codes (provisioned on BOTH TOTP and Passkey enrollment to prevent Last-Admin deadlock), and **WebAuthn FIDO2 Passkeys** (`@simplewebauthn/server@14.1.0`: synced passkeys `counter === 0`, nullable `uid` discoverable challenges bound to signed `HttpOnly` cookie).
-   - `password-reset.ts`: 256-bit single-use token + stale token rotation + transactional `email_outbox` + 5-password history check + bump `users/{uid}.sessionVersion` + revoke all sessions + alert email.
-4. **Auth API Routes & Bilingual UI (Modules 1–3 under `/[locale]/auth/*`):**
-   - `/auth/login`, `/auth/mfa`, `/auth/mfa-setup`, `/auth/signup`, `/auth/verify-email`, `/auth/forgot-password`, `/auth/reset-password`
-   - Client cross-tab refresh coordination (`navigator.locks` + `BroadcastChannel`).
-   - Apply `DESIGN.md` tokens (`--paper`, `--accent-fill`, Thai typography, `anti-ai-slop-ui`, zero `dangerouslySetInnerHTML`).
-5. **Phase 2 Exit Gates:**
-   - Unit + Firestore Emulator integration tests (simultaneous duplicate signup → 1 account, outbox survives restart, refresh concurrency grace window vs stolen replay isolation, Passkey Virtual Authenticator, TOTP replay/monotonic, 5-password history, zero enumeration).
-   - Stryker ≥ 80% on `src/server/security/**` + `src/server/auth/**`.
-   - Playwright E2E concurrency & WebAuthn Virtual Authenticator suite on `next start`.
-   - **Doubt Gate 2** before Phase 3.
+## 6. Post-`/compact` Memory & Stage Checkpoint (2026-12-07)
+- **Current Stage:** Phase 2 committed cleanly on `main`.
+- **External Review Workspace (Gitignored, User-Run):**
+  - `Review/2026-12-07_Opus-5.5/PROMPT.md` — Full-codebase (Phase 0–Phase 2) audit prompt for **Opus 5.5**; all Opus 5.5 outputs stay strictly inside `Review/2026-12-07_Opus-5.5/`.
+- **Other Gitignored Local Artifacts:**
+  - `INTERNAL-AI-PENTEST-AUTHORIZATION.pdf` (2-page bilingual live-deployment RoE/LoA; `PENDING DEPLOYMENT`, test-data-only unrestricted exploitation & chaining, only restriction = cloud/host provider AUP compliance).
+  - `sentineldesk-auth-security-bundle.txt` (26-file `auth/*` + `security/*` snapshot).
+- **What To Do Next Session:**
+  1. Check with user whether **Opus 5.5** produced findings in `Review/2026-12-07_Opus-5.5/` to reconcile & fix via TDD first.
+  2. Otherwise proceed to **Phase 3 (Core Domain: Dashboard, Assets, Findings FSM + Stage 3.5 DST, Remediations, Checklists, Scoped PATs, Workspace RBAC)**.

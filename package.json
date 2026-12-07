@@ -17,12 +17,14 @@
     "lint": "pnpm lint:biome && pnpm lint:security",
     "format": "biome check --write .",
     "test:unit": "vitest run",
+    "test:integration": "firebase emulators:exec --only firestore \"vitest run --config vitest.integration.config.ts\"",
     "test:rules": "firebase emulators:exec --only firestore,storage \"vitest run --config vitest.rules.config.ts\"",
     "test:mutation": "stryker run",
     "test:e2e": "playwright test",
     "scan:bundle": "tsx scripts/scan-client-bundle.ts",
     "gen:secrets": "tsx scripts/generate-secrets.ts",
     "gen:audit-keys": "tsx scripts/generate-audit-keys.ts",
+    "outbox:sweep": "tsx scripts/sweep-outbox.ts",
     "emulators": "firebase emulators:start --only firestore"
   },
   "dependencies": {

@@ -273,22 +273,36 @@ describe("UpstashRateLimiter identifier encoding, bounds & retryAfter clamping (
 });
 
 describe("ROUTE_RATE_LIMITS definition", () => {
-  it("defines all 8 required route-specific rate limiters with exact windows", () => {
+  it("defines all 15 required route & per-email rate limiters with exact windows (Plan Mutation M5)", () => {
     expect(Object.keys(ROUTE_RATE_LIMITS).sort()).toEqual([
+      "csrfIp",
       "evidenceReveal",
+      "forgotPasswordEmail",
       "forgotPasswordIp",
+      "loginEmail",
       "loginEmailIp",
       "loginIp",
+      "mfaSetupUser",
       "mfaVerify",
+      "passkeyOptionsIp",
       "patApi",
       "refresh",
+      "resetPasswordIp",
       "signupIp",
+      "verifyEmailIp",
     ]);
     expect(ROUTE_RATE_LIMITS.loginIp).toEqual({ limit: 20, windowMs: 900_000 });
-    expect(ROUTE_RATE_LIMITS.loginEmailIp).toEqual({ limit: 8, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.loginEmailIp).toEqual({ limit: 5, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.loginEmail).toEqual({ limit: 20, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.signupIp).toEqual({ limit: 5, windowMs: 3_600_000 });
     expect(ROUTE_RATE_LIMITS.forgotPasswordIp).toEqual({ limit: 5, windowMs: 3_600_000 });
+    expect(ROUTE_RATE_LIMITS.forgotPasswordEmail).toEqual({ limit: 5, windowMs: 3_600_000 });
+    expect(ROUTE_RATE_LIMITS.verifyEmailIp).toEqual({ limit: 15, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.resetPasswordIp).toEqual({ limit: 10, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.passkeyOptionsIp).toEqual({ limit: 20, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.mfaVerify).toEqual({ limit: 10, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.mfaSetupUser).toEqual({ limit: 10, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.csrfIp).toEqual({ limit: 60, windowMs: 60_000 });
     expect(ROUTE_RATE_LIMITS.refresh).toEqual({ limit: 30, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.patApi).toEqual({ limit: 120, windowMs: 60_000 });
     expect(ROUTE_RATE_LIMITS.evidenceReveal).toEqual({ limit: 20, windowMs: 900_000 });

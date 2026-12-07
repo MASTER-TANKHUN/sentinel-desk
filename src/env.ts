@@ -280,8 +280,10 @@ export function assertFailClosedProductionConfig(
   if (!hasNonEmptyValue(values.TURNSTILE_SECRET_KEY)) {
     throw new Error("FATAL: Production requires TURNSTILE_SECRET_KEY.");
   }
-  if (isVercel && values.TRUST_PROXY_MODE === "none") {
-    throw new Error("FATAL: TRUST_PROXY_MODE cannot be 'none' on Vercel deployments.");
+  if (values.TRUST_PROXY_MODE === "none") {
+    throw new Error(
+      "FATAL: TRUST_PROXY_MODE cannot be 'none' in production (use 'vercel' on Vercel or 'whitelist' behind a trusted proxy).",
+    );
   }
 }
 

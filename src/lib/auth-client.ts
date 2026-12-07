@@ -1,0 +1,177 @@
+"use client";
+
+const CSRF_COOKIE_NAME = "sd_csrf";
+const REFRESH_LOCK_NAME = "sd-auth-refresh";
+const REFRESH_CHANNEL_NAME = "sd-auth-refresh-bc";
+
+export function readCsrfCookie(): string | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const entries = document.cookie.split(";");
+  for (const entry of entries) {
+    const idx = entry.indexOf("=");
+    if (idx === -1) continue;
+    const key = entry.slice(0, idx).trim();
+    if (key === CSRF_COOKIE_NAME) {
+      return decodeURIComponent(entry.slice(idx + 1).trim());
+    }
+  }
+  return null;
+}
+
+export async function ensureCsrfToken(forceFetch = false): Promise<string> {
+  if (!forceFetch) {
+    const existing = readCsrfCookie();
+    if (existing) {
+      return existing;
+    }
+  }
+  const res = await fetch("/api/auth/csrf", {
+    method: "GET",
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  const data = (await res.json()) as { ok?: boolean; csrfToken?: string };
+  if (!res.ok || !data.csrfToken) {
+    throw new Error("CSRF_INIT_FAILED");
+  }
+  return data.csrfToken;
+}
+
+export interface ApiJsonResponse<T = Record<string, unknown>> {
+  ok: boolean;
+  status: number;
+  data: T & { ok?: boolean; code?: string; reasons?: string[] };
+}
+
+export function isSafeClientPath(path: string | undefined): path is string {
+  return (
+    typeof path === "string" &&
+    path.startsWith("/") &&
+    !path.startsWith("//") &&
+    !path.includes("\\")
+  );
+}
+
+export function resolveAuthErrorMessage(errors: Record<string, string>, code?: string): string {
+  if (!code) {
+    return errors.GENERIC || "Request failed";
+  }
+  if (errors[code]) {
+    return errors[code];
+  }
+  if (
+    code.includes("CSRF") ||
+    code === "ORIGIN_MISMATCH" ||
+    code === "CROSS_SITE_FETCH" ||
+    code === "MISSING_ORIGIN"
+  ) {
+    return errors.CSRF_ERROR || errors.GENERIC || "Request failed";
+  }
+  return errors.GENERIC || "Request failed";
+}
+
+export async function authPostJson<T = Record<string, unknown>>(
+  path: string,
+  payload: Record<string, unknown> = {},
+  options: { refreshCsrf?: boolean; retryOnCsrf?: boolean } = {},
+): Promise<ApiJsonResponse<T>> {
+  const csrf = await ensureCsrfToken(options.refreshCsrf ?? false);
+  const res = await fetch(path, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrf,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  let data = {} as T & { ok?: boolean; code?: string; reasons?: string[] };
+  try {
+    data = (await res.json()) as typeof data;
+  } catch {
+    // Non-JSON error body fallback
+  }
+
+  // If a session expired or rotated on another tab leaving a stale CSRF binding, refresh CSRF once and retry
+  if (
+    res.status === 403 &&
+    options.retryOnCsrf !== false &&
+    typeof data.code === "string" &&
+    data.code.includes("CSRF")
+  ) {
+    return authPostJson<T>(path, payload, { refreshCsrf: true, retryOnCsrf: false });
+  }
+
+  return { ok: res.ok, status: res.status, data };
+}
+
+interface RefreshBroadcastMsg {
+  type: "refreshed" | "failed";
+  at: number;
+}
+
+let lastCrossTabRefreshAt = 0;
+
+async function performSingleRefresh(): Promise<{ ok: boolean; status: number }> {
+  // If another tab just finished refreshing within 2s, reuse the rotated cookies immediately
+  if (Date.now() - lastCrossTabRefreshAt < 2_000) {
+    return { ok: true, status: 200 };
+  }
+
+  const csrf = readCsrfCookie() ?? (await ensureCsrfToken(true));
+  const res = await fetch("/api/auth/refresh", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "X-CSRF-Token": csrf,
+    },
+  });
+
+  if (res.status === 409) {
+    // Server concurrency grace window <=5s: sibling tab is rotating right now -> wait briefly and consider refreshed
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 350);
+    });
+    return { ok: true, status: 200 };
+  }
+
+  const ok = res.ok;
+  if (typeof BroadcastChannel !== "undefined") {
+    const ch = new BroadcastChannel(REFRESH_CHANNEL_NAME);
+    const msg: RefreshBroadcastMsg = { type: ok ? "refreshed" : "failed", at: Date.now() };
+    ch.postMessage(msg);
+    ch.close();
+  }
+  if (ok) {
+    lastCrossTabRefreshAt = Date.now();
+  }
+  return { ok, status: res.status };
+}
+
+/**
+ * Cross-tab coordinated session refresh using Web Locks API (`navigator.locks`)
+ * + `BroadcastChannel` per ADR-02 so multiple tabs never collide or revoke each other.
+ */
+export async function coordinatedRefreshSession(): Promise<{ ok: boolean; status: number }> {
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== "undefined") {
+    channel = new BroadcastChannel(REFRESH_CHANNEL_NAME);
+    channel.onmessage = (event: MessageEvent<RefreshBroadcastMsg>) => {
+      if (event.data?.type === "refreshed") {
+        lastCrossTabRefreshAt = event.data.at;
+      }
+    };
+  }
+
+  try {
+    if (typeof navigator !== "undefined" && "locks" in navigator && navigator.locks?.request) {
+      return await navigator.locks.request(REFRESH_LOCK_NAME, async () => performSingleRefresh());
+    }
+    return await performSingleRefresh();
+  } finally {
+    channel?.close();
+  }
+}

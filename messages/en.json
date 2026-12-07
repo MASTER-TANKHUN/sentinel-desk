@@ -10,5 +10,126 @@
   "phase0": {
     "status": "Phase 0 Scaffold Verified",
     "description": "Zero-Client-DB Strict BFF baseline with Next.js 16.4, TypeScript 7, and Firestore deny-all rules."
+  },
+  "auth": {
+    "backHome": "Back to overview",
+    "switchLocale": "ภาษาไทย",
+    "securityNotice": "Protected by Argon2id, mandatory MFA (TOTP or FIDO2 Passkey), and per-device session families.",
+    "emailLabel": "Work email",
+    "emailPlaceholder": "analyst@organization.tld",
+    "passwordLabel": "Password",
+    "newPasswordLabel": "New password",
+    "displayNameLabel": "Display name",
+    "displayNamePlaceholder": "Nicha S.",
+    "passwordHint": "At least 12 characters. Avoid breached words, repeating characters, or your email.",
+    "working": "Processing...",
+    "login": {
+      "title": "Sign in to SentinelDesk",
+      "subtitle": "Enter your credentials or authenticate directly with a registered FIDO2 passkey.",
+      "submit": "Continue",
+      "passkeyButton": "Sign in with Passkey",
+      "forgotLink": "Reset password",
+      "signupPrompt": "Need an account?",
+      "signupLink": "Create account"
+    },
+    "signup": {
+      "title": "Create an operator account",
+      "subtitle": "Email verification and multi-factor setup are required before entering the workspace.",
+      "submit": "Create account",
+      "loginPrompt": "Already registered?",
+      "loginLink": "Sign in",
+      "checkEmailTitle": "Check your inbox",
+      "checkEmailBody": "If this address can receive a new verification link, we queued one for delivery. The link expires in 24 hours."
+    },
+    "verifyEmail": {
+      "title": "Verify your email address",
+      "subtitle": "Confirm ownership of this address using the single-use token from your email.",
+      "submit": "Verify email",
+      "successTitle": "Email verified",
+      "successBody": "Your address is confirmed. Sign in now to complete mandatory MFA enrollment.",
+      "missingToken": "No verification token found in this link.",
+      "goLogin": "Proceed to sign in"
+    },
+    "mfa": {
+      "title": "Multi-factor verification",
+      "subtitle": "Confirm your identity with an authenticator code, 80-bit backup code, or registered passkey.",
+      "tabTotp": "Authenticator",
+      "tabBackup": "Backup code",
+      "tabPasskey": "Passkey",
+      "totpLabel": "6-digit authenticator code",
+      "backupLabel": "16-character backup code",
+      "backupPlaceholder": "XXXX-XXXX-XXXX-XXXX",
+      "submit": "Verify and enter workspace",
+      "passkeySubmit": "Verify with Passkey",
+      "missingChallenge": "Your verification challenge expired or is missing. Sign in again to continue.",
+      "backLogin": "Return to sign in"
+    },
+    "mfaSetup": {
+      "title": "Mandatory MFA enrollment",
+      "subtitle": "ASVS 5.0 requires TOTP or a FIDO2 Passkey before accessing SentinelDesk workspaces.",
+      "tabTotp": "Authenticator app (TOTP)",
+      "tabPasskey": "Passkey (FIDO2)",
+      "startTotp": "Generate authenticator QR",
+      "scanPrompt": "Scan this local SVG QR code with your authenticator app, or enter the base32 secret manually:",
+      "qrAlt": "Authenticator setup QR code",
+      "manualKeyLabel": "Manual secret key",
+      "confirmCodeLabel": "Enter the 6-digit code to activate",
+      "confirmTotp": "Activate TOTP and issue backup codes",
+      "passkeyNameLabel": "Passkey label",
+      "passkeyNamePlaceholder": "Workstation Touch ID",
+      "defaultPasskeyName": "Workstation Passkey",
+      "registerPasskey": "Register Passkey",
+      "backupReadyTitle": "Store your 10 single-use backup codes",
+      "backupReadyBody": "These 80-bit codes are shown once. Save them offline to avoid lockout.",
+      "enterWorkspace": "Enter workspace"
+    },
+    "forgot": {
+      "title": "Request a password reset",
+      "subtitle": "Previous unused reset links are invalidated immediately when a new request is issued.",
+      "submit": "Send reset link",
+      "doneTitle": "Check your inbox",
+      "doneBody": "If an active account matches that address, a single-use reset link valid for 30 minutes has been queued.",
+      "backLogin": "Back to sign in"
+    },
+    "reset": {
+      "title": "Set a new password",
+      "subtitle": "Your last 5 passwords cannot be reused. Resetting revokes every active device session.",
+      "submit": "Update password",
+      "successTitle": "Password updated",
+      "successBody": "All prior sessions have been revoked. Sign in with your new password.",
+      "missingToken": "No reset token found in this link.",
+      "requestNewLink": "Request a new reset link",
+      "goLogin": "Sign in with new password"
+    },
+    "errors": {
+      "INVALID_CREDENTIALS": "Invalid email or password, or the account is not yet verified.",
+      "RATE_LIMITED": "Too many attempts. Wait before trying again.",
+      "TURNSTILE_FAILED": "Bot check failed. Reload and try again.",
+      "WEAK_PASSWORD": "Password does not meet security requirements (12+ chars, non-breached, not matching email).",
+      "PASSWORD_REUSED": "Cannot reuse any of your last 5 passwords.",
+      "INVALID_OR_EXPIRED_TOKEN": "This link is invalid, already used, or expired.",
+      "INVALID_SETUP_TOKEN": "Setup session expired or invalid. Restart authenticator setup.",
+      "INVALID_CHALLENGE": "Verification challenge expired. Start again from sign in.",
+      "INVALID_MFA_CODE": "Verification code was rejected. Check your device clock and try again.",
+      "INVALID_TOTP_CODE": "That 6-digit code did not match. Wait for the next window and retry.",
+      "TOTP_ALREADY_ENABLED": "An authenticator app is already active on this account.",
+      "STEP_UP_REQUIRED": "Recent authentication is required before changing MFA settings. Sign in again to continue.",
+      "PASSKEY_VERIFICATION_FAILED": "Passkey verification could not be completed.",
+      "PASSKEY_COUNTER_ANOMALY": "Passkey rejected due to an authenticator counter anomaly.",
+      "PASSKEY_ALREADY_REGISTERED": "This passkey is already registered.",
+      "PASSKEY_LIMIT_REACHED": "Maximum number of passkeys reached for this account.",
+      "CSRF_ERROR": "Security token mismatch. Refresh the page and try again.",
+      "GENERIC": "Request could not be completed. Try again."
+    }
+  },
+  "appShell": {
+    "workspaceReady": "Authenticated Workspace",
+    "signedInAs": "Signed in as",
+    "mfaMethod": "Verified factor",
+    "role": "Role",
+    "refreshSession": "Refresh session",
+    "refreshOk": "Session rotated cleanly",
+    "refreshFail": "Session refresh failed",
+    "signOut": "Sign out"
   }
 }

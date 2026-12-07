@@ -23,10 +23,17 @@ export const MAX_CACHED_UPSTASH_LIMITERS = 64;
 
 export const ROUTE_RATE_LIMITS = {
   loginIp: { limit: 20, windowMs: 15 * 60_000 },
-  loginEmailIp: { limit: 8, windowMs: 15 * 60_000 },
+  loginEmailIp: { limit: 5, windowMs: 15 * 60_000 },
+  loginEmail: { limit: 20, windowMs: 15 * 60_000 },
   signupIp: { limit: 5, windowMs: 60 * 60_000 },
   forgotPasswordIp: { limit: 5, windowMs: 60 * 60_000 },
+  forgotPasswordEmail: { limit: 5, windowMs: 60 * 60_000 },
+  verifyEmailIp: { limit: 15, windowMs: 15 * 60_000 },
+  resetPasswordIp: { limit: 10, windowMs: 15 * 60_000 },
+  passkeyOptionsIp: { limit: 20, windowMs: 15 * 60_000 },
   mfaVerify: { limit: 10, windowMs: 15 * 60_000 },
+  mfaSetupUser: { limit: 10, windowMs: 15 * 60_000 },
+  csrfIp: { limit: 60, windowMs: 60_000 },
   refresh: { limit: 30, windowMs: 15 * 60_000 },
   patApi: { limit: 120, windowMs: 60_000 },
   evidenceReveal: { limit: 20, windowMs: 15 * 60_000 },

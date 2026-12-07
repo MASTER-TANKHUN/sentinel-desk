@@ -1,0 +1,354 @@
+import "server-only";
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import type { Firestore, Transaction } from "firebase-admin/firestore";
+import { Resend } from "resend";
+import { getServerEnv } from "@/env";
+import { getAdminDb } from "@/server/firebase/admin";
+import {
+  buildOutboxAad,
+  decryptEnvelope,
+  type EnvelopeCiphertext,
+  encryptEnvelope,
+} from "@/server/security/envelope";
+import type { KmsProvider } from "@/server/security/kms";
+import { getSecurityLogger } from "@/server/security/logger";
+import { getKmsProvider } from "@/server/security/runtime";
+import { escapeHtml } from "@/server/security/safe-markdown";
+
+export type AuthEmailTemplate =
+  | "verify_email"
+  | "reset_password"
+  | "password_changed_alert"
+  | "mfa_changed_alert";
+
+export type MailLocale = "en" | "th";
+
+export interface EnqueueEmailInput {
+  toEmail: string;
+  template: AuthEmailTemplate;
+  locale: MailLocale;
+  payload: Record<string, string>;
+}
+
+export interface RenderedEmailMessage {
+  outboxId: string;
+  toEmail: string;
+  fromEmail: string;
+  template: AuthEmailTemplate;
+  locale: MailLocale;
+  subject: string;
+  html: string;
+  text: string;
+  payload: Record<string, string>;
+  createdAt: string;
+}
+
+export interface MailTransport {
+  send(message: RenderedEmailMessage): Promise<void>;
+}
+
+export class LocalOutboxMailTransport implements MailTransport {
+  private readonly filePath: string;
+
+  constructor(filePath = path.resolve(process.cwd(), ".local-mail", "outbox.jsonl")) {
+    this.filePath = filePath;
+  }
+
+  async send(message: RenderedEmailMessage): Promise<void> {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-configured local outbox file path outside webroot
+    await fs.mkdir(path.dirname(this.filePath), { recursive: true });
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- server-configured local outbox file path outside webroot
+    await fs.appendFile(this.filePath, `${JSON.stringify(message)}\n`, "utf8");
+  }
+}
+
+export class ResendMailTransport implements MailTransport {
+  private readonly client: Resend;
+
+  constructor(apiKey: string) {
+    this.client = new Resend(apiKey);
+  }
+
+  async send(message: RenderedEmailMessage): Promise<void> {
+    const res = await this.client.emails.send(
+      {
+        from: message.fromEmail,
+        to: message.toEmail,
+        subject: message.subject,
+        html: message.html,
+        text: message.text,
+      },
+      {
+        idempotencyKey: message.outboxId,
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (res.error) {
+      throw new Error(`Resend delivery error: ${res.error.message}`);
+    }
+  }
+}
+
+export function renderAuthEmailTemplate(
+  template: AuthEmailTemplate,
+  locale: MailLocale,
+  payload: Record<string, string>,
+): { subject: string; html: string; text: string } {
+  const safeName = escapeHtml(payload.displayName ?? "Operator");
+  const rawUrl = payload.verifyUrl ?? payload.resetUrl ?? "";
+  const safeUrl = escapeHtml(rawUrl);
+
+  if (locale === "th") {
+    switch (template) {
+      case "verify_email":
+        return {
+          subject: "SentinelDesk — ยืนยันอีเมลสำหรับบัญชีของคุณ",
+          html: `<p>สวัสดี ${safeName}</p><p>กรุณายืนยันอีเมลภายใน 24 ชั่วโมงผ่านลิงก์ด้านล่าง:</p><p><a href="${safeUrl}">${safeUrl}</a></p>`,
+          text: `สวัสดี ${payload.displayName ?? "Operator"}\nยืนยันอีเมลของคุณ: ${rawUrl}`,
+        };
+      case "reset_password":
+        return {
+          subject: "SentinelDesk — คำขอตั้งรหัสผ่านใหม่",
+          html: `<p>มีคำขอตั้งรหัสผ่านใหม่ ลิงก์นี้ใช้ได้ครั้งเดียวภายใน 30 นาที:</p><p><a href="${safeUrl}">${safeUrl}</a></p>`,
+          text: `ตั้งรหัสผ่านใหม่ (ใช้ได้ครั้งเดียวภายใน 30 นาที): ${rawUrl}`,
+        };
+      case "password_changed_alert":
+        return {
+          subject: "SentinelDesk — แจ้งเตือนการเปลี่ยนรหัสผ่าน",
+          html: `<p>สวัสดี ${safeName}</p><p>รหัสผ่านบัญชีของคุณถูกเปลี่ยนและตัดการเชื่อมต่อทุกอุปกรณ์แล้ว</p>`,
+          text: `รหัสผ่านบัญชี SentinelDesk ของคุณถูกเปลี่ยนและตัดการเชื่อมต่อทุกอุปกรณ์แล้ว`,
+        };
+      case "mfa_changed_alert":
+        return {
+          subject: "SentinelDesk — แจ้งเตือนการเปลี่ยนแปลง MFA",
+          html: `<p>สวัสดี ${safeName}</p><p>มีการเปลี่ยนแปลงการตั้งค่าการยืนยันตัวตนหลายปัจจัยบนบัญชีของคุณ</p>`,
+          text: `มีการเปลี่ยนแปลงการตั้งค่าการยืนยันตัวตนหลายปัจจัยบนบัญชี SentinelDesk ของคุณ`,
+        };
+    }
+  }
+
+  switch (template) {
+    case "verify_email":
+      return {
+        subject: "SentinelDesk — Verify your email address",
+        html: `<p>Hello ${safeName},</p><p>Confirm your email within 24 hours using the link below:</p><p><a href="${safeUrl}">${safeUrl}</a></p>`,
+        text: `Hello ${payload.displayName ?? "Operator"}, verify your email: ${rawUrl}`,
+      };
+    case "reset_password":
+      return {
+        subject: "SentinelDesk — Reset your password",
+        html: `<p>Use this single-use link within 30 minutes to reset your password:</p><p><a href="${safeUrl}">${safeUrl}</a></p>`,
+        text: `Reset your SentinelDesk password (valid 30 minutes): ${rawUrl}`,
+      };
+    case "password_changed_alert":
+      return {
+        subject: "SentinelDesk — Security alert: password changed",
+        html: `<p>Hello ${safeName},</p><p>Your SentinelDesk password was changed and all active sessions were revoked.</p>`,
+        text: `Your SentinelDesk password was changed and all active sessions were revoked.`,
+      };
+    case "mfa_changed_alert":
+      return {
+        subject: "SentinelDesk — Security alert: MFA updated",
+        html: `<p>Hello ${safeName},</p><p>Your multi-factor authentication configuration was updated.</p>`,
+        text: `Your SentinelDesk multi-factor authentication configuration was updated.`,
+      };
+  }
+}
+
+export async function enqueueEmailInTransaction(
+  tx: Transaction,
+  db: Firestore,
+  kms: KmsProvider,
+  input: EnqueueEmailInput,
+): Promise<string> {
+  const outboxId = `mail_${crypto.randomUUID()}`;
+  const aad = buildOutboxAad(outboxId);
+  const payloadEnc = await encryptEnvelope(
+    JSON.stringify({ locale: input.locale, payload: input.payload }),
+    aad,
+    kms,
+  );
+
+  tx.create(db.collection("email_outbox").doc(outboxId), {
+    outboxId,
+    toEmail: input.toEmail,
+    template: input.template,
+    payloadEnc,
+    status: "pending",
+    leaseUntil: null,
+    attempts: 0,
+    createdAt: new Date().toISOString(),
+  });
+
+  return outboxId;
+}
+
+interface OutboxDoc {
+  outboxId: string;
+  toEmail: string;
+  template: AuthEmailTemplate;
+  payloadEnc: EnvelopeCiphertext | null;
+  status: "pending" | "sending" | "sent" | "failed" | "dead_letter";
+  leaseUntil?: string | null;
+  attempts: number;
+  createdAt: string;
+  sentAt?: string;
+}
+
+const MAX_OUTBOX_ATTEMPTS = 5;
+const OUTBOX_LEASE_MS = 60_000;
+
+function getDefaultTransport(): MailTransport {
+  const env = getServerEnv();
+  if (env.MAILER_PROVIDER === "resend") {
+    if (!env.RESEND_API_KEY) {
+      throw new Error("RESEND_API_KEY is required when MAILER_PROVIDER=resend.");
+    }
+    return new ResendMailTransport(env.RESEND_API_KEY);
+  }
+  return new LocalOutboxMailTransport();
+}
+
+export interface DispatchOutboxDeps {
+  db?: Firestore;
+  kms?: KmsProvider;
+  transport?: MailTransport;
+  fromEmail?: string;
+  now?: () => number;
+}
+
+export async function dispatchOutboxEntry(
+  outboxId: string,
+  deps: DispatchOutboxDeps = {},
+): Promise<{
+  status: "sent" | "already_sent" | "in_progress" | "dead_letter" | "failed" | "not_found";
+}> {
+  const db = deps.db ?? getAdminDb();
+  const kms = deps.kms ?? getKmsProvider();
+  const transport = deps.transport ?? getDefaultTransport();
+  const fromEmail = deps.fromEmail ?? getServerEnv().EMAIL_FROM;
+  const nowMs = (deps.now ?? (() => Date.now()))();
+  const leaseUntilIso = new Date(nowMs + OUTBOX_LEASE_MS).toISOString();
+
+  const docRef = db.collection("email_outbox").doc(outboxId);
+
+  // P2-13: Atomic transactional claim/lease prevents concurrent duplicate sends
+  type ClaimResult =
+    | { kind: "claimed"; doc: OutboxDoc; attemptNumber: number }
+    | { kind: "not_found" | "already_sent" | "in_progress" | "dead_letter" };
+
+  const claim = await db.runTransaction(async (tx): Promise<ClaimResult> => {
+    const snap = await tx.get(docRef);
+    if (!snap.exists) {
+      return { kind: "not_found" };
+    }
+    const data = snap.data() as OutboxDoc;
+    if (data.status === "sent") {
+      return { kind: "already_sent" };
+    }
+    if (data.status === "dead_letter" || !data.payloadEnc) {
+      return { kind: "dead_letter" };
+    }
+    if (data.status === "sending" && data.leaseUntil) {
+      const leaseMs = Date.parse(data.leaseUntil);
+      if (Number.isFinite(leaseMs) && leaseMs > nowMs) {
+        return { kind: "in_progress" };
+      }
+    }
+    if ((data.attempts ?? 0) >= MAX_OUTBOX_ATTEMPTS) {
+      tx.update(docRef, { status: "dead_letter", leaseUntil: null });
+      return { kind: "dead_letter" };
+    }
+
+    const attemptNumber = (data.attempts ?? 0) + 1;
+    tx.update(docRef, {
+      status: "sending",
+      leaseUntil: leaseUntilIso,
+      attempts: attemptNumber,
+    });
+    return { kind: "claimed", doc: data, attemptNumber };
+  });
+
+  if (claim.kind !== "claimed") {
+    return { status: claim.kind };
+  }
+
+  const data = claim.doc;
+  const payloadEnc = data.payloadEnc;
+  if (!payloadEnc) {
+    return { status: "dead_letter" };
+  }
+
+  try {
+    const decryptedJson = await decryptEnvelope(payloadEnc, buildOutboxAad(outboxId), kms);
+    const parsed = JSON.parse(decryptedJson) as {
+      locale: MailLocale;
+      payload: Record<string, string>;
+    };
+    const rendered = renderAuthEmailTemplate(data.template, parsed.locale, parsed.payload);
+
+    await transport.send({
+      outboxId,
+      toEmail: data.toEmail,
+      fromEmail,
+      template: data.template,
+      locale: parsed.locale,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+      payload: parsed.payload,
+      createdAt: data.createdAt,
+    });
+
+    // Scrub sensitive encrypted verify/reset URLs once delivery completes
+    await docRef.update({
+      status: "sent",
+      sentAt: new Date((deps.now ?? (() => Date.now()))()).toISOString(),
+      leaseUntil: null,
+      payloadEnc: null,
+    });
+    return { status: "sent" };
+  } catch (err) {
+    const isTerminal = claim.attemptNumber >= MAX_OUTBOX_ATTEMPTS;
+    getSecurityLogger().error(
+      { err, outboxId, attempts: claim.attemptNumber, terminal: isTerminal },
+      "outbox dispatch failed",
+    );
+    await docRef.update({
+      status: isTerminal ? "dead_letter" : "failed",
+      leaseUntil: null,
+    });
+    return { status: isTerminal ? "dead_letter" : "failed" };
+  }
+}
+
+export async function sweepPendingOutbox(
+  deps: DispatchOutboxDeps & { batchSize?: number } = {},
+): Promise<{ dispatched: number; failed: number }> {
+  const db = deps.db ?? getAdminDb();
+  const batchSize = deps.batchSize ?? 25;
+
+  // Uses declared composite index [status ASC, createdAt ASC]; dead_letter entries never starve sweep
+  const snap = await db
+    .collection("email_outbox")
+    .where("status", "in", ["pending", "failed"])
+    .orderBy("createdAt", "asc")
+    .limit(batchSize)
+    .get();
+
+  let dispatched = 0;
+  let failed = 0;
+
+  for (const doc of snap.docs) {
+    const res = await dispatchOutboxEntry(doc.id, deps);
+    if (res.status === "sent") {
+      dispatched += 1;
+    } else if (res.status === "failed" || res.status === "dead_letter") {
+      failed += 1;
+    }
+  }
+
+  return { dispatched, failed };
+}

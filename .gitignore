@@ -36,3 +36,8 @@ test-results/
 Thumbs.db
 *.tsbuildinfo
 next-env.d.ts
+
+# Internal Testing & Local Exports (NEVER COMMIT)
+INTERNAL-AI-PENTEST-AUTHORIZATION.pdf
+sentineldesk-auth-security-bundle.txt
+Review/

@@ -9,12 +9,21 @@ const config = {
   testRunner: "vitest",
   coverageAnalysis: "perTest",
   vitest: {
-    configFile: "vitest.config.ts",
+    configFile: "vitest.stryker.config.ts",
   },
+  incremental: true,
+  incrementalFile: "reports/mutation/stryker-incremental.json",
   // TypeScript 7.0.2 (native tsgo) has no JS ts.parseConfigFileTextToJson API;
   // Vitest resolves paths via vitest.config.ts, so skip Stryker's tsconfig rewriter.
   tsconfigFile: "tsconfig.stryker-none.json",
-  mutate: ["src/server/security/**/*.ts", "!src/server/**/*.d.ts"],
+  mutate: [
+    "src/server/security/**/*.ts",
+    "src/server/auth/**/*.ts",
+    "!src/server/security/runtime.ts",
+    "!src/server/auth/route-guard.ts",
+    "!src/server/auth/types.ts",
+    "!src/server/**/*.d.ts",
+  ],
   ignorePatterns: [
     ".next",
     ".local-mail",
@@ -30,6 +39,9 @@ const config = {
     break: 80,
   },
   concurrency: 4,
+  timeoutMS: 4000,
+  timeoutFactor: 1.5,
+  maxTestRunnerReuse: 15,
   tempDirName: ".stryker-tmp",
 };
 
