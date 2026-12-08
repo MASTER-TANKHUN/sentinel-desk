@@ -1,6 +1,7 @@
 import "server-only";
-import { appendAuditLog } from "@/server/audit/log";
-import { enqueueEmailInTransaction } from "@/server/mail/outbox";
+import { enqueueAuditOutboxInTransaction } from "@/server/audit/log";
+import { ttlAtFromMs } from "@/server/firebase/admin";
+import { enqueuePreparedEmailInTransaction, prepareEncryptedEmail } from "@/server/mail/outbox";
 import { generateBackupCodes, verifyAndConsumeBackupCode } from "@/server/security/backup-codes";
 import {
   buildTotpAad,
@@ -12,12 +13,21 @@ import { timingSafeEqualHex } from "@/server/security/hkdf";
 import { ROUTE_RATE_LIMITS } from "@/server/security/rate-limit";
 import { generateTotpEnrollment, verifyTotpCode } from "@/server/security/totp";
 import { generateOpaqueToken, hashTokenSha256, type RequestMeta } from "./helpers";
-import { createSessionRecord, type IssuedSessionTokens, type UserDocument } from "./session";
-import { type AuthServiceDeps, resolveAuthDeps } from "./types";
+import {
+  type IssuedSessionTokens,
+  prepareSessionSecrets,
+  signSessionTokens,
+  type UserDocument,
+  writeSessionInTx,
+} from "./session";
+import { type AuthServiceDeps, drainOrScheduleAuditOutbox, resolveAuthDeps } from "./types";
 
 const TOTP_SETUP_TTL_MS = 10 * 60_000;
 const TOTP_SETUP_MAX_ATTEMPTS = 5;
-const MFA_CHALLENGE_MAX_ATTEMPTS = 5;
+export const MFA_CHALLENGE_MAX_ATTEMPTS = 5;
+export const MFA_ACCOUNT_LOCKOUT_THRESHOLD = 10;
+const MFA_BASE_LOCKOUT_MS = 15 * 60_000;
+const MFA_MAX_LOCKOUT_MS = 60 * 60_000;
 
 interface TotpSetupTokenDoc {
   uid: string;
@@ -82,6 +92,7 @@ export async function startTotpSetup(
   const setupToken = generateOpaqueToken(32);
   const tokenHash = hashTokenSha256(setupToken);
   const nowMs = deps.now();
+  const setupExpMs = nowMs + TOTP_SETUP_TTL_MS;
 
   await deps.db
     .collection("auth_tokens")
@@ -91,7 +102,8 @@ export async function startTotpSetup(
       purpose: "totp_setup",
       pendingTotpEnc,
       attempts: 0,
-      expiresAt: new Date(nowMs + TOTP_SETUP_TTL_MS).toISOString(),
+      expiresAt: new Date(setupExpMs).toISOString(),
+      ttlAt: ttlAtFromMs(setupExpMs),
       usedAt: null,
       createdAt: new Date(nowMs).toISOString(),
     });
@@ -108,7 +120,7 @@ export async function startTotpSetup(
 export type ConfirmTotpSetupResult =
   | {
       ok: true;
-      backupCodes: string[];
+      backupCodes: string[] | null;
       tokens?: IssuedSessionTokens;
       alertOutboxId: string;
     }
@@ -125,6 +137,7 @@ export async function confirmTotpSetup(
     setupToken: string;
     code: string;
     issueSession: boolean;
+    expectedSessionVersion?: number;
   },
   reqMeta: RequestMeta,
   rawDeps: AuthServiceDeps = {},
@@ -203,13 +216,40 @@ export async function confirmTotpSetup(
     };
   }
 
-  const { plaintextCodes, hashedCodes } = generateBackupCodes(input.uid, deps.getBackupCodeKey());
+  const userRef = deps.db.collection("users").doc(input.uid);
+  const preUserSnap = await userRef.get();
+  if (!preUserSnap.exists) {
+    return { ok: false, status: 400, code: "INVALID_SETUP_TOKEN" };
+  }
+  const preUser = preUserSnap.data() as UserDocument;
+  if (preUser.status !== "active" || !preUser.emailVerified) {
+    return { ok: false, status: 400, code: "INVALID_SETUP_TOKEN" };
+  }
+  if (
+    input.expectedSessionVersion !== undefined &&
+    preUser.sessionVersion !== input.expectedSessionVersion
+  ) {
+    return { ok: false, status: 401, code: "INVALID_SETUP_TOKEN" };
+  }
+  if (input.issueSession && preUser.mfaEnabled) {
+    return { ok: false, status: 401, code: "INVALID_SETUP_TOKEN" };
+  }
+  if (!input.issueSession && preUser.totpSecretEnc) {
+    return { ok: false, status: 409, code: "TOTP_ALREADY_ENABLED" };
+  }
+
+  // OPUS-20 & OPUS-15: Pre-encrypt alert email and prepare session secrets BEFORE opening Firestore tx
+  const preparedAlertEmail = await prepareEncryptedEmail(deps.kms, {
+    toEmail: preUser.email,
+    template: "mfa_changed_alert",
+    locale: preUser.locale ?? "en",
+    payload: { displayName: preUser.displayName },
+  });
+  const sessionSecrets = input.issueSession ? prepareSessionSecrets(deps.refreshMacKey) : null;
   const nowIso = new Date(nowMs).toISOString();
 
   const txOut = await deps.db.runTransaction(async (tx) => {
-    const freshTokenSnap = await tx.get(tokenRef);
-    const userRef = deps.db.collection("users").doc(input.uid);
-    const userSnap = await tx.get(userRef);
+    const [freshTokenSnap, userSnap] = await Promise.all([tx.get(tokenRef), tx.get(userRef)]);
     if (!freshTokenSnap.exists || !userSnap.exists) {
       return { ok: false as const, status: 400 as const, code: "INVALID_SETUP_TOKEN" as const };
     }
@@ -221,6 +261,13 @@ export async function confirmTotpSetup(
     if (user.status !== "active" || !user.emailVerified) {
       return { ok: false as const, status: 400 as const, code: "INVALID_SETUP_TOKEN" as const };
     }
+    // SD-11 / M10f: Re-check sessionVersion inside tx so concurrent password reset aborts enrollment
+    if (
+      input.expectedSessionVersion !== undefined &&
+      user.sessionVersion !== input.expectedSessionVersion
+    ) {
+      return { ok: false as const, status: 401 as const, code: "INVALID_SETUP_TOKEN" as const };
+    }
     // P2-01: Pre-MFA setup flow cannot mint a session or overwrite MFA once mfaEnabled is true
     if (input.issueSession && user.mfaEnabled) {
       return { ok: false as const, status: 401 as const, code: "INVALID_SETUP_TOKEN" as const };
@@ -231,23 +278,58 @@ export async function confirmTotpSetup(
     }
 
     tx.update(tokenRef, { usedAt: nowIso });
-    tx.update(userRef, {
+    const userPatch: Record<string, unknown> = {
       mfaEnabled: true,
       totpSecretEnc: tokenDoc.pendingTotpEnc,
       totpLastAcceptedStep: check.matchedStep,
       totpUsedHashes: check.nextUsedHashes,
-      backupCodeHashes: hashedCodes,
       updatedAt: nowIso,
-    });
+    };
+    // X-01 / M10a: Never overwrite existing backup codes when adding TOTP to an enrolled account
+    let backupCodes: string[] | null = null;
+    if (!user.backupCodeHashes || user.backupCodeHashes.length === 0) {
+      const generated = generateBackupCodes(input.uid, deps.getBackupCodeKey());
+      backupCodes = generated.plaintextCodes;
+      userPatch.backupCodeHashes = generated.hashedCodes;
+    }
+    tx.update(userRef, userPatch);
 
-    const alertOutboxId = await enqueueEmailInTransaction(tx, deps.db, deps.kms, {
-      toEmail: user.email,
-      template: "mfa_changed_alert",
-      locale: user.locale ?? "en",
-      payload: { displayName: user.displayName },
-    });
+    if (sessionSecrets) {
+      writeSessionInTx(
+        tx,
+        deps.db,
+        {
+          uid: user.uid,
+          role: user.role,
+          sessionVersion: user.sessionVersion,
+          uaHash: reqMeta.uaHash,
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          mfaMethod: "totp",
+        },
+        sessionSecrets,
+        nowMs,
+      );
+    }
 
-    return { ok: true as const, user, alertOutboxId };
+    const alertOutboxId = enqueuePreparedEmailInTransaction(tx, deps.db, preparedAlertEmail, nowMs);
+    const auditOutboxId = enqueueAuditOutboxInTransaction(
+      tx,
+      deps.db,
+      {
+        eventType: "auth.mfa.totp_enabled",
+        actorUid: user.uid,
+        targetType: "user",
+        targetId: user.uid,
+        outcome: "success",
+        ipHash: reqMeta.ipHash,
+        userAgentSummary: reqMeta.userAgentSummary,
+        requestId: reqMeta.requestId,
+      },
+      nowMs,
+    );
+
+    return { ok: true as const, user, backupCodes, alertOutboxId, auditOutboxId };
   });
 
   if (!txOut.ok) {
@@ -255,48 +337,24 @@ export async function confirmTotpSetup(
   }
 
   let tokens: IssuedSessionTokens | undefined;
-  if (input.issueSession) {
-    tokens = await createSessionRecord(
+  if (sessionSecrets) {
+    tokens = await signSessionTokens(
+      sessionSecrets,
       {
         uid: txOut.user.uid,
         role: txOut.user.role,
         sessionVersion: txOut.user.sessionVersion,
         uaHash: reqMeta.uaHash,
-        ipHash: reqMeta.ipHash,
-        userAgentSummary: reqMeta.userAgentSummary,
-        mfaMethod: "totp",
       },
-      {
-        db: deps.db,
-        jwtSecretHex: deps.jwtSecretHex,
-        csrfSecretHex: deps.csrfSecretHex,
-        refreshMacKey: deps.refreshMacKey,
-        now: deps.now,
-      },
+      { jwtSecretHex: deps.jwtSecretHex, csrfSecretHex: deps.csrfSecretHex },
     );
   }
 
-  await appendAuditLog(
-    {
-      eventType: "auth.mfa.totp_enabled",
-      actorUid: txOut.user.uid,
-      targetType: "user",
-      targetId: txOut.user.uid,
-      outcome: "success",
-      ipHash: reqMeta.ipHash,
-      userAgentSummary: reqMeta.userAgentSummary,
-      requestId: reqMeta.requestId,
-    },
-    {
-      db: deps.db,
-      signingPrivateKeyPem: deps.signingPrivateKeyPem,
-      now: () => new Date(deps.now()),
-    },
-  );
+  await drainOrScheduleAuditOutbox(txOut.auditOutboxId, deps);
 
   return {
     ok: true,
-    backupCodes: plaintextCodes,
+    backupCodes: txOut.backupCodes,
     tokens,
     alertOutboxId: txOut.alertOutboxId,
   };
@@ -309,7 +367,14 @@ export type VerifyMfaChallengeResult =
       status: 401 | 429;
       code: "INVALID_CHALLENGE" | "INVALID_MFA_CODE" | "RATE_LIMITED";
       retryAfterSeconds?: number;
+      alertOutboxId?: string;
     };
+
+function computeMfaLockoutMs(failedCount: number): number {
+  const step = Math.floor((failedCount - MFA_ACCOUNT_LOCKOUT_THRESHOLD) / 5);
+  const multiplier = Math.min(4, 1 << Math.min(2, Math.max(0, step)));
+  return Math.min(MFA_MAX_LOCKOUT_MS, MFA_BASE_LOCKOUT_MS * multiplier);
+}
 
 export async function verifyMfaChallenge(
   input: {
@@ -322,13 +387,18 @@ export async function verifyMfaChallenge(
 ): Promise<VerifyMfaChallengeResult> {
   const deps = resolveAuthDeps(rawDeps);
 
-  const rl = await deps.rateLimiter.consume("mfaVerify", reqMeta.ip64, ROUTE_RATE_LIMITS.mfaVerify);
-  if (!rl.allowed) {
+  // OPUS-09 / M7: High per-IP ceiling for NATs + per-challenge bucket + per-account MFA lockout (OPUS-06)
+  const ipRl = await deps.rateLimiter.consume(
+    "mfaVerifyIp",
+    reqMeta.ip64,
+    ROUTE_RATE_LIMITS.mfaVerifyIp,
+  );
+  if (!ipRl.allowed) {
     return {
       ok: false,
       status: 429,
       code: "RATE_LIMITED",
-      retryAfterSeconds: rl.retryAfterSeconds,
+      retryAfterSeconds: ipRl.retryAfterSeconds,
     };
   }
 
@@ -338,6 +408,20 @@ export async function verifyMfaChallenge(
   }
 
   const challengeHash = hashTokenSha256(trimmed);
+  const chRl = await deps.rateLimiter.consume(
+    "mfaVerify",
+    challengeHash,
+    ROUTE_RATE_LIMITS.mfaVerify,
+  );
+  if (!chRl.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      code: "RATE_LIMITED",
+      retryAfterSeconds: chRl.retryAfterSeconds,
+    };
+  }
+
   const challengeRef = deps.db.collection("mfa_challenges").doc(challengeHash);
   const challengeSnap = await challengeRef.get();
   if (!challengeSnap.exists) {
@@ -349,7 +433,7 @@ export async function verifyMfaChallenge(
   const expMs = Date.parse(challenge.expiresAt);
   if (
     challenge.consumedAt !== null ||
-    challenge.attempts >= MFA_CHALLENGE_MAX_ATTEMPTS ||
+    (challenge.attempts ?? 0) >= MFA_CHALLENGE_MAX_ATTEMPTS ||
     !Number.isFinite(expMs) ||
     expMs <= nowMs ||
     !timingSafeEqualHex(challenge.uaHash, reqMeta.uaHash)
@@ -372,6 +456,19 @@ export async function verifyMfaChallenge(
     return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
   }
 
+  // OPUS-06 / M7: Pre-check per-account MFA lockout before invoking KMS decrypt
+  if (preUser.mfaLockedUntil) {
+    const preLockMs = Date.parse(preUser.mfaLockedUntil);
+    if (Number.isFinite(preLockMs) && preLockMs > nowMs) {
+      return {
+        ok: false,
+        status: 429,
+        code: "RATE_LIMITED",
+        retryAfterSeconds: Math.max(1, Math.ceil((preLockMs - nowMs) / 1000)),
+      };
+    }
+  }
+
   // Decrypt TOTP outside transaction (KMS call), then verify + consume atomically inside transaction
   let decryptedTotpSecret: string | null = null;
   if (input.method === "totp") {
@@ -385,143 +482,322 @@ export async function verifyMfaChallenge(
     );
   }
 
+  const sessionSecrets = prepareSessionSecrets(deps.refreshMacKey);
+  let preparedLockEmail =
+    (preUser.mfaFailedCount ?? 0) >= MFA_ACCOUNT_LOCKOUT_THRESHOLD - 2
+      ? await prepareEncryptedEmail(deps.kms, {
+          toEmail: preUser.email,
+          template: "mfa_locked_alert",
+          locale: preUser.locale ?? "en",
+          payload: { displayName: preUser.displayName },
+        })
+      : null;
+
   const nowIso = new Date(nowMs).toISOString();
-  const txDecision = await deps.db.runTransaction(async (tx) => {
-    const [freshChallengeSnap, freshUserSnap] = await Promise.all([
-      tx.get(challengeRef),
-      tx.get(userRef),
-    ]);
-    if (!freshChallengeSnap.exists || !freshUserSnap.exists) {
-      return { ok: false as const, code: "INVALID_CHALLENGE" as const };
-    }
-    const freshChallenge = freshChallengeSnap.data() as MfaChallengeDoc;
-    const freshExp = Date.parse(freshChallenge.expiresAt);
-    if (
-      freshChallenge.consumedAt !== null ||
-      freshChallenge.attempts >= MFA_CHALLENGE_MAX_ATTEMPTS ||
-      !Number.isFinite(freshExp) ||
-      freshExp <= nowMs
-    ) {
-      return { ok: false as const, code: "INVALID_CHALLENGE" as const };
-    }
+  type MfaTxDecision =
+    | { ok: true; user: UserDocument; auditOutboxId: string }
+    | { ok: false; kind: "invalid_challenge" }
+    | { ok: false; kind: "invalid_code"; uid: string; auditOutboxId: string }
+    | {
+        ok: false;
+        kind: "need_lock_email";
+        email: string;
+        displayName: string;
+        locale: "en" | "th";
+      }
+    | {
+        ok: false;
+        kind: "locked";
+        uid: string;
+        retryAfterSeconds: number;
+        newlyLocked: boolean;
+        alertOutboxId?: string;
+        auditOutboxId?: string;
+        failedCount?: number;
+      };
 
-    const user = freshUserSnap.data() as UserDocument;
-    if (
-      user.status !== "active" ||
-      !user.emailVerified ||
-      !user.mfaEnabled ||
-      (freshChallenge.sessionVersion !== undefined &&
-        user.sessionVersion !== freshChallenge.sessionVersion)
-    ) {
-      return { ok: false as const, code: "INVALID_CHALLENGE" as const };
-    }
+  const runVerifyTx = () =>
+    deps.db.runTransaction(async (tx): Promise<MfaTxDecision> => {
+      const [freshChallengeSnap, freshUserSnap] = await Promise.all([
+        tx.get(challengeRef),
+        tx.get(userRef),
+      ]);
+      if (!freshChallengeSnap.exists || !freshUserSnap.exists) {
+        return { ok: false, kind: "invalid_challenge" };
+      }
+      const freshChallenge = freshChallengeSnap.data() as MfaChallengeDoc;
+      const freshExp = Date.parse(freshChallenge.expiresAt);
+      const freshAttempts = freshChallenge.attempts ?? 0;
+      if (
+        freshChallenge.consumedAt !== null ||
+        freshAttempts >= MFA_CHALLENGE_MAX_ATTEMPTS ||
+        !Number.isFinite(freshExp) ||
+        freshExp <= nowMs
+      ) {
+        return { ok: false, kind: "invalid_challenge" };
+      }
 
-    if (input.method === "totp") {
-      const check = verifyTotpCode({
-        secretBase32: decryptedTotpSecret ?? "",
-        code: input.code,
-        uid: user.uid,
-        hmacKey: deps.getTotpReplayKey(),
-        usedHashes: user.totpUsedHashes ?? [],
-        lastAcceptedStep: user.totpLastAcceptedStep,
-        nowMs,
-      });
+      const user = freshUserSnap.data() as UserDocument;
+      if (
+        user.status !== "active" ||
+        !user.emailVerified ||
+        !user.mfaEnabled ||
+        (freshChallenge.sessionVersion !== undefined &&
+          user.sessionVersion !== freshChallenge.sessionVersion)
+      ) {
+        return { ok: false, kind: "invalid_challenge" };
+      }
 
-      if (!check.valid || check.matchedStep === undefined) {
-        tx.update(challengeRef, { attempts: freshChallenge.attempts + 1 });
-        return { ok: false as const, code: "INVALID_MFA_CODE" as const, uid: user.uid };
+      // OPUS-06 / M7: Enforce per-account MFA lockout atomically inside transaction
+      if (user.mfaLockedUntil) {
+        const lockMs = Date.parse(user.mfaLockedUntil);
+        if (Number.isFinite(lockMs) && lockMs > nowMs) {
+          return {
+            ok: false,
+            kind: "locked",
+            uid: user.uid,
+            retryAfterSeconds: Math.max(1, Math.ceil((lockMs - nowMs) / 1000)),
+            newlyLocked: false,
+          };
+        }
+      }
+
+      const recordMfaFailureInTx = async (): Promise<MfaTxDecision> => {
+        const nextFailedCount = (user.mfaFailedCount ?? 0) + 1;
+        if (nextFailedCount >= MFA_ACCOUNT_LOCKOUT_THRESHOLD) {
+          // DG-M2 / OPUS-20: NEVER call KMS inside runTransaction; abort cleanly, pre-encrypt outside, and re-run once
+          if (!preparedLockEmail) {
+            return {
+              ok: false,
+              kind: "need_lock_email",
+              email: user.email,
+              displayName: user.displayName,
+              locale: user.locale ?? "en",
+            };
+          }
+          tx.update(challengeRef, { attempts: freshAttempts + 1 });
+          const lockDurationMs = computeMfaLockoutMs(nextFailedCount);
+          tx.update(userRef, {
+            mfaFailedCount: nextFailedCount,
+            mfaLockedUntil: new Date(nowMs + lockDurationMs).toISOString(),
+            updatedAt: nowIso,
+          });
+          const alertOutboxId = enqueuePreparedEmailInTransaction(
+            tx,
+            deps.db,
+            preparedLockEmail,
+            nowMs,
+          );
+          const auditOutboxId = enqueueAuditOutboxInTransaction(
+            tx,
+            deps.db,
+            {
+              eventType: "auth.mfa.locked",
+              actorUid: user.uid,
+              targetType: "user",
+              targetId: user.uid,
+              outcome: "denied",
+              ipHash: reqMeta.ipHash,
+              userAgentSummary: reqMeta.userAgentSummary,
+              requestId: reqMeta.requestId,
+              metadata: { method: input.method, failedCount: nextFailedCount },
+            },
+            nowMs,
+          );
+          return {
+            ok: false,
+            kind: "locked",
+            uid: user.uid,
+            retryAfterSeconds: Math.max(1, Math.ceil(lockDurationMs / 1000)),
+            newlyLocked: true,
+            alertOutboxId,
+            auditOutboxId,
+            failedCount: nextFailedCount,
+          };
+        }
+        tx.update(challengeRef, { attempts: freshAttempts + 1 });
+        tx.update(userRef, {
+          mfaFailedCount: nextFailedCount,
+          updatedAt: nowIso,
+        });
+        // ADR-03: Unauthenticated MFA failures pass actorUid: null to avoid single-shard contention
+        const auditOutboxId = enqueueAuditOutboxInTransaction(
+          tx,
+          deps.db,
+          {
+            eventType: "auth.mfa.verify_failed",
+            actorUid: null,
+            targetType: "user",
+            targetId: user.uid,
+            outcome: "failure",
+            ipHash: reqMeta.ipHash,
+            userAgentSummary: reqMeta.userAgentSummary,
+            requestId: reqMeta.requestId,
+            metadata: { method: input.method },
+          },
+          nowMs,
+        );
+        return { ok: false, kind: "invalid_code", uid: user.uid, auditOutboxId };
+      };
+
+      if (input.method === "totp") {
+        // EX-G: Ensure TOTP secret was not rotated between pre-tx KMS decrypt and tx commit
+        if (
+          !user.totpSecretEnc ||
+          !preUser.totpSecretEnc ||
+          user.totpSecretEnc.ciphertext !== preUser.totpSecretEnc.ciphertext ||
+          user.totpSecretEnc.iv !== preUser.totpSecretEnc.iv
+        ) {
+          return { ok: false, kind: "invalid_challenge" };
+        }
+        const check = verifyTotpCode({
+          secretBase32: decryptedTotpSecret ?? "",
+          code: input.code,
+          uid: user.uid,
+          hmacKey: deps.getTotpReplayKey(),
+          usedHashes: user.totpUsedHashes ?? [],
+          lastAcceptedStep: user.totpLastAcceptedStep,
+          nowMs,
+        });
+
+        if (!check.valid || check.matchedStep === undefined) {
+          return recordMfaFailureInTx();
+        }
+
+        tx.update(challengeRef, { consumedAt: nowIso });
+        tx.update(userRef, {
+          totpLastAcceptedStep: check.matchedStep,
+          totpUsedHashes: check.nextUsedHashes,
+          mfaFailedCount: 0,
+          mfaLockedUntil: null,
+          updatedAt: nowIso,
+        });
+        writeSessionInTx(
+          tx,
+          deps.db,
+          {
+            uid: user.uid,
+            role: user.role,
+            sessionVersion: user.sessionVersion,
+            uaHash: reqMeta.uaHash,
+            ipHash: reqMeta.ipHash,
+            userAgentSummary: reqMeta.userAgentSummary,
+            mfaMethod: "totp",
+          },
+          sessionSecrets,
+          nowMs,
+        );
+        const auditOutboxId = enqueueAuditOutboxInTransaction(
+          tx,
+          deps.db,
+          {
+            eventType: "auth.mfa.verified",
+            actorUid: user.uid,
+            targetType: "session",
+            targetId: sessionSecrets.sid,
+            outcome: "success",
+            ipHash: reqMeta.ipHash,
+            userAgentSummary: reqMeta.userAgentSummary,
+            requestId: reqMeta.requestId,
+            metadata: { method: input.method, familyId: sessionSecrets.familyId },
+          },
+          nowMs,
+        );
+        return { ok: true, user, auditOutboxId };
+      }
+
+      const backupCheck = verifyAndConsumeBackupCode(
+        user.uid,
+        input.code,
+        user.backupCodeHashes ?? [],
+        deps.getBackupCodeKey(),
+      );
+      if (!backupCheck.valid) {
+        return recordMfaFailureInTx();
       }
 
       tx.update(challengeRef, { consumedAt: nowIso });
       tx.update(userRef, {
-        totpLastAcceptedStep: check.matchedStep,
-        totpUsedHashes: check.nextUsedHashes,
+        backupCodeHashes: backupCheck.remainingHashes,
+        mfaFailedCount: 0,
+        mfaLockedUntil: null,
         updatedAt: nowIso,
       });
-      return { ok: true as const, user };
-    }
-
-    const backupCheck = verifyAndConsumeBackupCode(
-      user.uid,
-      input.code,
-      user.backupCodeHashes ?? [],
-      deps.getBackupCodeKey(),
-    );
-    if (!backupCheck.valid) {
-      tx.update(challengeRef, { attempts: freshChallenge.attempts + 1 });
-      return { ok: false as const, code: "INVALID_MFA_CODE" as const, uid: user.uid };
-    }
-
-    tx.update(challengeRef, { consumedAt: nowIso });
-    tx.update(userRef, {
-      backupCodeHashes: backupCheck.remainingHashes,
-      updatedAt: nowIso,
-    });
-    return { ok: true as const, user };
-  });
-
-  if (!txDecision.ok) {
-    if (txDecision.code === "INVALID_MFA_CODE") {
-      // ADR-03: Unauthenticated MFA failures pass actorUid: null to avoid single-shard contention
-      await appendAuditLog(
+      writeSessionInTx(
+        tx,
+        deps.db,
         {
-          eventType: "auth.mfa.verify_failed",
-          actorUid: null,
-          targetType: "user",
-          targetId: txDecision.uid ?? "anonymous",
-          outcome: "failure",
+          uid: user.uid,
+          role: user.role,
+          sessionVersion: user.sessionVersion,
+          uaHash: reqMeta.uaHash,
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          mfaMethod: "backup",
+        },
+        sessionSecrets,
+        nowMs,
+      );
+      const auditOutboxId = enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "auth.mfa.verified",
+          actorUid: user.uid,
+          targetType: "session",
+          targetId: sessionSecrets.sid,
+          outcome: "success",
           ipHash: reqMeta.ipHash,
           userAgentSummary: reqMeta.userAgentSummary,
           requestId: reqMeta.requestId,
-          metadata: { method: input.method },
+          metadata: { method: input.method, familyId: sessionSecrets.familyId },
         },
-        {
-          db: deps.db,
-          signingPrivateKeyPem: deps.signingPrivateKeyPem,
-          now: () => new Date(deps.now()),
-        },
+        nowMs,
       );
-    }
-    return { ok: false, status: 401, code: txDecision.code };
+      return { ok: true, user, auditOutboxId };
+    });
+
+  let txDecision = await runVerifyTx();
+  if (!txDecision.ok && txDecision.kind === "need_lock_email") {
+    preparedLockEmail = await prepareEncryptedEmail(deps.kms, {
+      toEmail: txDecision.email,
+      template: "mfa_locked_alert",
+      locale: txDecision.locale,
+      payload: { displayName: txDecision.displayName },
+    });
+    txDecision = await runVerifyTx();
   }
 
-  const tokens = await createSessionRecord(
+  if (!txDecision.ok) {
+    if (txDecision.kind === "locked") {
+      await drainOrScheduleAuditOutbox(txDecision.auditOutboxId, deps);
+      return {
+        ok: false,
+        status: 429,
+        code: "RATE_LIMITED",
+        retryAfterSeconds: txDecision.retryAfterSeconds,
+        alertOutboxId: txDecision.alertOutboxId,
+      };
+    }
+    if (txDecision.kind === "invalid_code") {
+      await drainOrScheduleAuditOutbox(txDecision.auditOutboxId, deps);
+      return { ok: false, status: 401, code: "INVALID_MFA_CODE" };
+    }
+    return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
+  }
+
+  const tokens = await signSessionTokens(
+    sessionSecrets,
     {
       uid: txDecision.user.uid,
       role: txDecision.user.role,
       sessionVersion: txDecision.user.sessionVersion,
       uaHash: reqMeta.uaHash,
-      ipHash: reqMeta.ipHash,
-      userAgentSummary: reqMeta.userAgentSummary,
-      mfaMethod: input.method,
     },
-    {
-      db: deps.db,
-      jwtSecretHex: deps.jwtSecretHex,
-      csrfSecretHex: deps.csrfSecretHex,
-      refreshMacKey: deps.refreshMacKey,
-      now: deps.now,
-    },
+    { jwtSecretHex: deps.jwtSecretHex, csrfSecretHex: deps.csrfSecretHex },
   );
 
-  await appendAuditLog(
-    {
-      eventType: "auth.mfa.verified",
-      actorUid: txDecision.user.uid,
-      targetType: "session",
-      targetId: tokens.sid,
-      outcome: "success",
-      ipHash: reqMeta.ipHash,
-      userAgentSummary: reqMeta.userAgentSummary,
-      requestId: reqMeta.requestId,
-      metadata: { method: input.method, familyId: tokens.familyId },
-    },
-    {
-      db: deps.db,
-      signingPrivateKeyPem: deps.signingPrivateKeyPem,
-      now: () => new Date(deps.now()),
-    },
-  );
+  await drainOrScheduleAuditOutbox(txDecision.auditOutboxId, deps);
 
   return { ok: true, tokens };
 }

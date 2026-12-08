@@ -3,14 +3,16 @@ import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
   applySessionCookies,
-  COOKIE_NAMES,
   clearWebAuthnChallengeCookie,
+  getAuthCookieValue,
 } from "@/server/auth/cookies";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import { finishPasskeyAuthentication } from "@/server/auth/passkeys";
 import {
+  getRouteAuthDeps,
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
   verifyPreAuthRouteCsrf,
 } from "@/server/auth/route-guard";
 
@@ -49,20 +51,15 @@ export async function POST(request: NextRequest) {
     const reqMeta = getRouteRequestMeta(request);
     const result = await finishPasskeyAuthentication(
       {
-        signedChallengeCookie: request.cookies.get(COOKIE_NAMES.webauthnChallenge)?.value,
+        signedChallengeCookie: getAuthCookieValue(request.cookies, "webauthnChallenge"),
         response: body.data.response as unknown as AuthenticationResponseJSON,
       },
       reqMeta,
+      getRouteAuthDeps(),
     );
 
     if (!result.ok) {
-      const headers: HeadersInit = result.retryAfterSeconds
-        ? { "Retry-After": String(result.retryAfterSeconds) }
-        : {};
-      const errRes = NextResponse.json(
-        { ok: false, code: result.code },
-        { status: result.status, headers },
-      );
+      const errRes = jsonAuthError(result);
       clearWebAuthnChallengeCookie(errRes);
       return errRes;
     }

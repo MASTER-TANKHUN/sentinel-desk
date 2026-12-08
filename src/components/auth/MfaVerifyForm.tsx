@@ -1,9 +1,8 @@
 "use client";
 
 import type { PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
-import { startAuthentication } from "@simplewebauthn/browser";
 import { KeyRound, ShieldCheck } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { authPostJson, isSafeClientPath, resolveAuthErrorMessage } from "@/lib/auth-client";
 
 export interface MfaVerifyCopy {
@@ -21,6 +20,16 @@ export interface MfaVerifyCopy {
   errors: Record<string, string>;
 }
 
+type VerifyMethod = "totp" | "backup" | "passkey";
+
+const ALL_METHODS: readonly VerifyMethod[] = ["totp", "backup", "passkey"];
+
+const TAB_GRID_CLASS: Record<number, string> = {
+  1: "grid-cols-1",
+  2: "grid-cols-2",
+  3: "grid-cols-3",
+};
+
 interface StoredMfaChallenge {
   challengeToken: string;
   availableMethods: { totp: boolean; passkey: boolean; backup: boolean };
@@ -30,10 +39,19 @@ interface StoredMfaChallenge {
 export function MfaVerifyForm({ locale, copy }: { locale: "en" | "th"; copy: MfaVerifyCopy }) {
   const [challenge, setChallenge] = useState<StoredMfaChallenge | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [method, setMethod] = useState<"totp" | "backup" | "passkey">("totp");
+  const [method, setMethod] = useState<VerifyMethod>("totp");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const tabRefs = useRef<Partial<Record<VerifyMethod, HTMLButtonElement | null>>>({});
+
+  const visibleMethods = useMemo<readonly VerifyMethod[]>(() => {
+    if (!challenge?.availableMethods) {
+      return ALL_METHODS;
+    }
+    const filtered = ALL_METHODS.filter((m) => challenge.availableMethods[m]);
+    return filtered.length > 0 ? filtered : ALL_METHODS;
+  }, [challenge]);
 
   useEffect(() => {
     try {
@@ -42,8 +60,12 @@ export function MfaVerifyForm({ locale, copy }: { locale: "en" | "th"; copy: Mfa
         const parsed = JSON.parse(raw) as StoredMfaChallenge;
         if (parsed.challengeToken) {
           setChallenge(parsed);
-          if (!parsed.availableMethods?.totp && parsed.availableMethods?.passkey) {
-            setMethod("passkey");
+          const avail = parsed.availableMethods;
+          if (avail) {
+            const first = ALL_METHODS.find((m) => avail[m]);
+            if (first) {
+              setMethod(first);
+            }
           }
         }
       }
@@ -55,6 +77,36 @@ export function MfaVerifyForm({ locale, copy }: { locale: "en" | "th"; copy: Mfa
   }, []);
 
   const mapError = (c?: string) => resolveAuthErrorMessage(copy.errors, c);
+
+  function selectMethod(next: VerifyMethod, focusTab = false) {
+    setMethod(next);
+    setCode("");
+    setErrorMsg(null);
+    if (focusTab) {
+      tabRefs.current[next]?.focus();
+    }
+  }
+
+  function onTabKeyDown(e: KeyboardEvent<HTMLButtonElement>, currentIdx: number) {
+    if (visibleMethods.length <= 1) return;
+    let targetIdx: number | null = null;
+    if (e.key === "ArrowRight") {
+      targetIdx = (currentIdx + 1) % visibleMethods.length;
+    } else if (e.key === "ArrowLeft") {
+      targetIdx = (currentIdx - 1 + visibleMethods.length) % visibleMethods.length;
+    } else if (e.key === "Home") {
+      targetIdx = 0;
+    } else if (e.key === "End") {
+      targetIdx = visibleMethods.length - 1;
+    }
+    if (targetIdx !== null) {
+      e.preventDefault();
+      const target = visibleMethods[targetIdx];
+      if (target) {
+        selectMethod(target, true);
+      }
+    }
+  }
 
   async function onVerifyCode(e: FormEvent) {
     e.preventDefault();
@@ -93,6 +145,7 @@ export function MfaVerifyForm({ locale, copy }: { locale: "en" | "th"; copy: Mfa
         setErrorMsg(mapError(optRes.data.code));
         return;
       }
+      const { startAuthentication } = await import("@simplewebauthn/browser");
       const assertion = await startAuthentication({ optionsJSON: optRes.data.options });
       const verifyRes = await authPostJson("/api/auth/passkeys/login/verify", {
         response: assertion,
@@ -124,29 +177,44 @@ export function MfaVerifyForm({ locale, copy }: { locale: "en" | "th"; copy: Mfa
     );
   }
 
+  const activeMethod: VerifyMethod = visibleMethods.includes(method)
+    ? method
+    : (visibleMethods[0] ?? "totp");
+  const gridCols = TAB_GRID_CLASS[visibleMethods.length] ?? "grid-cols-3";
+
   return (
     <div className="space-y-4">
-      <div role="tablist" className="grid grid-cols-3 gap-1 rounded-[4px] bg-[var(--paper-2)] p-1">
-        {(["totp", "backup", "passkey"] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            role="tab"
-            aria-selected={method === m}
-            onClick={() => {
-              setMethod(m);
-              setCode("");
-              setErrorMsg(null);
-            }}
-            className={`rounded-[4px] px-2 py-2 text-xs font-semibold ${
-              method === m
-                ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--line-strong)]"
-                : "text-[var(--muted)]"
-            }`}
-          >
-            {m === "totp" ? copy.tabTotp : m === "backup" ? copy.tabBackup : copy.tabPasskey}
-          </button>
-        ))}
+      <div
+        role="tablist"
+        aria-label="MFA verification methods"
+        className={`grid ${gridCols} gap-1 rounded-[4px] bg-[var(--paper-2)] p-1`}
+      >
+        {visibleMethods.map((m, idx) => {
+          const selected = activeMethod === m;
+          return (
+            <button
+              key={m}
+              ref={(el) => {
+                tabRefs.current[m] = el;
+              }}
+              id={`mfa-verify-tab-${m}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`mfa-verify-panel-${m}`}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => selectMethod(m)}
+              onKeyDown={(e) => onTabKeyDown(e, idx)}
+              className={`rounded-[4px] px-2 py-2 text-xs font-semibold ${
+                selected
+                  ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--line-strong)]"
+                  : "text-[var(--muted)]"
+              }`}
+            >
+              {m === "totp" ? copy.tabTotp : m === "backup" ? copy.tabBackup : copy.tabPasskey}
+            </button>
+          );
+        })}
       </div>
 
       {errorMsg ? (
@@ -158,45 +226,51 @@ export function MfaVerifyForm({ locale, copy }: { locale: "en" | "th"; copy: Mfa
         </div>
       ) : null}
 
-      {method === "passkey" ? (
-        <button
-          type="button"
-          disabled={busy || !challenge}
-          onClick={onVerifyPasskey}
-          className="btn-press inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
-        >
-          <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{busy ? copy.working : copy.passkeySubmit}</span>
-        </button>
-      ) : (
-        <form onSubmit={onVerifyCode} className="space-y-4">
-          <div>
-            <label htmlFor="mfa-code" className="block text-sm font-medium">
-              {method === "totp" ? copy.totpLabel : copy.backupLabel}
-            </label>
-            <input
-              id="mfa-code"
-              name="code"
-              type="text"
-              required
-              autoComplete="one-time-code"
-              inputMode={method === "totp" ? "numeric" : "text"}
-              placeholder={method === "totp" ? "123456" : copy.backupPlaceholder}
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              className="font-mono-data mt-1 w-full rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
-            />
-          </div>
+      <div
+        id={`mfa-verify-panel-${activeMethod}`}
+        role="tabpanel"
+        aria-labelledby={`mfa-verify-tab-${activeMethod}`}
+      >
+        {activeMethod === "passkey" ? (
           <button
-            type="submit"
+            type="button"
             disabled={busy || !challenge}
+            onClick={onVerifyPasskey}
             className="btn-press inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
           >
-            <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{busy ? copy.working : copy.submit}</span>
+            <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{busy ? copy.working : copy.passkeySubmit}</span>
           </button>
-        </form>
-      )}
+        ) : (
+          <form onSubmit={onVerifyCode} className="space-y-4">
+            <div>
+              <label htmlFor="mfa-code" className="block text-sm font-medium">
+                {activeMethod === "totp" ? copy.totpLabel : copy.backupLabel}
+              </label>
+              <input
+                id="mfa-code"
+                name="code"
+                type="text"
+                required
+                autoComplete="one-time-code"
+                inputMode={activeMethod === "totp" ? "numeric" : "text"}
+                placeholder={activeMethod === "totp" ? "123456" : copy.backupPlaceholder}
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                className="font-mono-data mt-1 w-full rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busy || !challenge}
+              className="btn-press inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
+            >
+              <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{busy ? copy.working : copy.submit}</span>
+            </button>
+          </form>
+        )}
+      </div>
     </div>
   );
 }

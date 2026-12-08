@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { getServerEnv } from "@/env";
-import { applyCsrfCookie, COOKIE_NAMES } from "@/server/auth/cookies";
+import { applyCsrfCookie, getAuthCookieValue } from "@/server/auth/cookies";
 import { getRouteRequestMeta, handleAuthRouteError } from "@/server/auth/route-guard";
 import {
   requireMfaSetupSessionCore,
@@ -26,9 +26,9 @@ export async function GET(request: NextRequest) {
 
     let binding = "anon";
 
-    const accessCookie = request.cookies.get(COOKIE_NAMES.access)?.value;
-    const refreshCookie = request.cookies.get(COOKIE_NAMES.refresh)?.value;
-    const mfaSetupCookie = request.cookies.get(COOKIE_NAMES.mfaSetup)?.value;
+    const accessCookie = getAuthCookieValue(request.cookies, "access");
+    const refreshCookie = getAuthCookieValue(request.cookies, "refresh");
+    const mfaSetupCookie = getAuthCookieValue(request.cookies, "mfaSetup");
 
     // P2-02: Never prefer sd_access over sd_mfa_setup if both coexist; prefer explicit setup or fail safely
     if (accessCookie && !mfaSetupCookie) {

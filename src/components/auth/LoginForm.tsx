@@ -2,7 +2,6 @@
 
 import type { TurnstileInstance } from "@marsidev/react-turnstile";
 import type { PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
-import { startAuthentication } from "@simplewebauthn/browser";
 import { KeyRound, Lock } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
 import { authPostJson, isSafeClientPath, resolveAuthErrorMessage } from "@/lib/auth-client";
@@ -112,6 +111,7 @@ export function LoginForm({
         return;
       }
 
+      const { startAuthentication } = await import("@simplewebauthn/browser");
       const assertion = await startAuthentication({ optionsJSON: optRes.data.options });
       const verifyRes = await authPostJson("/api/auth/passkeys/login/verify", {
         response: assertion,

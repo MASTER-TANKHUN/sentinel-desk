@@ -56,10 +56,11 @@ describe("Stage 3 — Auth Property-Based / Fuzzing Invariants (fast-check)", ()
     );
   });
 
-  it("refresh cookie formatting/parsing roundtrips valid pairs and rejects dot-injected or oversized payloads", () => {
-    const safeToken = fc.stringMatching(/^[A-Za-z0-9_-]{1,64}$/);
+  it("refresh cookie formatting/parsing roundtrips valid pairs and rejects dot-injected, slash, or non-UUID payloads", () => {
+    const validSid = fc.uuid().map((u) => `sid_${u}`);
+    const validSecret = fc.stringMatching(/^[A-Za-z0-9_-]{32,64}$/);
     fc.assert(
-      fc.property(safeToken, safeToken, (sid, secret) => {
+      fc.property(validSid, validSecret, (sid, secret) => {
         const formatted = formatRefreshCookieValue(sid, secret);
         const parsed = parseRefreshCookieValue(formatted);
         expect(parsed).toEqual({ sid, secret });
@@ -71,10 +72,9 @@ describe("Stage 3 — Auth Property-Based / Fuzzing Invariants (fast-check)", ()
       fc.property(fc.string({ minLength: 0, maxLength: 420 }), (arbitrary) => {
         const parsed = parseRefreshCookieValue(arbitrary);
         if (parsed !== null) {
-          expect(parsed.sid.length).toBeGreaterThan(0);
-          expect(parsed.sid.length).toBeLessThanOrEqual(128);
-          expect(parsed.secret.length).toBeGreaterThan(0);
-          expect(parsed.secret.length).toBeLessThanOrEqual(256);
+          expect(parsed.sid).toMatch(/^sid_[0-9a-f-]{36}$/i);
+          expect(parsed.secret).toMatch(/^[A-Za-z0-9_-]{32,128}$/);
+          expect(parsed.sid).not.toContain("/");
           expect(parsed.sid).not.toContain(".");
           expect(parsed.secret).not.toContain(".");
           expect(formatRefreshCookieValue(parsed.sid, parsed.secret)).toBe(arbitrary);
@@ -316,7 +316,7 @@ class EnrollTotpCmd implements fc.AsyncCommand<AuthModel, AuthSimReal> {
         m.mfaEnabled = true;
         m.totpSecretBase32 = setup.secretBase32;
         m.lastAcceptedTotpStep = Math.floor(r.clock.ms / 30_000);
-        m.unusedBackupCodes = [...res.backupCodes];
+        m.unusedBackupCodes = [...(res.backupCodes ?? [])];
         m.devices.laptop = {
           familyId: res.tokens.familyId,
           accessToken: res.tokens.accessToken,
@@ -483,17 +483,23 @@ class GraceOrStolenReplayCmd implements fc.AsyncCommand<AuthModel, AuthSimReal> 
 class PasswordResetCmd implements fc.AsyncCommand<AuthModel, AuthSimReal> {
   check = (m: Readonly<AuthModel>) => m.emailVerified && !m.suspended && m.passwordIndex < 4;
   async run(m: AuthModel, r: AuthSimReal) {
+    let resetTok = "";
     const req = await requestPasswordReset(
       { email: r.email, locale: "en" },
       r.deviceMeta.laptop(),
-      r.deps,
+      {
+        ...r.deps,
+        onTokenIssued: (purpose, token) => {
+          if (purpose === "reset_password") resetTok = token;
+        },
+      },
     );
     expect(req.ok).toBe(true);
-    if (!req.ok || !req.resetToken) return;
+    if (!req.ok || !resetTok) return;
 
     const nextPw = r.passwords[m.passwordIndex + 1] as string;
     const conf = await confirmPasswordReset(
-      { token: req.resetToken, newPassword: nextPw },
+      { token: resetTok, newPassword: nextPw },
       r.deviceMeta.laptop(),
       r.deps,
     );
@@ -627,12 +633,18 @@ describe("Stage 3.5 — Light Deterministic Stateful Simulation (Auth State Mach
           "Echo-Strong-Passphrase-2026!",
         ];
 
+        let verifyToken = "";
         const signedUp = await signupUser(
           { email, password: passwords[0] as string, displayName: "DST Operator", locale: "en" },
           deviceMeta.laptop(),
-          deps,
+          {
+            ...deps,
+            onTokenIssued: (purpose, token) => {
+              if (purpose === "verify_email") verifyToken = token;
+            },
+          },
         );
-        if (!signedUp.ok || !signedUp.verificationToken) {
+        if (!signedUp.ok || !verifyToken) {
           throw new Error("DST initial signup failed");
         }
         const uid = Array.from(fake.store.get("users")?.keys() ?? [])[0] as string;
@@ -660,7 +672,7 @@ describe("Stage 3.5 — Light Deterministic Stateful Simulation (Auth State Mach
           email,
           passwords,
           uid,
-          verifyToken: signedUp.verificationToken,
+          verifyToken,
           clock,
           deviceMeta,
         };
@@ -776,13 +788,19 @@ describe("Stage 3.5 — Light Deterministic Stateful Simulation (Auth State Mach
         ];
 
         // Bootstrap verified + TOTP-enrolled account with active laptop AND phone families
+        let deepVerifyToken = "";
         const s = await signupUser(
           { email, password: passwords[0] as string, displayName: "Deep DST", locale: "en" },
           deviceMeta.laptop(),
-          deps,
+          {
+            ...deps,
+            onTokenIssued: (purpose, token) => {
+              if (purpose === "verify_email") deepVerifyToken = token;
+            },
+          },
         );
-        if (!s.ok || !s.verificationToken) throw new Error("signup failed");
-        const v = await verifyEmailToken(s.verificationToken, deviceMeta.laptop(), deps);
+        if (!s.ok || !deepVerifyToken) throw new Error("signup failed");
+        const v = await verifyEmailToken(deepVerifyToken, deviceMeta.laptop(), deps);
         if (!v.ok) throw new Error("verify failed");
 
         const preLogin = await loginWithPassword(
@@ -835,7 +853,7 @@ describe("Stage 3.5 — Light Deterministic Stateful Simulation (Auth State Mach
           sessionVersion: 1,
           totpSecretBase32: setup.secretBase32,
           lastAcceptedTotpStep: Math.floor(clock.ms / 30_000),
-          unusedBackupCodes: [...conf.backupCodes],
+          unusedBackupCodes: [...(conf.backupCodes ?? [])],
           usedBackupCodes: [],
           capturedMfaSetupJwt: preLogin.mfaSetupToken,
           pendingMfaChallenges: [],
@@ -869,7 +887,7 @@ describe("Stage 3.5 — Light Deterministic Stateful Simulation (Auth State Mach
           email,
           passwords,
           uid: v.uid,
-          verifyToken: s.verificationToken,
+          verifyToken: deepVerifyToken,
           clock,
           deviceMeta,
         };

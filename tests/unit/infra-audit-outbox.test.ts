@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Timestamp } from "firebase-admin/firestore";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   appendAuditLog,
@@ -251,5 +252,61 @@ describe("Transactional Encrypted Email Outbox & Restart Sweep (Global Constrain
     });
     expect(thAlert.subject).toContain("SentinelDesk");
     expect(thAlert.html).toContain("&quot;Admin&quot;");
+  });
+});
+
+describe("FakeFirestore Fidelity Guardrails (B0)", () => {
+  it("preserves Firestore Timestamp prototype across set/get and compares Timestamps in queries", async () => {
+    const fake = new FakeFirestore();
+    const db = fake.asFirestore();
+    const t1 = Timestamp.fromMillis(Date.UTC(2026, 11, 7, 12, 0, 0));
+    const t2 = Timestamp.fromMillis(Date.UTC(2026, 11, 7, 13, 0, 0));
+
+    await db.collection("ttl_test").doc("a").set({ ttlAt: t1 });
+    await db.collection("ttl_test").doc("b").set({ ttlAt: t2 });
+
+    const snap = await db.collection("ttl_test").doc("a").get();
+    const stored = snap.data() as { ttlAt: unknown };
+    expect(stored.ttlAt).toBeInstanceOf(Timestamp);
+    expect((stored.ttlAt as Timestamp).toMillis()).toBe(t1.toMillis());
+
+    const querySnap = await db.collection("ttl_test").where("ttlAt", "<", t2).get();
+    expect(querySnap.docs.map((d) => d.id)).toEqual(["a"]);
+  });
+
+  it("rejects tx.get after any write (Firestore reads-before-writes rule) and rejects slash doc IDs", async () => {
+    const fake = new FakeFirestore();
+    const db = fake.asFirestore();
+
+    expect(() => db.collection("sessions").doc("a/b")).toThrow();
+    expect(() => db.collection("sessions").doc("..")).toThrow();
+
+    await expect(
+      db.runTransaction(async (tx) => {
+        const refA = db.collection("items").doc("a");
+        const refB = db.collection("items").doc("b");
+        tx.set(refA, { ok: true });
+        await tx.get(refB);
+      }),
+    ).rejects.toThrow(/reads.*before.*writes/i);
+  });
+
+  it("supports retryTransactionsOnce to expose non-idempotent side effects inside tx callbacks", async () => {
+    const fake = new FakeFirestore({ retryTransactionsOnce: true });
+    const db = fake.asFirestore();
+    let calls = 0;
+
+    const out = await db.runTransaction(async (tx) => {
+      calls += 1;
+      const ref = db.collection("retry_probe").doc("doc1");
+      await tx.get(ref);
+      tx.set(ref, { attempt: calls });
+      return calls;
+    });
+
+    expect(calls).toBe(2);
+    expect(out).toBe(2);
+    const stored = (await db.collection("retry_probe").doc("doc1").get()).data();
+    expect(stored?.attempt).toBe(2);
   });
 });

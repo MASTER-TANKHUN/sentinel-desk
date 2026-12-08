@@ -4,8 +4,10 @@ import { clearAllAuthCookies } from "@/server/auth/cookies";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import { confirmPasswordReset } from "@/server/auth/password-reset";
 import {
+  getRouteAuthDeps,
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
   scheduleOutboxDispatch,
   verifyPreAuthRouteCsrf,
 } from "@/server/auth/route-guard";
@@ -13,7 +15,7 @@ import {
 const resetSchema = z
   .object({
     token: z.string().min(16).max(256),
-    newPassword: z.string().min(1).max(128),
+    newPassword: z.string().min(1).max(512),
   })
   .strict();
 
@@ -28,15 +30,9 @@ export async function POST(request: NextRequest) {
     }
 
     const reqMeta = getRouteRequestMeta(request);
-    const result = await confirmPasswordReset(body.data, reqMeta);
+    const result = await confirmPasswordReset(body.data, reqMeta, getRouteAuthDeps());
     if (!result.ok) {
-      const headers: HeadersInit = result.retryAfterSeconds
-        ? { "Retry-After": String(result.retryAfterSeconds) }
-        : {};
-      return NextResponse.json(
-        { ok: false, code: result.code, reasons: result.reasons },
-        { status: result.status, headers },
-      );
+      return jsonAuthError(result);
     }
 
     scheduleOutboxDispatch(result.alertOutboxId);

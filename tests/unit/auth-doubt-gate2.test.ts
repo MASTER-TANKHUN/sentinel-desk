@@ -44,6 +44,7 @@ import {
 import { computeAuditKeyVersion } from "@/server/security/audit-signer";
 import { LocalKmsProvider } from "@/server/security/kms";
 import { LocalSlidingWindowRateLimiter, ROUTE_RATE_LIMITS } from "@/server/security/rate-limit";
+import { createTokenCapture } from "../helpers/auth-test-meta";
 import { FakeFirestore } from "../helpers/fake-firestore";
 
 function createHarness(nowStart = Date.UTC(2026, 11, 7, 12, 0, 0)) {
@@ -69,6 +70,7 @@ function createHarness(nowStart = Date.UTC(2026, 11, 7, 12, 0, 0)) {
   const rateLimiter = new LocalSlidingWindowRateLimiter({ now: () => clock });
 
   const db = fake.asFirestore();
+  const tokens = createTokenCapture();
   const deps: AuthServiceDeps = {
     db,
     kms,
@@ -89,6 +91,7 @@ function createHarness(nowStart = Date.UTC(2026, 11, 7, 12, 0, 0)) {
     allowLocalTurnstileBypass: true,
     constantTimeFloorMs: 0,
     now: () => clock,
+    onTokenIssued: tokens.onTokenIssued,
   };
 
   const makeMeta = (ua = "Mozilla/5.0 Chrome/130.0", ip = "198.51.100.10"): RequestMeta => ({
@@ -104,6 +107,7 @@ function createHarness(nowStart = Date.UTC(2026, 11, 7, 12, 0, 0)) {
     fake,
     db,
     deps,
+    tokens,
     kms,
     keyRing,
     signingPrivateKeyPem,
@@ -142,9 +146,10 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
       h.deps,
     );
     expect(signup.ok).toBe(true);
-    if (!signup.ok || !signup.verificationToken) throw new Error("signup failed");
+    const verTok = h.tokens.consumeVerifyToken();
+    if (!signup.ok || !verTok) throw new Error("signup failed");
 
-    const ver = await verifyEmailToken(signup.verificationToken, meta, h.deps);
+    const ver = await verifyEmailToken(verTok, meta, h.deps);
     expect(ver.ok).toBe(true);
     if (!ver.ok) throw new Error("verify failed");
 
@@ -228,8 +233,9 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
       meta,
       h.deps,
     );
-    if (!signup.ok || !signup.verificationToken) throw new Error("signup failed");
-    const ver = await verifyEmailToken(signup.verificationToken, meta, h.deps);
+    const pkVerTok = h.tokens.consumeVerifyToken();
+    if (!signup.ok || !pkVerTok) throw new Error("signup failed");
+    const ver = await verifyEmailToken(pkVerTok, meta, h.deps);
     if (!ver.ok) throw new Error("verify failed");
 
     const regStart = await startPasskeyRegistration(
@@ -472,8 +478,9 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
       meta,
       h.deps,
     );
-    if (!signup.ok || !signup.verificationToken) throw new Error("signup failed");
-    const ver = await verifyEmailToken(signup.verificationToken, meta, h.deps);
+    const capVerTok = h.tokens.consumeVerifyToken();
+    if (!signup.ok || !capVerTok) throw new Error("signup failed");
+    const ver = await verifyEmailToken(capVerTok, meta, h.deps);
     if (!ver.ok) throw new Error("verify failed");
 
     // totp_setup attempt cap (5 bad codes invalidates token on 6th even with valid code)
@@ -501,17 +508,18 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
       meta,
       h.deps,
     );
-    if (!reqReset.ok || !reqReset.resetToken) throw new Error("reset req failed");
+    const capResetTok = h.tokens.consumeResetToken();
+    if (!reqReset.ok || !capResetTok) throw new Error("reset req failed");
     for (let i = 0; i < 5; i++) {
       const reused = await confirmPasswordReset(
-        { token: reqReset.resetToken, newPassword: "Unique-Security-Passphrase-2026!" },
+        { token: capResetTok, newPassword: "Unique-Security-Passphrase-2026!" },
         meta,
         h.deps,
       );
       expect(reused.ok).toBe(false);
     }
     const sixthTry = await confirmPasswordReset(
-      { token: reqReset.resetToken, newPassword: "Brand-New-Strong-Passphrase-99!" },
+      { token: capResetTok, newPassword: "Brand-New-Strong-Passphrase-99!" },
       meta,
       h.deps,
     );
@@ -592,6 +600,8 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
         EMAIL_FROM: "security@sentineldesk.example.com",
         TRUST_PROXY_MODE: "none",
         TURNSTILE_SECRET_KEY: "0x4AAA",
+        NEXT_PUBLIC_TURNSTILE_SITE_KEY: "0x4AAA_site",
+        CRON_SECRET: "7".repeat(64),
         ALLOW_INSECURE_LOCAL_COOKIES: "false",
       }),
     ).toThrow(/TRUST_PROXY_MODE/);
@@ -620,8 +630,9 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
       meta,
       h.deps,
     );
-    if (!signup.ok || !signup.verificationToken) throw new Error("signup failed");
-    const ver = await verifyEmailToken(signup.verificationToken, meta, h.deps);
+    const mfaVerTok = h.tokens.consumeVerifyToken();
+    if (!signup.ok || !mfaVerTok) throw new Error("signup failed");
+    const ver = await verifyEmailToken(mfaVerTok, meta, h.deps);
     if (!ver.ok) throw new Error("verify failed");
 
     // Failed login audit log must have actorUid: null (ADR-03 hot-shard mitigation)
@@ -661,9 +672,10 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
       meta,
       h.deps,
     );
-    if (!rReq.ok || !rReq.resetToken) throw new Error("rReq failed");
+    const resetTok = h.tokens.consumeResetToken();
+    if (!rReq.ok || !resetTok) throw new Error("rReq failed");
     const rDone = await confirmPasswordReset(
-      { token: rReq.resetToken, newPassword: "Completely-Fresh-Passphrase-2026!" },
+      { token: resetTok, newPassword: "Completely-Fresh-Passphrase-2026!" },
       meta,
       h.deps,
     );
@@ -788,7 +800,8 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
       meta,
       h.deps,
     );
-    if (!s1.ok || !s1.verificationToken) throw new Error("s1 failed");
+    const s1Tok = h.tokens.consumeVerifyToken();
+    if (!s1.ok || !s1Tok) throw new Error("s1 failed");
 
     // Advance 25 hours -> pending reservation expired -> real owner can now sign up & receive new token
     h.advanceMs(25 * 60 * 60_000);
@@ -805,10 +818,11 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
     expect(s2.ok).toBe(true);
     if (!s2.ok) throw new Error("s2 failed");
     expect(s2.outboxId).toBeTruthy();
-    if (!s2.verificationToken) throw new Error("missing s2 verificationToken");
+    const s2Tok = h.tokens.consumeVerifyToken();
+    if (!s2Tok) throw new Error("missing s2 verificationToken");
 
     // Old squatter verification token MUST fail
-    const oldVer = await verifyEmailToken(s1.verificationToken, meta, h.deps);
+    const oldVer = await verifyEmailToken(s1Tok, meta, h.deps);
     expect(oldVer).toEqual({ ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" });
 
     // Suspend real owner -> verifyEmailToken MUST reject suspended user
@@ -817,7 +831,7 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
     );
     if (!ownerUser) throw new Error("owner missing");
     await h.db.collection("users").doc(String(ownerUser.uid)).update({ status: "suspended" });
-    const suspendedVer = await verifyEmailToken(s2.verificationToken, meta, h.deps);
+    const suspendedVer = await verifyEmailToken(s2Tok, meta, h.deps);
     expect(suspendedVer).toEqual({ ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" });
   });
 
@@ -889,5 +903,112 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
     const truncatedVerify = await verifyAllAuditShards({ db: h.deps.db, keyRing: h.keyRing });
     expect(truncatedVerify.valid).toBe(false);
     expect(truncatedVerify.failedShards[0]?.shard).toBe(shard);
+  });
+
+  it("OPUS-03 (B3.4): anchors from newest covering verified checkpoint across partial/gap/past-older-cp TTL prunes (>20 cps) while catching post-cp deletion and head rewind", async () => {
+    const h = createHarness();
+    const meta = h.makeMeta("203.0.113.43");
+    const appendN = async (start: number, end: number) => {
+      let shard = 0;
+      for (let i = start; i <= end; i++) {
+        h.advanceMs(1_000);
+        const entry = await appendAuditLog(
+          {
+            eventType: "auth.logout",
+            actorUid: "usr_opus03",
+            targetType: "session",
+            targetId: `sid_${i}`,
+            outcome: "success",
+            ipHash: meta.ipHash,
+            userAgentSummary: meta.userAgentSummary,
+            requestId: `req_o3_${i}`,
+          },
+          {
+            db: h.deps.db,
+            signingPrivateKeyPem: h.signingPrivateKeyPem,
+            now: () => new Date(h.now()),
+          },
+        );
+        shard = entry.shard;
+      }
+      return shard;
+    };
+
+    // Write seq 1..3 -> cp1 at 3
+    const shard = await appendN(1, 3);
+    h.advanceMs(1_000);
+    await createSignedAuditCheckpoint({
+      db: h.deps.db,
+      signingPrivateKeyPem: h.signingPrivateKeyPem,
+      anchorSink: null,
+      now: () => new Date(h.now()),
+    });
+
+    // Write seq 4..6 -> cp2 at 6, plus 22 more checkpoints (beyond old limit(20))
+    await appendN(4, 6);
+    for (let c = 0; c < 22; c++) {
+      h.advanceMs(1_000);
+      await createSignedAuditCheckpoint({
+        db: h.deps.db,
+        signingPrivateKeyPem: h.signingPrivateKeyPem,
+        anchorSink: null,
+        now: () => new Date(h.now()),
+      });
+    }
+
+    // Write post-checkpoint tail seq 7..8
+    await appendN(7, 8);
+
+    // Advance past 180-day audit retention so pre-checkpoint rows 1..6 are genuinely TTL-eligible
+    h.advanceMs(181 * 24 * 60 * 60_000);
+
+    // Case A: TTL prunes short with a non-contiguous gap before latest cp (delete 1 and 3, leaving 2,4,5,6,7,8) -> VALID
+    const logs = h.fake.store.get("audit_logs");
+    logs?.delete(`s${shard}_1`);
+    logs?.delete(`s${shard}_3`);
+    const gapRes = await verifyAllAuditShards({
+      db: h.deps.db,
+      keyRing: h.keyRing,
+      now: () => new Date(h.now()),
+    });
+    expect(gapRes.valid).toBe(true);
+
+    // Case B: TTL prunes past older cp1 (delete 2, 4 -> leaving 5,6,7,8; cp1=3, latest cp=6) -> VALID
+    logs?.delete(`s${shard}_2`);
+    logs?.delete(`s${shard}_4`);
+    const pastOlderCpRes = await verifyAllAuditShards({
+      db: h.deps.db,
+      keyRing: h.keyRing,
+      now: () => new Date(h.now()),
+    });
+    expect(pastOlderCpRes.valid).toBe(true);
+
+    // Case C: Attacker deletes post-checkpoint entry seq=7 -> INVALID
+    const saved7 = logs?.get(`s${shard}_7`);
+    logs?.delete(`s${shard}_7`);
+    const postCpDeleteRes = await verifyAllAuditShards({ db: h.deps.db, keyRing: h.keyRing });
+    expect(postCpDeleteRes.valid).toBe(false);
+    expect(postCpDeleteRes.failedShards[0]?.shard).toBe(shard);
+    if (saved7) {
+      logs?.set(`s${shard}_7`, saved7);
+    }
+
+    // Case D: Attacker rewinds audit_heads below latest verified checkpoint (cp=6, head rewound to 5) -> INVALID
+    const e5 = logs?.get(`s${shard}_5`) as { entryHash: string } | undefined;
+    logs?.delete(`s${shard}_6`);
+    logs?.delete(`s${shard}_7`);
+    logs?.delete(`s${shard}_8`);
+    await h.deps.db
+      ?.collection("audit_heads")
+      .doc(`shard_${shard}`)
+      .set({
+        shard,
+        lastSeq: 5,
+        lastHash: e5?.entryHash ?? "0".repeat(64),
+        updatedAt: new Date(h.now()).toISOString(),
+      });
+    const rewindRes = await verifyAllAuditShards({ db: h.deps.db, keyRing: h.keyRing });
+    expect(rewindRes.valid).toBe(false);
+    expect(rewindRes.failedShards[0]?.reason).toBe("HEAD_REWOUND_BELOW_CHECKPOINT");
   });
 });

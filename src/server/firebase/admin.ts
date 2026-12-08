@@ -1,6 +1,6 @@
 import "server-only";
 import { type App, cert, deleteApp, getApps, initializeApp } from "firebase-admin/app";
-import { type Firestore, getFirestore } from "firebase-admin/firestore";
+import { type Firestore, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getServerEnv } from "@/env";
 
 const APP_NAME = "sentineldesk-admin";
@@ -71,6 +71,10 @@ export function getAdminDb(): Firestore {
   }
   state.db = db;
   return state.db;
+}
+
+export function ttlAtFromMs(epochMs: number): Timestamp {
+  return Timestamp.fromMillis(epochMs);
 }
 
 export async function resetAdminDbForTests(): Promise<void> {

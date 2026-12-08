@@ -43,6 +43,8 @@ function makeValidProdConfig() {
     EMAIL_FROM: "security@sentineldesk.example.com",
     TRUST_PROXY_MODE: "vercel",
     TURNSTILE_SECRET_KEY: "0x4AAAAAAA_real_secret",
+    NEXT_PUBLIC_TURNSTILE_SITE_KEY: "0x4AAAAAAA_real_site_key",
+    CRON_SECRET: "7".repeat(64),
     ALLOW_INSECURE_LOCAL_COOKIES: "false",
   };
 }
@@ -155,6 +157,13 @@ describe("Phase 0 Smoke — Runtime, Argon2id (Node 26 LTS) & Hardened Fail-Clos
         TURNSTILE_SECRET_KEY: undefined,
       }),
     ).toThrow(/TURNSTILE_SECRET_KEY/);
+
+    expect(() =>
+      assertFailClosedProductionConfig({
+        ...makeValidProdConfig(),
+        CRON_SECRET: undefined,
+      }),
+    ).toThrow(/CRON_SECRET/);
 
     expect(() =>
       assertFailClosedProductionConfig({ ...makeValidProdConfig(), TRUST_PROXY_MODE: "none" }),

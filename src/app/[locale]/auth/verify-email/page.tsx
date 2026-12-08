@@ -3,14 +3,8 @@ import { AuthShell } from "@/components/auth/AuthShell";
 import { VerifyEmailForm } from "@/components/auth/VerifyEmailForm";
 import { getAuthErrorMessages } from "@/lib/auth-messages";
 
-export default async function VerifyEmailPage({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ locale: string }>;
-  searchParams: Promise<{ token?: string }>;
-}) {
-  const [{ locale: rawLocale }, query] = await Promise.all([params, searchParams]);
+export default async function VerifyEmailPage({ params }: { params: Promise<{ locale: string }> }) {
+  const { locale: rawLocale } = await params;
   const locale = rawLocale === "th" ? "th" : "en";
   const [t, errors] = await Promise.all([
     getTranslations({ locale, namespace: "auth" }),
@@ -29,7 +23,6 @@ export default async function VerifyEmailPage({
     >
       <VerifyEmailForm
         locale={locale}
-        token={typeof query.token === "string" ? query.token : ""}
         copy={{
           submit: t("verifyEmail.submit"),
           successTitle: t("verifyEmail.successTitle"),

@@ -3,6 +3,7 @@ import { startTotpSetup } from "@/server/auth/mfa";
 import {
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
   resolveEnrollmentActor,
   verifyRouteCsrf,
 } from "@/server/auth/route-guard";
@@ -17,13 +18,7 @@ export async function POST(request: NextRequest) {
 
     const enrollment = await startTotpSetup({ uid: actor.uid, email: actor.email });
     if (!enrollment.ok) {
-      const headers: HeadersInit = enrollment.retryAfterSeconds
-        ? { "Retry-After": String(enrollment.retryAfterSeconds) }
-        : {};
-      return NextResponse.json(
-        { ok: false, code: enrollment.code },
-        { status: enrollment.status, headers },
-      );
+      return jsonAuthError(enrollment);
     }
 
     return NextResponse.json({

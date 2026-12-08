@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { deleteApp, initializeApp } from "firebase-admin/app";
-import { type Firestore, getFirestore } from "firebase-admin/firestore";
+import { type Firestore, getFirestore, Timestamp } from "firebase-admin/firestore";
 import * as OTPAuth from "otpauth";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -18,6 +18,7 @@ import { confirmPasswordReset, requestPasswordReset } from "@/server/auth/passwo
 import { rotateRefreshToken } from "@/server/auth/refresh";
 import { createSessionRecord, requireSessionCore } from "@/server/auth/session";
 import { signupUser, verifyEmailToken } from "@/server/auth/signup";
+import { handleCronJob } from "@/server/internal/cron";
 import { LocalOutboxMailTransport, sweepPendingOutbox } from "@/server/mail/outbox";
 import { buildAuditVerifyKeyRing } from "@/server/security/audit-signer";
 import { deriveKeyFromHex, HKDF_PURPOSES } from "@/server/security/hkdf";
@@ -176,7 +177,10 @@ describe("Phase 2 Real Firestore Emulator Integration (Atomic Tx, Outbox Sweep, 
     const mailRecord = JSON.parse(fs.readFileSync(outboxFile, "utf8").trim()) as {
       payload: { verifyUrl: string };
     };
-    const verifyToken = new URL(mailRecord.payload.verifyUrl).searchParams.get("token") ?? "";
+    const parsedVerifyUrl = new URL(mailRecord.payload.verifyUrl);
+    expect(parsedVerifyUrl.searchParams.get("token")).toBeNull();
+    const verifyToken =
+      new URLSearchParams(parsedVerifyUrl.hash.replace(/^#/, "")).get("token") ?? "";
     expect(verifyToken.length).toBeGreaterThan(20);
 
     // 3. Verify email single-use
@@ -255,16 +259,22 @@ describe("Phase 2 Real Firestore Emulator Integration (Atomic Tx, Outbox Sweep, 
     expect(phoneOk.uid).toBe(uid);
 
     // 6. Password reset invalidates phone too + verifies 5-password history
+    let capturedResetToken = "";
     const resetReq = await requestPasswordReset(
       { email: "alice@sentineldesk.local", locale: "en" },
       metaPhone,
-      deps,
+      {
+        ...deps,
+        onTokenIssued: (purpose, token) => {
+          if (purpose === "reset_password") capturedResetToken = token;
+        },
+      },
     );
-    expect(resetReq.ok && resetReq.resetToken).toBeTruthy();
+    expect(resetReq.ok && capturedResetToken).toBeTruthy();
 
     const reused = await confirmPasswordReset(
       {
-        token: (resetReq.ok && resetReq.resetToken) || "",
+        token: capturedResetToken,
         newPassword: winningPassword,
       },
       metaPhone,
@@ -274,8 +284,8 @@ describe("Phase 2 Real Firestore Emulator Integration (Atomic Tx, Outbox Sweep, 
 
     const resetOk = await confirmPasswordReset(
       {
-        token: (resetReq.ok && resetReq.resetToken) || "",
-        newPassword: "Emulator-Fresh-Password-99!",
+        token: capturedResetToken,
+        newPassword: "Emulator-Fresh-Vault-99!",
       },
       metaPhone,
       deps,
@@ -291,7 +301,7 @@ describe("Phase 2 Real Firestore Emulator Integration (Atomic Tx, Outbox Sweep, 
 
     // 7. Login with new password + verify 80-bit backup code on real Firestore
     const loginAfterReset = await loginWithPassword(
-      { email: "alice@sentineldesk.local", password: "Emulator-Fresh-Password-99!" },
+      { email: "alice@sentineldesk.local", password: "Emulator-Fresh-Vault-99!" },
       metaPhone,
       deps,
     );
@@ -301,7 +311,7 @@ describe("Phase 2 Real Firestore Emulator Integration (Atomic Tx, Outbox Sweep, 
         {
           challengeToken: loginAfterReset.challengeToken,
           method: "backup",
-          code: totpConfirm.backupCodes[0] as string,
+          code: (totpConfirm.backupCodes?.[0] ?? "") as string,
         },
         metaPhone,
         deps,
@@ -322,5 +332,38 @@ describe("Phase 2 Real Firestore Emulator Integration (Atomic Tx, Outbox Sweep, 
     expect(checkpoint.anchoredExternally).toBe(true);
     expect(checkpoint.rootHash).toMatch(/^[0-9a-f]{64}$/);
     expect(checkpoint.signature.length).toBeGreaterThan(20);
+
+    // 9. Verify real Firestore Emulator TTL Timestamp fields & internal cron sweep/checkpoint
+    for (const col of [
+      "sessions",
+      "session_families",
+      "audit_logs",
+      "email_outbox",
+      "audit_outbox",
+    ]) {
+      const snap = await db.collection(col).limit(1).get();
+      expect(snap.empty).toBe(false);
+      expect(snap.docs[0]?.data().ttlAt).toBeInstanceOf(Timestamp);
+    }
+
+    const cronSecret = "7".repeat(64);
+    const cronSweep = await handleCronJob("outbox-sweep", `Bearer ${cronSecret}`, {
+      cronSecret,
+      db,
+      kms: deps.kms,
+      transport,
+      fromEmail: "security@sentineldesk.local",
+      signingPrivateKeyPem,
+      now: () => clock.ms,
+    });
+    expect(cronSweep.ok).toBe(true);
+    const cronCp = await handleCronJob("audit-checkpoint", `Bearer ${cronSecret}`, {
+      cronSecret,
+      db,
+      signingPrivateKeyPem,
+      anchorSink: new LocalFileAuditAnchorSink(path.join(tmpDir, "checkpoints.jsonl")),
+      now: () => clock.ms + 1_000,
+    });
+    expect(cronCp.ok).toBe(true);
   });
 });

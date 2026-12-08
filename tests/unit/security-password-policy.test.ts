@@ -1,23 +1,34 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_PASSWORD_BYTES,
+  MAX_PASSWORD_GRAPHEMES,
   MIN_PASSWORD_LENGTH,
   validatePasswordPolicy,
 } from "@/server/security/password-policy";
 
+function makeNonRepeatingAscii(length: number): string {
+  const alphabet = "aB3$kL9!mN2@pQ7#rS5%tU8^vW4&xY6*zC1+dE0=fG_hJ";
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += alphabet[(i * 7 + Math.floor(i / alphabet.length)) % alphabet.length];
+  }
+  return out;
+}
+
 describe("password-policy security module (NIST 800-63B / ASVS 5.0 V6.2)", () => {
   it("accepts strong 12+ grapheme passphrases at exact min/max boundaries including Unicode/Thai", () => {
     expect(validatePasswordPolicy("aB3$kL9!mN2@")).toEqual({ valid: true });
-    expect(validatePasswordPolicy(`${"x".repeat(MAX_PASSWORD_BYTES - 1)}Z`)).toEqual({
+    expect(validatePasswordPolicy(`${"x".repeat(MAX_PASSWORD_GRAPHEMES - 1)}Z`)).toEqual({
       valid: false,
       reasons: ["COMMON_OR_BREACHED"], // repeated 'x' + 1 char low unique chars caught!
     });
     expect(
-      validatePasswordPolicy(`${"aB3$".repeat(32)}`), // exact 128 bytes, diverse chars
+      validatePasswordPolicy(makeNonRepeatingAscii(MAX_PASSWORD_GRAPHEMES)), // exact 128 graphemes, non-repeating
     ).toEqual({ valid: true });
-    expect(validatePasswordPolicy("correct horse battery staple")).toEqual({ valid: true });
+    expect(validatePasswordPolicy("amber-falcon-quartz-harbor")).toEqual({ valid: true });
     expect(validatePasswordPolicy("สวัสดีรหัสผ่านปลอดภัยสองศูนย์สองหก")).toEqual({ valid: true });
     expect(validatePasswordPolicy("SentinelDesk#2026!Safe")).toEqual({ valid: true });
+    expect(MAX_PASSWORD_BYTES).toBe(512);
   });
 
   it("rejects zero-width/combining Unicode length bypasses, C0/C1 controls, short/long, and whitespace-only (F21a)", () => {
@@ -25,7 +36,7 @@ describe("password-policy security module (NIST 800-63B / ASVS 5.0 V6.2)", () =>
       valid: false,
       reasons: ["TOO_SHORT"],
     });
-    expect(validatePasswordPolicy("aB3$".repeat(33))).toEqual({
+    expect(validatePasswordPolicy(makeNonRepeatingAscii(MAX_PASSWORD_GRAPHEMES + 1))).toEqual({
       valid: false,
       reasons: ["TOO_LONG"],
     });

@@ -1,6 +1,8 @@
 import "server-only";
 import crypto from "node:crypto";
 import { KeyManagementServiceClient } from "@google-cloud/kms";
+import { isRealProductionRuntime } from "@/env";
+import { crc32c } from "./crc32c";
 import { deriveKeyFromHex, kekInfo } from "./hkdf";
 
 export interface WrappedKeyResult {
@@ -39,9 +41,7 @@ export function decodeStrictBase64Url(encoded: string, label: string, allowEmpty
 }
 
 function assertLocalKmsAllowed(env: Readonly<Record<string, string | undefined>>): void {
-  const isVercel = env.VERCEL === "1" || Boolean(env.VERCEL_ENV);
-  const isRealProd = env.NODE_ENV === "production" && env.LOCAL_PENTEST_MODE !== "true";
-  if (isVercel || isRealProd) {
+  if (isRealProductionRuntime(env)) {
     throw new Error(
       "LocalKmsProvider is forbidden on Vercel or production deployments; configure KMS_PROVIDER=gcp-kms.",
     );
@@ -113,17 +113,62 @@ export class LocalKmsProvider implements KmsProvider {
   }
 }
 
+export interface GcpKmsCrc32cValue {
+  value?: number | string | null;
+}
+
 export interface GcpKmsClientLike {
   encrypt(request: {
     name: string;
     plaintext: Uint8Array;
     additionalAuthenticatedData?: Uint8Array;
-  }): Promise<readonly [{ name?: string | null; ciphertext?: Uint8Array | string | null }]>;
+    plaintextCrc32c?: { value: number };
+    additionalAuthenticatedDataCrc32c?: { value: number };
+  }): Promise<
+    readonly [
+      {
+        name?: string | null;
+        ciphertext?: Uint8Array | string | null;
+        verifiedPlaintextCrc32c?: boolean | null;
+        verifiedAdditionalAuthenticatedDataCrc32c?: boolean | null;
+        ciphertextCrc32c?: GcpKmsCrc32cValue | null;
+      },
+    ]
+  >;
   decrypt(request: {
     name: string;
     ciphertext: Uint8Array;
     additionalAuthenticatedData?: Uint8Array;
-  }): Promise<readonly [{ plaintext?: Uint8Array | string | null }]>;
+    ciphertextCrc32c?: { value: number };
+    additionalAuthenticatedDataCrc32c?: { value: number };
+  }): Promise<
+    readonly [
+      {
+        plaintext?: Uint8Array | string | null;
+        plaintextCrc32c?: GcpKmsCrc32cValue | null;
+      },
+    ]
+  >;
+}
+
+function parseKmsCrc32c(field: GcpKmsCrc32cValue | null | undefined): number | null {
+  if (!field || field.value === null || field.value === undefined) {
+    return null;
+  }
+  let num: number;
+  if (typeof field.value === "number") {
+    num = field.value;
+  } else {
+    const str = String(field.value).trim();
+    if (!/^\d+$/.test(str)) {
+      return null;
+    }
+    num = Number(str);
+  }
+  if (!Number.isSafeInteger(num) || num < 0 || num > 0xffffffff) {
+    return null;
+  }
+  return num;
 }
 
 export interface GcpKmsOptions {
@@ -176,28 +221,47 @@ export class GcpKmsProvider implements KmsProvider {
     const targetName = kekVersion ?? this.keyResource;
     this.assertValidKekVersion(targetName);
 
+    const plaintextCrc = crc32c(plaintextDek);
+    const aadCrc = crc32c(this.kmsAad);
+
     const [response] = await this.getClient().encrypt({
       name: targetName,
       plaintext: plaintextDek,
       additionalAuthenticatedData: this.kmsAad,
+      plaintextCrc32c: { value: plaintextCrc },
+      additionalAuthenticatedDataCrc32c: { value: aadCrc },
     });
     if (!response.ciphertext) {
       throw new Error("Cloud KMS encrypt returned empty ciphertext.");
+    }
+    if (response.verifiedPlaintextCrc32c !== true) {
+      throw new Error("Cloud KMS encrypt failed plaintext CRC32C verification.");
+    }
+    if (response.verifiedAdditionalAuthenticatedDataCrc32c !== true) {
+      throw new Error("Cloud KMS encrypt failed AAD CRC32C verification.");
     }
     const ctBuf =
       typeof response.ciphertext === "string"
         ? Buffer.from(response.ciphertext, "base64")
         : Buffer.from(response.ciphertext);
+    const responseCtCrc = parseKmsCrc32c(response.ciphertextCrc32c);
+    if (responseCtCrc === null || responseCtCrc !== crc32c(ctBuf)) {
+      throw new Error("Cloud KMS encrypt failed ciphertext CRC32C integrity check.");
+    }
 
+    const resolvedKekVersion = response.name ?? targetName;
+    this.assertValidKekVersion(resolvedKekVersion);
     return {
       wrappedDek: ctBuf.toString("base64url"),
-      kekVersion: response.name ?? targetName,
+      kekVersion: resolvedKekVersion,
     };
   }
 
   async unwrapKey(wrappedDek: string, kekVersion: string): Promise<Buffer> {
     this.assertValidKekVersion(kekVersion);
     const ciphertext = decodeStrictBase64Url(wrappedDek, "wrappedDek");
+    const ciphertextCrc = crc32c(ciphertext);
+    const aadCrc = crc32c(this.kmsAad);
 
     // Per @google-cloud/kms symmetric decrypt API, `name` MUST be the CryptoKey resource;
     // Cloud KMS resolves the exact CryptoKeyVersion from the ciphertext envelope itself.
@@ -205,6 +269,8 @@ export class GcpKmsProvider implements KmsProvider {
       name: this.keyResource,
       ciphertext,
       additionalAuthenticatedData: this.kmsAad,
+      ciphertextCrc32c: { value: ciphertextCrc },
+      additionalAuthenticatedDataCrc32c: { value: aadCrc },
     });
     if (!response.plaintext) {
       throw new Error("Cloud KMS decrypt returned empty plaintext.");
@@ -213,6 +279,11 @@ export class GcpKmsProvider implements KmsProvider {
       typeof response.plaintext === "string"
         ? Buffer.from(response.plaintext, "base64")
         : Buffer.from(response.plaintext);
+    const responsePlaintextCrc = parseKmsCrc32c(response.plaintextCrc32c);
+    if (responsePlaintextCrc === null || responsePlaintextCrc !== crc32c(dek)) {
+      dek.fill(0);
+      throw new Error("Cloud KMS decrypt failed plaintext CRC32C integrity check.");
+    }
     if (dek.length !== DEK_LENGTH) {
       dek.fill(0);
       throw new Error("Cloud KMS unwrapped DEK length mismatch.");

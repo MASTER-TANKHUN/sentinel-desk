@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   applyMfaSetupCookie,
-  COOKIE_NAMES,
   clearStaleAuthCookiesForMfaVerify,
+  getCookieNames,
 } from "@/server/auth/cookies";
 import {
   computeUaHash,
@@ -151,9 +151,10 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
       [{ NODE_ENV: "production", VERCEL: "1" }, true],
       [{ NODE_ENV: "development", ALLOW_INSECURE_LOCAL_COOKIES: "true" }, false],
     ] as const) {
+      const names = getCookieNames(expectedSecure);
       const r1 = NextResponse.json({ ok: true });
       applyMfaSetupCookie(r1, "setup.tok", "csrf.tok", env);
-      expect(r1.cookies.get(COOKIE_NAMES.access)).toMatchObject({
+      expect(r1.cookies.get(names.access)).toMatchObject({
         value: "",
         httpOnly: true,
         secure: expectedSecure,
@@ -161,7 +162,7 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
         path: "/",
         maxAge: 0,
       });
-      expect(r1.cookies.get(COOKIE_NAMES.refresh)).toMatchObject({
+      expect(r1.cookies.get(names.refresh)).toMatchObject({
         value: "",
         httpOnly: true,
         secure: expectedSecure,
@@ -169,7 +170,7 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
         path: "/api/auth",
         maxAge: 0,
       });
-      expect(r1.cookies.get(COOKIE_NAMES.webauthnChallenge)).toMatchObject({
+      expect(r1.cookies.get(names.webauthnChallenge)).toMatchObject({
         value: "",
         httpOnly: true,
         secure: expectedSecure,
@@ -180,7 +181,7 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
 
       const r2 = NextResponse.json({ ok: true });
       clearStaleAuthCookiesForMfaVerify(r2, env);
-      expect(r2.cookies.get(COOKIE_NAMES.access)).toMatchObject({
+      expect(r2.cookies.get(names.access)).toMatchObject({
         value: "",
         httpOnly: true,
         secure: expectedSecure,
@@ -188,7 +189,7 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
         path: "/",
         maxAge: 0,
       });
-      expect(r2.cookies.get(COOKIE_NAMES.refresh)).toMatchObject({
+      expect(r2.cookies.get(names.refresh)).toMatchObject({
         value: "",
         httpOnly: true,
         secure: expectedSecure,
@@ -196,7 +197,7 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
         path: "/api/auth",
         maxAge: 0,
       });
-      expect(r2.cookies.get(COOKIE_NAMES.mfaSetup)).toMatchObject({
+      expect(r2.cookies.get(names.mfaSetup)).toMatchObject({
         value: "",
         httpOnly: true,
         secure: expectedSecure,
@@ -204,7 +205,7 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
         path: "/",
         maxAge: 0,
       });
-      expect(r2.cookies.get(COOKIE_NAMES.webauthnChallenge)).toMatchObject({
+      expect(r2.cookies.get(names.webauthnChallenge)).toMatchObject({
         value: "",
         httpOnly: true,
         secure: expectedSecure,
@@ -387,9 +388,11 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
       rot.tokens.sid,
     );
 
+    // F-04 / M8 (D1=C): active UA mismatch soft-fails ONLY that sid without revoking the device family
     const uaMismatch = await rotateRefreshToken(rot.tokens.refreshCookieValue, otherMeta, ctx.deps);
     expect(uaMismatch).toEqual({ ok: false, status: 401, code: "UNAUTHORIZED" });
-    expect(ctx.fake.store.get("session_families")?.get(issued.familyId)?.revokedAt).not.toBeNull();
+    expect(ctx.fake.store.get("sessions")?.get(rot.tokens.sid)?.revokedReason).toBe("ua_changed");
+    expect(ctx.fake.store.get("session_families")?.get(issued.familyId)?.revokedAt).toBeNull();
 
     // revokeAllUserSessions with bumpSessionVersion: false preserves sessionVersion & revokes open families
     const issued2 = await createSessionRecord(
@@ -498,9 +501,9 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
     const meta = ctx.makeMeta();
     const { uid, email } = await seedUser(ctx, { mfaEnabled: true });
 
-    // Rate-limit startPasskeyAuthentication (passkeyOptionsIp = 20)
+    // Rate-limit startPasskeyAuthentication (passkeyOptionsIp = 60 under M7)
     const rlMeta = ctx.makeMeta("198.51.100.77");
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 60; i++) {
       const ok = await startPasskeyAuthentication({}, rlMeta, ctx.deps);
       expect(ok.ok).toBe(true);
     }

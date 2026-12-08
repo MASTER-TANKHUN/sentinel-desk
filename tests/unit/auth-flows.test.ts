@@ -9,6 +9,7 @@ import { signupUser, verifyEmailToken } from "@/server/auth/signup";
 import { deriveKeyFromHex, HKDF_PURPOSES } from "@/server/security/hkdf";
 import { LocalKmsProvider } from "@/server/security/kms";
 import { LocalSlidingWindowRateLimiter } from "@/server/security/rate-limit";
+import { createTokenCapture } from "../helpers/auth-test-meta";
 import { FakeFirestore } from "../helpers/fake-firestore";
 
 const MASTER_HEX = "11".repeat(32);
@@ -33,6 +34,8 @@ function makeDeps(nowRef: { ms: number }) {
   const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const signingPrivateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 
+  const tokens = createTokenCapture();
+
   return {
     fake,
     db,
@@ -49,6 +52,8 @@ function makeDeps(nowRef: { ms: number }) {
     allowLocalTurnstileBypass: true,
     constantTimeFloorMs: 1,
     now: () => nowRef.ms,
+    onTokenIssued: tokens.onTokenIssued,
+    tokens,
   };
 }
 
@@ -121,13 +126,8 @@ describe("signup + atomic email_index + single-use verify-email (Module 2)", () 
     expect(deps.fake.store.get("email_index")?.size).toBe(1);
     expect(deps.fake.store.get("email_outbox")?.size).toBe(1);
 
-    // Extract single-use token from raw return for unit testing (never exposed in HTTP response!)
-    const createdToken =
-      r1.ok && r1.verificationToken
-        ? r1.verificationToken
-        : r2.ok
-          ? r2.verificationToken
-          : undefined;
+    // Extract single-use token via onTokenIssued hook (OPUS-24: never returned on service result)
+    const createdToken = deps.tokens.consumeVerifyToken();
     expect(createdToken).toBeDefined();
 
     // First verify succeeds
@@ -174,7 +174,7 @@ describe("login + source-based throttling + mandatory MFA gate (Module 1 / ASVS 
     }
 
     // Verify email
-    await verifyEmailToken((signup.ok && signup.verificationToken) || "", ipA, deps);
+    await verifyEmailToken(deps.tokens.consumeVerifyToken() ?? "", ipA, deps);
 
     // Brute-force from IP B triggers source lockout for (alice, IP B) after 5 failures
     for (let i = 0; i < 5; i++) {
@@ -365,7 +365,7 @@ describe("password reset + stale token rotation + 5-password history + global se
     const deps = makeDeps(clock);
     const reqMeta = makeReqMeta();
 
-    const signup = await signupUser(
+    await signupUser(
       {
         email: "alice@sentineldesk.local",
         password: "Initial-Strong-Password-1!",
@@ -375,7 +375,7 @@ describe("password reset + stale token rotation + 5-password history + global se
       reqMeta,
       deps,
     );
-    await verifyEmailToken((signup.ok && signup.verificationToken) || "", reqMeta, deps);
+    await verifyEmailToken(deps.tokens.consumeVerifyToken() ?? "", reqMeta, deps);
     const uid = Array.from(deps.fake.store.get("users")?.keys() ?? [])[0] as string;
     await deps.db.collection("users").doc(uid).update({ mfaEnabled: true });
 
@@ -410,16 +410,18 @@ describe("password reset + stale token rotation + 5-password history + global se
       reqMeta,
       deps,
     );
+    const resetTok1 = deps.tokens.consumeResetToken() ?? "";
     const req2 = await requestPasswordReset(
       { email: "alice@sentineldesk.local", locale: "en" },
       reqMeta,
       deps,
     );
-    expect(req1.ok && req1.resetToken).toBeTruthy();
-    expect(req2.ok && req2.resetToken).toBeTruthy();
+    const resetTok2 = deps.tokens.consumeResetToken() ?? "";
+    expect(req1.ok && resetTok1).toBeTruthy();
+    expect(req2.ok && resetTok2).toBeTruthy();
 
     const staleAttempt = await confirmPasswordReset(
-      { token: (req1.ok && req1.resetToken) || "", newPassword: "Brand-New-Strong-Password-2!" },
+      { token: resetTok1, newPassword: "Brand-New-Strong-Vault-2!" },
       reqMeta,
       deps,
     );
@@ -430,7 +432,7 @@ describe("password reset + stale token rotation + 5-password history + global se
 
     // Reusing current password (5-password history) rejected cleanly without consuming token #2
     const reuseAttempt = await confirmPasswordReset(
-      { token: (req2.ok && req2.resetToken) || "", newPassword: "Initial-Strong-Password-1!" },
+      { token: resetTok2, newPassword: "Initial-Strong-Password-1!" },
       reqMeta,
       deps,
     );
@@ -441,7 +443,7 @@ describe("password reset + stale token rotation + 5-password history + global se
 
     // Fresh password with token #2 succeeds, bumps sessionVersion, revokes activeSession, queues alert email
     const okReset = await confirmPasswordReset(
-      { token: (req2.ok && req2.resetToken) || "", newPassword: "Brand-New-Strong-Password-2!" },
+      { token: resetTok2, newPassword: "Brand-New-Strong-Vault-2!" },
       reqMeta,
       deps,
     );
@@ -457,7 +459,7 @@ describe("password reset + stale token rotation + 5-password history + global se
 
     // Replaying token #2 fails
     const replayReset = await confirmPasswordReset(
-      { token: (req2.ok && req2.resetToken) || "", newPassword: "Another-Strong-Password-3!" },
+      { token: resetTok2, newPassword: "Another-Strong-Vault-3!" },
       reqMeta,
       deps,
     );
@@ -578,6 +580,281 @@ describe("password reset + stale token rotation + 5-password history + global se
     expect(rlSignupBlocked.ok).toBe(false);
     if (!rlSignupBlocked.ok) {
       expect(rlSignupBlocked.status).toBe(429);
+    }
+  });
+});
+
+describe("B1 Anti-Automation M7 regressions (OPUS-01, OPUS-09)", () => {
+  it("OPUS-01: 20 tokenless logins for one email do not exhaust victim email bucket before Turnstile", async () => {
+    const clock = { ms: 1_760_000_000_000 };
+    const deps = {
+      ...makeDeps(clock),
+      turnstileSecretKey: "prod-like-secret",
+      allowLocalTurnstileBypass: false,
+    };
+
+    for (let i = 0; i < 20; i++) {
+      const bot = await loginWithPassword(
+        { email: "victim@sentineldesk.local", password: "wrong-password-guess" },
+        makeReqMeta({ ip64: `203.0.113.${i + 1}` }),
+        deps,
+      );
+      expect(bot).toMatchObject({ ok: false, status: 400, code: "TURNSTILE_FAILED" });
+    }
+
+    // Victim from clean IP with valid Turnstile (stubbed via allowLocalTurnstileBypass) must NOT be 429
+    const victimRes = await loginWithPassword(
+      { email: "victim@sentineldesk.local", password: "Wrong-Password-123!" },
+      makeReqMeta({ ip64: "198.51.100.77" }),
+      { ...deps, turnstileSecretKey: undefined, allowLocalTurnstileBypass: true },
+    );
+    expect(victimRes).toMatchObject({ ok: false, status: 401, code: "INVALID_CREDENTIALS" });
+  });
+
+  it("OPUS-09: 31 distinct device families sharing one NAT IP can all refresh cleanly", async () => {
+    const clock = { ms: 1_760_000_000_000 };
+    const deps = makeDeps(clock);
+    const natMeta = makeReqMeta({ ip64: "203.0.113.50", ua: "Chrome/130 Office" });
+
+    for (let i = 0; i < 31; i++) {
+      const uid = `uid-nat-${i}`;
+      await deps.db
+        .collection("users")
+        .doc(uid)
+        .set({
+          uid,
+          email: `user${i}@corp.example`,
+          passwordHash: "$argon2id$dummy",
+          passwordHistory: [],
+          defaultWorkspaceId: `ws-${i}`,
+          displayName: `User ${i}`,
+          locale: "en",
+          role: "user",
+          status: "active",
+          sessionVersion: 1,
+          emailVerified: true,
+          mfaEnabled: true,
+          createdAt: new Date(clock.ms).toISOString(),
+          updatedAt: new Date(clock.ms).toISOString(),
+        } satisfies UserDocument);
+      const sess = await createSessionRecord(
+        {
+          uid,
+          role: "user",
+          sessionVersion: 1,
+          uaHash: natMeta.uaHash,
+          ipHash: natMeta.ipHash,
+          userAgentSummary: natMeta.userAgentSummary,
+          mfaMethod: "totp",
+        },
+        deps,
+      );
+      const rot = await rotateRefreshToken(sess.refreshCookieValue, natMeta, deps);
+      expect(rot.ok).toBe(true);
+    }
+  });
+});
+
+describe("B2 Session Binding & Correctness M8 regressions (F-03, F-04, X-04, OPUS-12)", () => {
+  it("F-03: sibling refresh on an instance 1.5s behind gets 409 REFRESH_IN_PROGRESS without revoking family", async () => {
+    const clock = { ms: 1_760_000_000_000 };
+    const deps = makeDeps(clock);
+    const meta = makeReqMeta({ ua: "Mozilla/5.0 (Windows NT 10.0) Chrome/130.0.0.0" });
+    await deps.db
+      .collection("users")
+      .doc("uid-skew")
+      .set({
+        uid: "uid-skew",
+        email: "skew@sentineldesk.local",
+        passwordHash: "$argon2id$dummy",
+        passwordHistory: [],
+        defaultWorkspaceId: "ws-skew",
+        displayName: "Skew",
+        locale: "en",
+        role: "user",
+        status: "active",
+        sessionVersion: 1,
+        emailVerified: true,
+        mfaEnabled: true,
+        createdAt: new Date(clock.ms).toISOString(),
+        updatedAt: new Date(clock.ms).toISOString(),
+      } satisfies UserDocument);
+
+    const sess = await createSessionRecord(
+      {
+        uid: "uid-skew",
+        role: "user",
+        sessionVersion: 1,
+        uaHash: meta.uaHash,
+        ipHash: meta.ipHash,
+        userAgentSummary: meta.userAgentSummary,
+        mfaMethod: "totp",
+      },
+      deps,
+    );
+
+    const tab1 = await rotateRefreshToken(sess.refreshCookieValue, meta, {
+      ...deps,
+      now: () => clock.ms + 1_000,
+    });
+    expect(tab1.ok).toBe(true);
+
+    // Instance 2 clock is 1.5s behind instance 1 (elapsed = -1500ms) -> 409 grace, family intact!
+    const tab2 = await rotateRefreshToken(sess.refreshCookieValue, meta, {
+      ...deps,
+      now: () => clock.ms - 500,
+    });
+    expect(tab2).toEqual({ ok: false, status: 409, code: "REFRESH_IN_PROGRESS" });
+    const fam = deps.fake.store.get("session_families")?.get(sess.familyId);
+    expect(fam?.revokedAt).toBeNull();
+  });
+
+  it("F-04 (D1=C): Chrome 130->131 auto-update keeps session; cross-browser active mismatch soft-fails sid without family kill or replay_detected", async () => {
+    const clock = { ms: 1_760_000_000_000 };
+    const deps = makeDeps(clock);
+    const chrome130 = makeReqMeta({
+      ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36",
+    });
+    const chrome131 = makeReqMeta({
+      ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36",
+    });
+    const firefoxMac = makeReqMeta({
+      ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Firefox/131.0",
+    });
+
+    await deps.db
+      .collection("users")
+      .doc("uid-ua")
+      .set({
+        uid: "uid-ua",
+        email: "ua@sentineldesk.local",
+        passwordHash: "$argon2id$dummy",
+        passwordHistory: [],
+        defaultWorkspaceId: "ws-ua",
+        displayName: "UA",
+        locale: "en",
+        role: "user",
+        status: "active",
+        sessionVersion: 1,
+        emailVerified: true,
+        mfaEnabled: true,
+        createdAt: new Date(clock.ms).toISOString(),
+        updatedAt: new Date(clock.ms).toISOString(),
+      } satisfies UserDocument);
+
+    const sess = await createSessionRecord(
+      {
+        uid: "uid-ua",
+        role: "user",
+        sessionVersion: 1,
+        uaHash: chrome130.uaHash,
+        ipHash: chrome130.ipHash,
+        userAgentSummary: chrome130.userAgentSummary,
+        mfaMethod: "totp",
+      },
+      deps,
+    );
+
+    // Chrome 130 -> 131 auto-update MUST succeed cleanly!
+    const updated = await rotateRefreshToken(sess.refreshCookieValue, chrome131, deps);
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+
+    // Cross-browser active-token mismatch soft-fails ONLY that sid (no family revoke, no critical replay_detected!)
+    const crossBrowser = await rotateRefreshToken(
+      updated.tokens.refreshCookieValue,
+      firefoxMac,
+      deps,
+    );
+    expect(crossBrowser).toEqual({ ok: false, status: 401, code: "UNAUTHORIZED" });
+    const fam = deps.fake.store.get("session_families")?.get(sess.familyId);
+    expect(fam?.revokedAt).toBeNull();
+    const audits = Array.from(deps.fake.store.get("audit_logs")?.values() ?? []);
+    expect(audits.some((a) => a.eventType === "auth.refresh.replay_detected")).toBe(false);
+    expect(audits.some((a) => a.eventType === "auth.session.ua_changed" && !a.signature)).toBe(
+      true,
+    );
+  });
+
+  it("X-04 & OPUS-12: logout-revoked refresh avoids false replay_detected; non-admin sessions enforce 30d absolute lifetime", async () => {
+    const clock = { ms: 1_760_000_000_000 };
+    const deps = makeDeps(clock);
+    const meta = makeReqMeta({ ua: "Mozilla/5.0 (Windows NT 10.0) Chrome/130.0" });
+    await deps.db
+      .collection("users")
+      .doc("uid-abs")
+      .set({
+        uid: "uid-abs",
+        email: "abs@sentineldesk.local",
+        passwordHash: "$argon2id$dummy",
+        passwordHistory: [],
+        defaultWorkspaceId: "ws-abs",
+        displayName: "Abs",
+        locale: "en",
+        role: "user",
+        status: "active",
+        sessionVersion: 1,
+        emailVerified: true,
+        mfaEnabled: true,
+        createdAt: new Date(clock.ms).toISOString(),
+        updatedAt: new Date(clock.ms).toISOString(),
+      } satisfies UserDocument);
+
+    // X-04: logout revoke -> racing refresh returns 401 with ZERO replay_detected alert
+    const s1 = await createSessionRecord(
+      {
+        uid: "uid-abs",
+        role: "user",
+        sessionVersion: 1,
+        uaHash: meta.uaHash,
+        ipHash: meta.ipHash,
+        userAgentSummary: meta.userAgentSummary,
+        mfaMethod: "totp",
+      },
+      deps,
+    );
+    await deps.db
+      .collection("sessions")
+      .doc(s1.sid)
+      .update({
+        revokedAt: new Date(clock.ms).toISOString(),
+        revokedReason: "logout",
+      });
+    const afterLogout = await rotateRefreshToken(s1.refreshCookieValue, meta, deps);
+    expect(afterLogout).toEqual({ ok: false, status: 401, code: "UNAUTHORIZED" });
+    const audits = Array.from(deps.fake.store.get("audit_logs")?.values() ?? []);
+    expect(audits.some((a) => a.eventType === "auth.refresh.replay_detected")).toBe(false);
+
+    // OPUS-12: 30d absolute lifetime stops infinite sliding refresh
+    let cur = await createSessionRecord(
+      {
+        uid: "uid-abs",
+        role: "user",
+        sessionVersion: 1,
+        uaHash: meta.uaHash,
+        ipHash: meta.ipHash,
+        userAgentSummary: meta.userAgentSummary,
+        mfaMethod: "totp",
+      },
+      deps,
+    );
+    for (let step = 0; step < 5; step++) {
+      clock.ms += 6 * 24 * 60 * 60_000; // day 6, 12, 18, 24, 30
+      const rot = await rotateRefreshToken(cur.refreshCookieValue, meta, deps);
+      if (step < 4) {
+        expect(rot.ok).toBe(true);
+        if (rot.ok) cur = rot.tokens;
+      } else {
+        // Day 30 -> clamped/expired or at day 30 + 1ms must fail
+        if (rot.ok) {
+          cur = rot.tokens;
+          clock.ms += 1_000;
+          const pastCap = await rotateRefreshToken(cur.refreshCookieValue, meta, deps);
+          expect(pastCap).toEqual({ ok: false, status: 401, code: "UNAUTHORIZED" });
+        } else {
+          expect(rot).toEqual({ ok: false, status: 401, code: "UNAUTHORIZED" });
+        }
+      }
     }
   });
 });

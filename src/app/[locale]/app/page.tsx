@@ -2,7 +2,7 @@ import { ShieldCheck } from "lucide-react";
 import { redirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import { AppSessionBar } from "@/components/auth/AppSessionBar";
-import { requireSession, type VerifiedSession } from "@/server/auth/session";
+import { AuthError, requireSession, type VerifiedSession } from "@/server/auth/session";
 
 export default async function AuthenticatedAppPage({
   params,
@@ -15,8 +15,12 @@ export default async function AuthenticatedAppPage({
   let session: VerifiedSession;
   try {
     session = await requireSession();
-  } catch {
-    redirect(`/${locale}/auth/login?next=${encodeURIComponent(`/${locale}/app`)}`);
+  } catch (err) {
+    // DG-M6: Only attempt silent refresh on 401 auth errors; let unexpected DB/runtime failures surface to error boundary
+    if (err instanceof AuthError && err.status === 401) {
+      redirect(`/${locale}/auth/resume?next=${encodeURIComponent(`/${locale}/app`)}`);
+    }
+    throw err;
   }
 
   const t = await getTranslations({ locale, namespace: "appShell" });

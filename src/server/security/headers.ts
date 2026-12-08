@@ -63,7 +63,15 @@ export function canonicalizeRoutePath(pathname: string): string | null {
     .replace(/\/{2,}/g, "/")
     .toLowerCase();
 
-  return cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+  const normalized = cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+
+  // EX-K: Fail closed to "private" zone on any dot-segment traversal (e.g., /en/auth%2F..%2Fapp)
+  const segments = normalized.split("/");
+  if (segments.some((seg) => seg === "." || seg === "..")) {
+    return null;
+  }
+
+  return normalized;
 }
 
 export function classifyRouteZone(pathname: string): RouteZone {

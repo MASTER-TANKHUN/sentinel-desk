@@ -263,6 +263,23 @@ describe("UpstashRateLimiter identifier encoding, bounds & retryAfter clamping (
     expect(MAX_CACHED_UPSTASH_LIMITERS).toBe(64);
   });
 
+  it("fails closed when Upstash Ratelimit resolves with timeout reason (OPUS-05 / M7)", async () => {
+    const limiter = new UpstashRateLimiter({
+      createRatelimit: () => ({
+        limit: async () =>
+          ({ success: true, limit: 0, remaining: 0, reset: 0, reason: "timeout" }) as never,
+      }),
+      now: () => 10_000,
+    });
+    const res = await limiter.consume("loginEmail", "victim@corp.example", {
+      limit: 20,
+      windowMs: 900_000,
+    });
+    expect(res.allowed).toBe(false);
+    expect(res.remaining).toBe(0);
+    expect(res.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+  });
+
   it("requires url and token when executeLimit is not injected", () => {
     expect(() => new UpstashRateLimiter({})).toThrow(/url and token/i);
     expect(() => new UpstashRateLimiter({ url: "https://x.upstash.io" })).toThrow(/url and token/i);
@@ -273,7 +290,7 @@ describe("UpstashRateLimiter identifier encoding, bounds & retryAfter clamping (
 });
 
 describe("ROUTE_RATE_LIMITS definition", () => {
-  it("defines all 15 required route & per-email rate limiters with exact windows (Plan Mutation M5)", () => {
+  it("defines all 18 required route, NAT-safe IP, and per-email rate limiters with exact windows (Plan Mutations M5 + M7)", () => {
     expect(Object.keys(ROUTE_RATE_LIMITS).sort()).toEqual([
       "csrfIp",
       "evidenceReveal",
@@ -284,14 +301,17 @@ describe("ROUTE_RATE_LIMITS definition", () => {
       "loginIp",
       "mfaSetupUser",
       "mfaVerify",
+      "mfaVerifyIp",
       "passkeyOptionsIp",
+      "passkeyVerifyIp",
       "patApi",
       "refresh",
+      "refreshIp",
       "resetPasswordIp",
       "signupIp",
       "verifyEmailIp",
     ]);
-    expect(ROUTE_RATE_LIMITS.loginIp).toEqual({ limit: 20, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.loginIp).toEqual({ limit: 60, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.loginEmailIp).toEqual({ limit: 5, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.loginEmail).toEqual({ limit: 20, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.signupIp).toEqual({ limit: 5, windowMs: 3_600_000 });
@@ -299,11 +319,14 @@ describe("ROUTE_RATE_LIMITS definition", () => {
     expect(ROUTE_RATE_LIMITS.forgotPasswordEmail).toEqual({ limit: 5, windowMs: 3_600_000 });
     expect(ROUTE_RATE_LIMITS.verifyEmailIp).toEqual({ limit: 15, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.resetPasswordIp).toEqual({ limit: 10, windowMs: 900_000 });
-    expect(ROUTE_RATE_LIMITS.passkeyOptionsIp).toEqual({ limit: 20, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.passkeyOptionsIp).toEqual({ limit: 60, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.passkeyVerifyIp).toEqual({ limit: 120, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.mfaVerify).toEqual({ limit: 10, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.mfaVerifyIp).toEqual({ limit: 120, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.mfaSetupUser).toEqual({ limit: 10, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.csrfIp).toEqual({ limit: 60, windowMs: 60_000 });
-    expect(ROUTE_RATE_LIMITS.refresh).toEqual({ limit: 30, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.refresh).toEqual({ limit: 5, windowMs: 60_000 });
+    expect(ROUTE_RATE_LIMITS.refreshIp).toEqual({ limit: 600, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.patApi).toEqual({ limit: 120, windowMs: 60_000 });
     expect(ROUTE_RATE_LIMITS.evidenceReveal).toEqual({ limit: 20, windowMs: 900_000 });
   });

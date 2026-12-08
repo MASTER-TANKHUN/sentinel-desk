@@ -13,20 +13,34 @@ import {
   verifyRegistrationResponse,
   type WebAuthnCredential,
 } from "@simplewebauthn/server";
-import { appendAuditLog } from "@/server/audit/log";
-import { enqueueEmailInTransaction } from "@/server/mail/outbox";
+import type { Timestamp } from "firebase-admin/firestore";
+import { enqueueAuditOutboxInTransaction } from "@/server/audit/log";
+import { ttlAtFromMs } from "@/server/firebase/admin";
+import { enqueuePreparedEmailInTransaction, prepareEncryptedEmail } from "@/server/mail/outbox";
 import { generateBackupCodes } from "@/server/security/backup-codes";
 import { timingSafeEqualHex } from "@/server/security/hkdf";
 import { ROUTE_RATE_LIMITS } from "@/server/security/rate-limit";
-import { signWebAuthnChallengeCookie, verifyWebAuthnChallengeCookie } from "./cookies";
+import {
+  sealWebAuthnChallengeCookie,
+  signWebAuthnChallengeCookie,
+  unsealWebAuthnChallengeCookie,
+  verifyWebAuthnChallengeCookie,
+  WEBAUTHN_SEAL_COOKIE_PREFIX,
+} from "./cookies";
 import {
   generateOpaqueToken,
   hashTokenSha256,
   isFirestoreAlreadyExistsError,
   type RequestMeta,
 } from "./helpers";
-import { createSessionRecord, type IssuedSessionTokens, type UserDocument } from "./session";
-import { type AuthServiceDeps, resolveAuthDeps } from "./types";
+import {
+  type IssuedSessionTokens,
+  prepareSessionSecrets,
+  signSessionTokens,
+  type UserDocument,
+  writeSessionInTx,
+} from "./session";
+import { type AuthServiceDeps, drainOrScheduleAuditOutbox, resolveAuthDeps } from "./types";
 
 const WEBAUTHN_CHALLENGE_TTL_MS = 5 * 60_000;
 export const MAX_PASSKEYS_PER_USER = 10;
@@ -118,6 +132,7 @@ export async function startPasskeyRegistration(
   const challengeId = generateOpaqueToken(24);
   const challengeDocHash = hashTokenSha256(challengeId);
   const nowMs = deps.now();
+  const challengeExpMs = nowMs + WEBAUTHN_CHALLENGE_TTL_MS;
 
   await deps.db
     .collection("auth_tokens")
@@ -129,10 +144,11 @@ export async function startPasskeyRegistration(
       challenge: options.challenge,
       uaHash: reqMeta.uaHash,
       mfaChallengeHash: null,
-      expiresAt: new Date(nowMs + WEBAUTHN_CHALLENGE_TTL_MS).toISOString(),
+      expiresAt: new Date(challengeExpMs).toISOString(),
+      ttlAt: ttlAtFromMs(challengeExpMs),
       usedAt: null,
       createdAt: new Date(nowMs).toISOString(),
-    } satisfies WebAuthnChallengeTokenDoc & { createdAt: string });
+    } satisfies WebAuthnChallengeTokenDoc & { createdAt: string; ttlAt: Timestamp });
 
   const signedChallengeCookie = signWebAuthnChallengeCookie(
     challengeId,
@@ -169,6 +185,7 @@ export async function finishPasskeyRegistration(
     response: RegistrationResponseJSON;
     name: string;
     issueSession: boolean;
+    expectedSessionVersion?: number;
   },
   reqMeta: RequestMeta,
   rawDeps: AuthServiceDeps = {},
@@ -247,7 +264,12 @@ export async function finishPasskeyRegistration(
 
   const { credential, credentialDeviceType, credentialBackedUp } = verifiedRes.registrationInfo;
   const credentialIdHash = hashTokenSha256(credential.id);
-  const safeName = input.name.trim().slice(0, 64) || "Security Passkey";
+  // EX-J: Strip ASCII control characters and Unicode bidi/format characters from passkey display names
+  const safeName =
+    input.name
+      .replace(/\p{Cc}|\p{Cf}/gu, "")
+      .trim()
+      .slice(0, 64) || "Security Passkey";
   const passkeyDoc: PasskeyDocument = {
     credentialIdHash,
     uid: input.uid,
@@ -262,11 +284,40 @@ export async function finishPasskeyRegistration(
     lastUsedAt: nowIso,
   };
 
+  const userRef = deps.db.collection("users").doc(input.uid);
+  const preUserSnap = await userRef.get();
+  if (!preUserSnap.exists) {
+    return { ok: false, status: 400, code: "INVALID_CHALLENGE" };
+  }
+  const preUser = preUserSnap.data() as UserDocument;
+  if (preUser.status !== "active" || !preUser.emailVerified) {
+    return { ok: false, status: 400, code: "INVALID_CHALLENGE" };
+  }
+  if (
+    input.expectedSessionVersion !== undefined &&
+    preUser.sessionVersion !== input.expectedSessionVersion
+  ) {
+    return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
+  }
+  if (input.issueSession && preUser.mfaEnabled) {
+    return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
+  }
+
+  // OPUS-20 & OPUS-15: Pre-encrypt alert email and prepare session secrets BEFORE Firestore tx
+  const preparedAlertEmail = await prepareEncryptedEmail(deps.kms, {
+    toEmail: preUser.email,
+    template: "mfa_changed_alert",
+    locale: preUser.locale ?? "en",
+    payload: { displayName: preUser.displayName },
+  });
+  const sessionSecrets = input.issueSession ? prepareSessionSecrets(deps.refreshMacKey) : null;
+
   type RegTxOut =
     | {
         ok: true;
         user: UserDocument;
         alertOutboxId: string;
+        auditOutboxId: string;
         backupCodes: string[] | null;
       }
     | {
@@ -279,7 +330,6 @@ export async function finishPasskeyRegistration(
 
   try {
     txOut = await deps.db.runTransaction(async (tx): Promise<RegTxOut> => {
-      const userRef = deps.db.collection("users").doc(input.uid);
       const userPasskeysQuery = deps.db.collection("passkeys").where("uid", "==", input.uid);
       const [userSnap, userPasskeysSnap] = await Promise.all([
         tx.get(userRef),
@@ -291,6 +341,13 @@ export async function finishPasskeyRegistration(
       const user = userSnap.data() as UserDocument;
       if (user.status !== "active" || !user.emailVerified) {
         return { ok: false, status: 400, code: "INVALID_CHALLENGE" };
+      }
+      // SD-11 / M10f: Re-check sessionVersion inside tx so concurrent password reset aborts enrollment
+      if (
+        input.expectedSessionVersion !== undefined &&
+        user.sessionVersion !== input.expectedSessionVersion
+      ) {
+        return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
       }
       // P2-01: Pre-MFA setup flow cannot enroll/issue session once mfaEnabled is already true
       if (input.issueSession && user.mfaEnabled) {
@@ -316,14 +373,48 @@ export async function finishPasskeyRegistration(
 
       tx.update(userRef, userPatch);
 
-      const alertOutboxId = await enqueueEmailInTransaction(tx, deps.db, deps.kms, {
-        toEmail: user.email,
-        template: "mfa_changed_alert",
-        locale: user.locale ?? "en",
-        payload: { displayName: user.displayName },
-      });
+      if (sessionSecrets) {
+        writeSessionInTx(
+          tx,
+          deps.db,
+          {
+            uid: user.uid,
+            role: user.role,
+            sessionVersion: user.sessionVersion,
+            uaHash: reqMeta.uaHash,
+            ipHash: reqMeta.ipHash,
+            userAgentSummary: reqMeta.userAgentSummary,
+            mfaMethod: "passkey",
+          },
+          sessionSecrets,
+          nowMs,
+        );
+      }
 
-      return { ok: true, user, alertOutboxId, backupCodes };
+      const alertOutboxId = enqueuePreparedEmailInTransaction(
+        tx,
+        deps.db,
+        preparedAlertEmail,
+        nowMs,
+      );
+      const auditOutboxId = enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "auth.mfa.passkey_registered",
+          actorUid: user.uid,
+          targetType: "passkey",
+          targetId: credentialIdHash,
+          outcome: "success",
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          requestId: reqMeta.requestId,
+          metadata: { deviceType: credentialDeviceType, backedUp: credentialBackedUp },
+        },
+        nowMs,
+      );
+
+      return { ok: true, user, alertOutboxId, auditOutboxId, backupCodes };
     });
   } catch (err) {
     if (isFirestoreAlreadyExistsError(err)) {
@@ -337,45 +428,20 @@ export async function finishPasskeyRegistration(
   }
 
   let tokens: IssuedSessionTokens | undefined;
-  if (input.issueSession) {
-    tokens = await createSessionRecord(
+  if (sessionSecrets) {
+    tokens = await signSessionTokens(
+      sessionSecrets,
       {
         uid: txOut.user.uid,
         role: txOut.user.role,
         sessionVersion: txOut.user.sessionVersion,
         uaHash: reqMeta.uaHash,
-        ipHash: reqMeta.ipHash,
-        userAgentSummary: reqMeta.userAgentSummary,
-        mfaMethod: "passkey",
       },
-      {
-        db: deps.db,
-        jwtSecretHex: deps.jwtSecretHex,
-        csrfSecretHex: deps.csrfSecretHex,
-        refreshMacKey: deps.refreshMacKey,
-        now: deps.now,
-      },
+      { jwtSecretHex: deps.jwtSecretHex, csrfSecretHex: deps.csrfSecretHex },
     );
   }
 
-  await appendAuditLog(
-    {
-      eventType: "auth.mfa.passkey_registered",
-      actorUid: txOut.user.uid,
-      targetType: "passkey",
-      targetId: credentialIdHash,
-      outcome: "success",
-      ipHash: reqMeta.ipHash,
-      userAgentSummary: reqMeta.userAgentSummary,
-      requestId: reqMeta.requestId,
-      metadata: { deviceType: credentialDeviceType, backedUp: credentialBackedUp },
-    },
-    {
-      db: deps.db,
-      signingPrivateKeyPem: deps.signingPrivateKeyPem,
-      now: () => new Date(deps.now()),
-    },
-  );
+  await drainOrScheduleAuditOutbox(txOut.auditOutboxId, deps);
 
   return {
     ok: true,
@@ -436,6 +502,7 @@ export async function startPasskeyAuthentication(
     }
     const ch = snap.data() as {
       uid: string;
+      sessionVersion?: number;
       uaHash: string;
       attempts?: number;
       expiresAt: string;
@@ -448,6 +515,20 @@ export async function startPasskeyAuthentication(
       !Number.isFinite(chExpMs) ||
       chExpMs <= nowMs ||
       !timingSafeEqualHex(ch.uaHash, reqMeta.uaHash)
+    ) {
+      return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
+    }
+    // DG-L3: Verify account state and sessionVersion before exposing allowCredentials or writing webauthn_challenge
+    const userSnap = await deps.db.collection("users").doc(ch.uid).get();
+    if (!userSnap.exists) {
+      return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
+    }
+    const chUser = userSnap.data() as UserDocument;
+    if (
+      chUser.status !== "active" ||
+      !chUser.emailVerified ||
+      !chUser.mfaEnabled ||
+      (ch.sessionVersion !== undefined && chUser.sessionVersion !== ch.sessionVersion)
     ) {
       return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
     }
@@ -466,8 +547,23 @@ export async function startPasskeyAuthentication(
     allowCredentials,
   });
 
+  // OPUS-08 / M7: Discoverable passwordless options use a stateless AES-256-GCM sealed cookie (0 Firestore writes!)
+  if (mfaChallengeHash === null) {
+    const sealedCookie = sealWebAuthnChallengeCookie(
+      {
+        challenge: options.challenge,
+        uaHash: reqMeta.uaHash,
+        expMs: nowMs + WEBAUTHN_CHALLENGE_TTL_MS,
+        flow: "authenticate",
+      },
+      deps.getWebauthnSealKey(),
+    );
+    return { ok: true, options, signedChallengeCookie: sealedCookie };
+  }
+
   const challengeId = generateOpaqueToken(24);
   const challengeDocHash = hashTokenSha256(challengeId);
+  const challengeExpMs = nowMs + WEBAUTHN_CHALLENGE_TTL_MS;
 
   await deps.db
     .collection("auth_tokens")
@@ -479,10 +575,11 @@ export async function startPasskeyAuthentication(
       challenge: options.challenge,
       uaHash: reqMeta.uaHash,
       mfaChallengeHash,
-      expiresAt: new Date(nowMs + WEBAUTHN_CHALLENGE_TTL_MS).toISOString(),
+      expiresAt: new Date(challengeExpMs).toISOString(),
+      ttlAt: ttlAtFromMs(challengeExpMs),
       usedAt: null,
       createdAt: new Date(nowMs).toISOString(),
-    } satisfies WebAuthnChallengeTokenDoc & { createdAt: string });
+    } satisfies WebAuthnChallengeTokenDoc & { createdAt: string; ttlAt: Timestamp });
 
   const signedChallengeCookie = signWebAuthnChallengeCookie(
     challengeId,
@@ -516,7 +613,12 @@ export async function finishPasskeyAuthentication(
 ): Promise<FinishPasskeyAuthResult> {
   const deps = resolveAuthDeps(rawDeps);
 
-  const rl = await deps.rateLimiter.consume("mfaVerify", reqMeta.ip64, ROUTE_RATE_LIMITS.mfaVerify);
+  // OPUS-09 / M7: Separate NAT-friendly ceiling for passkey auth verification
+  const rl = await deps.rateLimiter.consume(
+    "passkeyVerifyIp",
+    reqMeta.ip64,
+    ROUTE_RATE_LIMITS.passkeyVerifyIp,
+  );
   if (!rl.allowed) {
     return {
       ok: false,
@@ -526,42 +628,69 @@ export async function finishPasskeyAuthentication(
     };
   }
 
-  const challengeId = verifyWebAuthnChallengeCookie(
-    input.signedChallengeCookie,
-    deps.getWebauthnCookieKey(),
-  );
-  if (!challengeId) {
-    return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
-  }
-
   const nowMs = deps.now();
   const nowIso = new Date(nowMs).toISOString();
-  const challengeRef = deps.db.collection("auth_tokens").doc(hashTokenSha256(challengeId));
 
-  const consumed = await deps.db.runTransaction(async (tx) => {
-    const snap = await tx.get(challengeRef);
-    if (!snap.exists) {
-      return null;
+  let consumed: {
+    challenge: string;
+    boundUid: string | null;
+    mfaChallengeHash: string | null;
+    statelessExpMs: number | null;
+  } | null = null;
+
+  // OPUS-08 / M7: Discoverable stateless sealed cookie path (0 Firestore writes until signature verifies!)
+  if (input.signedChallengeCookie?.startsWith(WEBAUTHN_SEAL_COOKIE_PREFIX)) {
+    const sealed = unsealWebAuthnChallengeCookie(
+      input.signedChallengeCookie,
+      deps.getWebauthnSealKey(),
+      nowMs,
+    );
+    if (!sealed || !timingSafeEqualHex(sealed.uaHash, reqMeta.uaHash)) {
+      return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
     }
-    const data = snap.data() as WebAuthnChallengeTokenDoc;
-    const expMs = Date.parse(data.expiresAt);
-    if (
-      data.purpose !== "webauthn_challenge" ||
-      data.flow !== "authenticate" ||
-      data.usedAt !== null ||
-      !Number.isFinite(expMs) ||
-      expMs <= nowMs ||
-      !timingSafeEqualHex(data.uaHash, reqMeta.uaHash)
-    ) {
-      return null;
-    }
-    tx.update(challengeRef, { usedAt: nowIso });
-    return {
-      challenge: data.challenge,
-      boundUid: data.uid,
-      mfaChallengeHash: data.mfaChallengeHash,
+    consumed = {
+      challenge: sealed.challenge,
+      boundUid: null,
+      mfaChallengeHash: null,
+      statelessExpMs: sealed.expMs,
     };
-  });
+  } else {
+    const challengeId = verifyWebAuthnChallengeCookie(
+      input.signedChallengeCookie,
+      deps.getWebauthnCookieKey(),
+    );
+    if (!challengeId) {
+      return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
+    }
+
+    const challengeRef = deps.db.collection("auth_tokens").doc(hashTokenSha256(challengeId));
+    const txConsumed = await deps.db.runTransaction(async (tx) => {
+      const snap = await tx.get(challengeRef);
+      if (!snap.exists) {
+        return null;
+      }
+      const data = snap.data() as WebAuthnChallengeTokenDoc;
+      const expMs = Date.parse(data.expiresAt);
+      if (
+        data.purpose !== "webauthn_challenge" ||
+        data.flow !== "authenticate" ||
+        data.usedAt !== null ||
+        !Number.isFinite(expMs) ||
+        expMs <= nowMs ||
+        !timingSafeEqualHex(data.uaHash, reqMeta.uaHash)
+      ) {
+        return null;
+      }
+      tx.update(challengeRef, { usedAt: nowIso });
+      return {
+        challenge: data.challenge,
+        boundUid: data.uid,
+        mfaChallengeHash: data.mfaChallengeHash,
+        statelessExpMs: null,
+      };
+    });
+    consumed = txConsumed;
+  }
 
   if (!consumed) {
     return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
@@ -586,6 +715,19 @@ export async function finishPasskeyAuthentication(
   const user = userSnap.data() as UserDocument;
   if (user.status !== "active" || !user.emailVerified || !user.mfaEnabled) {
     return { ok: false, status: 401, code: "PASSKEY_VERIFICATION_FAILED" };
+  }
+  // DG-M5: Only check pre-signature MFA lockout when caller already proved password (boundUid !== null).
+  // For discoverable passwordless flow, enforce lockout strictly AFTER WebAuthn signature verification inside tx.
+  if (consumed.boundUid !== null && user.mfaLockedUntil) {
+    const lockMs = Date.parse(user.mfaLockedUntil);
+    if (Number.isFinite(lockMs) && lockMs > nowMs) {
+      return {
+        ok: false,
+        status: 429,
+        code: "RATE_LIMITED",
+        retryAfterSeconds: Math.max(1, Math.ceil((lockMs - nowMs) / 1000)),
+      };
+    }
   }
 
   let verifiedRes: VerifiedAuthenticationResponse;
@@ -620,140 +762,218 @@ export async function finishPasskeyAuthentication(
     ? deps.db.collection("mfa_challenges").doc(consumed.mfaChallengeHash)
     : null;
 
+  const sessionSecrets = prepareSessionSecrets(deps.refreshMacKey);
+
   type CommitAuthResult =
-    | { ok: true; user: UserDocument }
-    | { ok: false; kind: "failed" }
-    | { ok: false; kind: "counter_anomaly"; uid: string; storedCounter: number };
+    | { ok: true; user: UserDocument; auditOutboxId: string }
+    | { ok: false; kind: "failed" | "replayed_challenge" }
+    | { ok: false; kind: "locked"; retryAfterSeconds: number }
+    | {
+        ok: false;
+        kind: "counter_anomaly";
+        uid: string;
+        storedCounter: number;
+        auditOutboxId: string;
+      };
 
-  const commitRes = await deps.db.runTransaction(async (tx): Promise<CommitAuthResult> => {
-    const [freshPkSnap, freshUserSnap, freshMfaChSnap] = await Promise.all([
-      tx.get(passkeyRef),
-      tx.get(userRef),
-      mfaChRef ? tx.get(mfaChRef) : Promise.resolve(null),
-    ]);
+  const statelessUsedRef =
+    consumed.statelessExpMs !== null
+      ? deps.db
+          .collection("auth_tokens")
+          .doc(hashTokenSha256(`webauthn-used:v1:${consumed.challenge}`))
+      : null;
 
-    if (!freshPkSnap.exists || !freshUserSnap.exists) {
-      return { ok: false, kind: "failed" };
-    }
-    const freshPk = freshPkSnap.data() as PasskeyDocument;
-    const freshUser = freshUserSnap.data() as UserDocument;
-    if (
-      freshUser.status !== "active" ||
-      !freshUser.emailVerified ||
-      !freshUser.mfaEnabled ||
-      (consumed.boundUid !== null && freshPk.uid !== consumed.boundUid)
-    ) {
-      return { ok: false, kind: "failed" };
-    }
+  let commitRes: CommitAuthResult;
+  try {
+    commitRes = await deps.db.runTransaction(async (tx): Promise<CommitAuthResult> => {
+      const [freshPkSnap, freshUserSnap, freshMfaChSnap, freshStatelessUsedSnap] =
+        await Promise.all([
+          tx.get(passkeyRef),
+          tx.get(userRef),
+          mfaChRef ? tx.get(mfaChRef) : Promise.resolve(null),
+          statelessUsedRef ? tx.get(statelessUsedRef) : Promise.resolve(null),
+        ]);
 
-    if (mfaChRef) {
-      if (!freshMfaChSnap?.exists) {
+      // DG-M7: Reject replayed stateless challenges BEFORE counter comparison to prevent false counter_anomaly alerts
+      if (freshStatelessUsedSnap?.exists) {
+        return { ok: false, kind: "replayed_challenge" };
+      }
+
+      if (!freshPkSnap.exists || !freshUserSnap.exists) {
         return { ok: false, kind: "failed" };
       }
-      const mfaCh = freshMfaChSnap.data() as {
-        uid: string;
-        sessionVersion?: number;
-        attempts?: number;
-        expiresAt: string;
-        consumedAt: string | null;
-      };
-      const chExpMs = Date.parse(mfaCh.expiresAt);
+      const freshPk = freshPkSnap.data() as PasskeyDocument;
+      const freshUser = freshUserSnap.data() as UserDocument;
       if (
-        mfaCh.uid !== freshUser.uid ||
-        mfaCh.consumedAt !== null ||
-        (mfaCh.attempts ?? 0) >= MFA_CHALLENGE_MAX_ATTEMPTS ||
-        !Number.isFinite(chExpMs) ||
-        chExpMs <= nowMs ||
-        (mfaCh.sessionVersion !== undefined && freshUser.sessionVersion !== mfaCh.sessionVersion)
+        freshUser.status !== "active" ||
+        !freshUser.emailVerified ||
+        !freshUser.mfaEnabled ||
+        (consumed.boundUid !== null && freshPk.uid !== consumed.boundUid)
       ) {
         return { ok: false, kind: "failed" };
       }
-    }
+      if (freshUser.mfaLockedUntil) {
+        const lockMs = Date.parse(freshUser.mfaLockedUntil);
+        if (Number.isFinite(lockMs) && lockMs > nowMs) {
+          return {
+            ok: false,
+            kind: "locked",
+            retryAfterSeconds: Math.max(1, Math.ceil((lockMs - nowMs) / 1000)),
+          };
+        }
+      }
 
-    // ADR-02 & P2-04: Synced passkeys legitimately stay at counter === 0; reject regression only for hardware counters > 0
-    if (freshPk.counter > 0 && newCounter <= freshPk.counter) {
-      return {
-        ok: false,
-        kind: "counter_anomaly",
-        uid: freshUser.uid,
-        storedCounter: freshPk.counter,
-      };
-    }
+      if (mfaChRef) {
+        if (!freshMfaChSnap?.exists) {
+          return { ok: false, kind: "failed" };
+        }
+        const mfaCh = freshMfaChSnap.data() as {
+          uid: string;
+          sessionVersion?: number;
+          attempts?: number;
+          expiresAt: string;
+          consumedAt: string | null;
+        };
+        const chExpMs = Date.parse(mfaCh.expiresAt);
+        if (
+          mfaCh.uid !== freshUser.uid ||
+          mfaCh.consumedAt !== null ||
+          (mfaCh.attempts ?? 0) >= MFA_CHALLENGE_MAX_ATTEMPTS ||
+          !Number.isFinite(chExpMs) ||
+          chExpMs <= nowMs ||
+          (mfaCh.sessionVersion !== undefined && freshUser.sessionVersion !== mfaCh.sessionVersion)
+        ) {
+          return { ok: false, kind: "failed" };
+        }
+      }
 
-    tx.update(passkeyRef, {
-      counter: newCounter,
-      deviceType: credentialDeviceType,
-      backedUp: credentialBackedUp,
-      lastUsedAt: nowIso,
-    });
-    if (mfaChRef) {
-      tx.update(mfaChRef, { consumedAt: nowIso });
-    }
-    return { ok: true, user: freshUser };
-  });
+      // ADR-02 & P2-04: Synced passkeys legitimately stay at counter === 0; reject regression only for hardware counters > 0
+      if (freshPk.counter > 0 && newCounter <= freshPk.counter) {
+        const auditOutboxId = enqueueAuditOutboxInTransaction(
+          tx,
+          deps.db,
+          {
+            eventType: "auth.mfa.passkey_counter_anomaly",
+            actorUid: freshUser.uid,
+            targetType: "passkey",
+            targetId: credentialIdHash,
+            outcome: "denied",
+            ipHash: reqMeta.ipHash,
+            userAgentSummary: reqMeta.userAgentSummary,
+            requestId: reqMeta.requestId,
+            metadata: { storedCounter: freshPk.counter, reportedCounter: newCounter },
+          },
+          nowMs,
+        );
+        return {
+          ok: false,
+          kind: "counter_anomaly",
+          uid: freshUser.uid,
+          storedCounter: freshPk.counter,
+          auditOutboxId,
+        };
+      }
 
-  if (!commitRes.ok) {
-    if (commitRes.kind === "counter_anomaly") {
-      await appendAuditLog(
+      // OPUS-08 / M7 / Info-5: Atomically record single-use consumption (+5m TTL skew cushion) AFTER checks pass
+      if (statelessUsedRef && consumed.statelessExpMs !== null) {
+        tx.create(statelessUsedRef, {
+          uid: freshUser.uid,
+          purpose: "webauthn_used",
+          expiresAt: new Date(consumed.statelessExpMs).toISOString(),
+          ttlAt: ttlAtFromMs(consumed.statelessExpMs + 5 * 60_000),
+          usedAt: nowIso,
+          createdAt: nowIso,
+        });
+      }
+
+      tx.update(passkeyRef, {
+        counter: newCounter,
+        deviceType: credentialDeviceType,
+        backedUp: credentialBackedUp,
+        lastUsedAt: nowIso,
+      });
+      if ((freshUser.mfaFailedCount ?? 0) > 0 || freshUser.mfaLockedUntil) {
+        tx.update(userRef, {
+          mfaFailedCount: 0,
+          mfaLockedUntil: null,
+          updatedAt: nowIso,
+        });
+      }
+      if (mfaChRef) {
+        tx.update(mfaChRef, { consumedAt: nowIso });
+      }
+      writeSessionInTx(
+        tx,
+        deps.db,
         {
-          eventType: "auth.mfa.passkey_counter_anomaly",
-          actorUid: commitRes.uid,
-          targetType: "passkey",
-          targetId: credentialIdHash,
-          outcome: "denied",
+          uid: freshUser.uid,
+          role: freshUser.role,
+          sessionVersion: freshUser.sessionVersion,
+          uaHash: reqMeta.uaHash,
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          mfaMethod: "passkey",
+        },
+        sessionSecrets,
+        nowMs,
+      );
+      const auditOutboxId = enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "auth.mfa.passkey_verified",
+          actorUid: freshUser.uid,
+          targetType: "session",
+          targetId: sessionSecrets.sid,
+          outcome: "success",
           ipHash: reqMeta.ipHash,
           userAgentSummary: reqMeta.userAgentSummary,
           requestId: reqMeta.requestId,
-          metadata: { storedCounter: commitRes.storedCounter, reportedCounter: newCounter },
+          metadata: { credentialIdHash, familyId: sessionSecrets.familyId },
         },
-        {
-          db: deps.db,
-          signingPrivateKeyPem: deps.signingPrivateKeyPem,
-          now: () => new Date(deps.now()),
-        },
+        nowMs,
       );
+      return { ok: true, user: freshUser, auditOutboxId };
+    });
+  } catch (err) {
+    if (statelessUsedRef && isFirestoreAlreadyExistsError(err)) {
+      commitRes = { ok: false, kind: "replayed_challenge" };
+    } else {
+      throw err;
+    }
+  }
+
+  if (!commitRes.ok) {
+    if (commitRes.kind === "replayed_challenge") {
+      return { ok: false, status: 401, code: "INVALID_CHALLENGE" };
+    }
+    if (commitRes.kind === "locked") {
+      return {
+        ok: false,
+        status: 429,
+        code: "RATE_LIMITED",
+        retryAfterSeconds: commitRes.retryAfterSeconds,
+      };
+    }
+    if (commitRes.kind === "counter_anomaly") {
+      await drainOrScheduleAuditOutbox(commitRes.auditOutboxId, deps);
       return { ok: false, status: 401, code: "PASSKEY_COUNTER_ANOMALY" };
     }
     return { ok: false, status: 401, code: "PASSKEY_VERIFICATION_FAILED" };
   }
 
-  const tokens = await createSessionRecord(
+  const tokens = await signSessionTokens(
+    sessionSecrets,
     {
       uid: commitRes.user.uid,
       role: commitRes.user.role,
       sessionVersion: commitRes.user.sessionVersion,
       uaHash: reqMeta.uaHash,
-      ipHash: reqMeta.ipHash,
-      userAgentSummary: reqMeta.userAgentSummary,
-      mfaMethod: "passkey",
     },
-    {
-      db: deps.db,
-      jwtSecretHex: deps.jwtSecretHex,
-      csrfSecretHex: deps.csrfSecretHex,
-      refreshMacKey: deps.refreshMacKey,
-      now: deps.now,
-    },
+    { jwtSecretHex: deps.jwtSecretHex, csrfSecretHex: deps.csrfSecretHex },
   );
 
-  await appendAuditLog(
-    {
-      eventType: "auth.mfa.passkey_verified",
-      actorUid: commitRes.user.uid,
-      targetType: "session",
-      targetId: tokens.sid,
-      outcome: "success",
-      ipHash: reqMeta.ipHash,
-      userAgentSummary: reqMeta.userAgentSummary,
-      requestId: reqMeta.requestId,
-      metadata: { credentialIdHash, familyId: tokens.familyId },
-    },
-    {
-      db: deps.db,
-      signingPrivateKeyPem: deps.signingPrivateKeyPem,
-      now: () => new Date(deps.now()),
-    },
-  );
+  await drainOrScheduleAuditOutbox(commitRes.auditOutboxId, deps);
 
   return { ok: true, tokens };
 }

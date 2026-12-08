@@ -1,7 +1,11 @@
 import crypto from "node:crypto";
-import type { Firestore } from "firebase-admin/firestore";
+import { type Firestore, Timestamp } from "firebase-admin/firestore";
 
 type DocData = Record<string, unknown>;
+
+export interface FakeFirestoreOptions {
+  retryTransactionsOnce?: boolean;
+}
 
 interface WhereFilter {
   field: string;
@@ -12,6 +16,9 @@ interface WhereFilter {
 function deepClone<T>(val: T): T {
   if (val === null || val === undefined || typeof val !== "object") {
     return val;
+  }
+  if (val instanceof Timestamp) {
+    return new Timestamp(val.seconds, val.nanoseconds) as unknown as T;
   }
   if (val instanceof Date) {
     return new Date(val.getTime()) as unknown as T;
@@ -40,9 +47,15 @@ function getNestedField(obj: DocData, fieldPath: string): unknown {
   return cur;
 }
 
+function normalizeComparable(v: unknown): unknown {
+  if (v instanceof Timestamp) return v.toMillis();
+  if (v instanceof Date) return v.getTime();
+  return v;
+}
+
 function compareValues(a: unknown, b: unknown): number {
-  const normA = a instanceof Date ? a.getTime() : a;
-  const normB = b instanceof Date ? b.getTime() : b;
+  const normA = normalizeComparable(a);
+  const normB = normalizeComparable(b);
   if (normA === normB) return 0;
   if (normA === undefined || normA === null) return -1;
   if (normB === undefined || normB === null) return 1;
@@ -76,9 +89,30 @@ function makeFirestoreError(code: number, message: string): Error & { code: numb
   return err;
 }
 
+function assertValidDocumentId(collectionName: string, id: string): void {
+  if (
+    typeof id !== "string" ||
+    id.length === 0 ||
+    id.includes("/") ||
+    id === "." ||
+    id === ".." ||
+    /^__.*__$/.test(id)
+  ) {
+    throw makeFirestoreError(
+      3,
+      `INVALID_ARGUMENT: Value for argument "documentPath" is not a valid document ID: "${collectionName}/${id}"`,
+    );
+  }
+}
+
 export class FakeFirestore {
   readonly store = new Map<string, Map<string, DocData>>();
   private txChain: Promise<unknown> = Promise.resolve();
+  private readonly retryTransactionsOnce: boolean;
+
+  constructor(options: FakeFirestoreOptions = {}) {
+    this.retryTransactionsOnce = options.retryTransactionsOnce ?? false;
+  }
 
   private ensureCollection(name: string): Map<string, DocData> {
     let col = this.store.get(name);
@@ -99,6 +133,7 @@ export class FakeFirestore {
   }
 
   private docRef(collectionName: string, id: string) {
+    assertValidDocumentId(collectionName, id);
     const self = this;
     return {
       id,
@@ -195,14 +230,37 @@ export class FakeFirestore {
           });
         }
         if (afterCursorValues && afterCursorValues.length > 0 && orderSpec.length > 0) {
+          const firstCursor = afterCursorValues[0] as
+            | { id?: string; data?: () => DocData | undefined }
+            | undefined;
+          const isDocSnapCursor =
+            afterCursorValues.length === 1 &&
+            firstCursor !== null &&
+            typeof firstCursor === "object" &&
+            typeof firstCursor.data === "function";
+          const cursorData = isDocSnapCursor && firstCursor?.data ? firstCursor.data() : undefined;
+          const cursorId = isDocSnapCursor ? firstCursor.id : undefined;
+
           items = items.filter((item) => {
-            for (let i = 0; i < Math.min(orderSpec.length, afterCursorValues.length); i++) {
+            for (let i = 0; i < orderSpec.length; i++) {
               const o = orderSpec[i];
               if (!o) break;
-              const cmp = compareValues(getNestedField(item.data, o.field), afterCursorValues[i]);
+              const cursorVal = isDocSnapCursor
+                ? cursorData
+                  ? getNestedField(cursorData, o.field)
+                  : undefined
+                : i < afterCursorValues.length
+                  ? afterCursorValues[i]
+                  : undefined;
+              const cmp = compareValues(getNestedField(item.data, o.field), cursorVal);
               if (cmp !== 0) {
                 return o.dir === "desc" ? cmp < 0 : cmp > 0;
               }
+            }
+            if (isDocSnapCursor && cursorId !== undefined) {
+              const lastDir = orderSpec[orderSpec.length - 1]?.dir ?? "asc";
+              const idCmp = item.id.localeCompare(cursorId);
+              return lastDir === "desc" ? idCmp < 0 : idCmp > 0;
             }
             return false;
           });
@@ -259,8 +317,8 @@ export class FakeFirestore {
   }
 
   async runTransaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
-    const run = async (): Promise<T> => {
-      // Snapshot full store to guarantee atomic rollback on failure
+    const executeAttempt = async (commitWrites: boolean): Promise<T> => {
+      // Snapshot full store to guarantee atomic rollback on failure or retry
       const snapshot = new Map<string, Map<string, DocData>>();
       for (const [colName, colMap] of this.store.entries()) {
         const copy = new Map<string, DocData>();
@@ -271,14 +329,26 @@ export class FakeFirestore {
       }
 
       const pendingWrites: Array<() => void> = [];
+      let hasWritten = false;
       const self = this;
+
+      const recordWrite = (writeFn: () => void) => {
+        hasWritten = true;
+        pendingWrites.push(writeFn);
+      };
 
       const tx = {
         async get(refOrQuery: { get: () => Promise<unknown> }) {
+          if (hasWritten) {
+            throw makeFirestoreError(
+              3,
+              "Firestore transactions require all reads to be executed before all writes.",
+            );
+          }
           return refOrQuery.get();
         },
         create(ref: { collectionName: string; id: string }, data: DocData) {
-          pendingWrites.push(() => {
+          recordWrite(() => {
             const col = self.ensureCollection(ref.collectionName);
             if (col.has(ref.id)) {
               throw makeFirestoreError(
@@ -295,7 +365,7 @@ export class FakeFirestore {
           data: DocData,
           opts?: { merge?: boolean },
         ) {
-          pendingWrites.push(() => {
+          recordWrite(() => {
             const col = self.ensureCollection(ref.collectionName);
             if (opts?.merge) {
               const prev = col.get(ref.id) ?? {};
@@ -307,7 +377,7 @@ export class FakeFirestore {
           return tx;
         },
         update(ref: { collectionName: string; id: string }, data: DocData) {
-          pendingWrites.push(() => {
+          recordWrite(() => {
             const col = self.ensureCollection(ref.collectionName);
             const prev = col.get(ref.id);
             if (!prev) {
@@ -318,26 +388,47 @@ export class FakeFirestore {
           return tx;
         },
         delete(ref: { collectionName: string; id: string }) {
-          pendingWrites.push(() => {
+          recordWrite(() => {
             self.ensureCollection(ref.collectionName).delete(ref.id);
           });
           return tx;
         },
       };
 
-      try {
-        const result = await fn(tx);
-        for (const write of pendingWrites) {
-          write();
-        }
-        return result;
-      } catch (err) {
+      const restoreSnapshot = () => {
         this.store.clear();
         for (const [colName, colMap] of snapshot.entries()) {
           this.store.set(colName, colMap);
         }
+      };
+
+      try {
+        const result = await fn(tx);
+        if (pendingWrites.length > 500) {
+          throw makeFirestoreError(
+            3,
+            `INVALID_ARGUMENT: Transaction exceeds 500 writes (${pendingWrites.length})`,
+          );
+        }
+        if (commitWrites) {
+          for (const write of pendingWrites) {
+            write();
+          }
+        } else {
+          restoreSnapshot();
+        }
+        return result;
+      } catch (err) {
+        restoreSnapshot();
         throw err;
       }
+    };
+
+    const run = async (): Promise<T> => {
+      if (this.retryTransactionsOnce) {
+        await executeAttempt(false);
+      }
+      return executeAttempt(true);
     };
 
     const next = this.txChain.then(run, run);

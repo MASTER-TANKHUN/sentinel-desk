@@ -1,9 +1,11 @@
 import "server-only";
 import crypto from "node:crypto";
-import { appendAuditLog } from "@/server/audit/log";
+import { enqueueAuditOutboxInTransaction } from "@/server/audit/log";
+import { ttlAtFromMs } from "@/server/firebase/admin";
 import { generateCsrfToken } from "@/server/security/csrf";
 import { timingSafeEqualHex } from "@/server/security/hkdf";
 import { signAccessToken } from "@/server/security/jwt";
+import { getSecurityLogger } from "@/server/security/logger";
 import { ROUTE_RATE_LIMITS } from "@/server/security/rate-limit";
 import {
   computeRefreshTokenMac,
@@ -20,12 +22,14 @@ import {
   revokeTokenFamily,
   type SessionDocument,
   type SessionFamilyDocument,
+  USER_ABSOLUTE_TIMEOUT_MS,
   USER_REFRESH_TTL_MS,
   type UserDocument,
 } from "./session";
-import { type AuthServiceDeps, resolveAuthDeps } from "./types";
+import { type AuthServiceDeps, drainOrScheduleAuditOutbox, resolveAuthDeps } from "./types";
 
 export const REFRESH_GRACE_WINDOW_MS = 5_000;
+export const REFRESH_CLOCK_SKEW_MS = 2_000;
 export const REFRESH_GRACE_MAX_HITS = 2;
 
 export type RotateRefreshResult =
@@ -48,7 +52,14 @@ type TxDecision =
       refreshSecret: string;
     }
   | { kind: "grace_in_progress" }
-  | { kind: "revoke_family"; familyId: string; uid: string; reason: string }
+  | { kind: "ua_changed"; familyId: string; sid: string; uid: string; auditOutboxId: string }
+  | {
+      kind: "revoke_family";
+      familyId: string;
+      uid: string;
+      reason: string;
+      auditOutboxIds: string[];
+    }
   | { kind: "unauthorized" };
 
 export async function rotateRefreshToken(
@@ -58,13 +69,18 @@ export async function rotateRefreshToken(
 ): Promise<RotateRefreshResult> {
   const deps = resolveAuthDeps(rawDeps);
 
-  const rl = await deps.rateLimiter.consume("refresh", reqMeta.ip64, ROUTE_RATE_LIMITS.refresh);
-  if (!rl.allowed) {
+  // OPUS-09 / M7: High per-IP ceiling for shared NATs + tight per-sid bucket after parsing
+  const ipRl = await deps.rateLimiter.consume(
+    "refreshIp",
+    reqMeta.ip64,
+    ROUTE_RATE_LIMITS.refreshIp,
+  );
+  if (!ipRl.allowed) {
     return {
       ok: false,
       status: 429,
       code: "RATE_LIMITED",
-      retryAfterSeconds: rl.retryAfterSeconds,
+      retryAfterSeconds: ipRl.retryAfterSeconds,
     };
   }
 
@@ -73,12 +89,24 @@ export async function rotateRefreshToken(
     return { ok: false, status: 401, code: "UNAUTHORIZED" };
   }
 
+  const sidRl = await deps.rateLimiter.consume("refresh", parsed.sid, ROUTE_RATE_LIMITS.refresh);
+  if (!sidRl.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      code: "RATE_LIMITED",
+      retryAfterSeconds: sidRl.retryAfterSeconds,
+    };
+  }
+
   const providedHash = hashTokenSha256(parsed.secret);
   const providedMac = computeRefreshTokenMac(parsed.sid, parsed.secret, deps.refreshMacKey);
-  const nowMs = deps.now();
-  const nowIso = new Date(nowMs).toISOString();
 
   const decision = await deps.db.runTransaction(async (tx): Promise<TxDecision> => {
+    // F-03 / M8: Sample clock inside tx callback so retries and cross-instance races use fresh time
+    const txNowMs = deps.now();
+    const txNowIso = new Date(txNowMs).toISOString();
+
     const sessionRef = deps.db.collection("sessions").doc(parsed.sid);
     const sessionSnap = await tx.get(sessionRef);
     if (!sessionSnap.exists) {
@@ -95,46 +123,96 @@ export async function rotateRefreshToken(
 
     const familyRef = deps.db.collection("session_families").doc(session.familyId);
     const familySnap = await tx.get(familyRef);
-    if (familySnap.exists && (familySnap.data() as SessionFamilyDocument).revokedAt !== null) {
+    // EX-B / M8: Fail closed if session_families doc is missing or already revoked
+    if (!familySnap.exists || (familySnap.data() as SessionFamilyDocument).revokedAt !== null) {
       return { kind: "unauthorized" };
     }
 
-    const markFamilyRevokedInTx = () => {
+    const markFamilyRevokedInTx = (reason: string): string[] => {
+      const sessionExpMs = Date.parse(session.expiresAt);
+      const tombstoneMs = Math.max(
+        Number.isFinite(sessionExpMs) ? sessionExpMs : 0,
+        txNowMs + USER_REFRESH_TTL_MS,
+      );
       tx.set(
         familyRef,
         {
           familyId: session.familyId,
           uid: session.uid,
-          revokedAt: nowIso,
+          revokedAt: txNowIso,
+          revokedReason: "replay",
           currentSid: session.sessionId,
-          updatedAt: nowIso,
+          updatedAt: txNowIso,
+          ttlAt: ttlAtFromMs(tombstoneMs),
         } satisfies SessionFamilyDocument,
         { merge: true },
       );
+      const replayAuditId = enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "auth.refresh.replay_detected",
+          actorUid: session.uid,
+          targetType: "session_family",
+          targetId: session.familyId,
+          outcome: "denied",
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          requestId: reqMeta.requestId,
+          metadata: { reason },
+        },
+        txNowMs,
+      );
+      const revokedAuditId = enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "auth.token_family.revoked",
+          actorUid: session.uid,
+          targetType: "session_family",
+          targetId: session.familyId,
+          outcome: "success",
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          requestId: reqMeta.requestId,
+          metadata: { reason },
+        },
+        txNowMs,
+      );
+      return [replayAuditId, revokedAuditId];
     };
 
-    // Replaying an explicitly revoked token -> atomic family tombstone + revocation alert
+    // X-04 / M8: Explicit logout/reset/admin/ua_changed revocation returns 401 without false replay_detected
     if (session.revokedAt !== null) {
-      markFamilyRevokedInTx();
+      if (
+        session.revokedReason === "logout" ||
+        session.revokedReason === "password_reset" ||
+        session.revokedReason === "admin" ||
+        session.revokedReason === "ua_changed"
+      ) {
+        return { kind: "unauthorized" };
+      }
+      const auditOutboxIds = markFamilyRevokedInTx("revoked_token_replayed");
       return {
         kind: "revoke_family",
         familyId: session.familyId,
         uid: session.uid,
         reason: "revoked_token_replayed",
+        auditOutboxIds,
       };
     }
 
-    // Already-rotated token -> apply Concurrency Grace Window <=5s (same UA, max 2 hits) vs Stolen Replay
+    // Already-rotated token -> Concurrency Grace Window [-2s..+5s] (same UA, max 2 hits) vs Stolen Replay
     if (session.rotatedAt !== null) {
       const rotatedMs = Date.parse(session.rotatedAt);
-      const elapsed = nowMs - rotatedMs;
+      const elapsed = txNowMs - rotatedMs;
       const sameUa = timingSafeEqualHex(session.uaHash, reqMeta.uaHash);
       const hits = session.graceHitCount ?? 0;
 
       if (
         sameUa &&
         Number.isFinite(rotatedMs) &&
-        elapsed >= 0 &&
+        elapsed >= -REFRESH_CLOCK_SKEW_MS &&
         elapsed <= REFRESH_GRACE_WINDOW_MS &&
         hits < REFRESH_GRACE_MAX_HITS
       ) {
@@ -142,23 +220,45 @@ export async function rotateRefreshToken(
         return { kind: "grace_in_progress" };
       }
 
-      markFamilyRevokedInTx();
+      const reason = sameUa ? "reused_after_grace" : "ua_mismatch_replay";
+      const auditOutboxIds = markFamilyRevokedInTx(reason);
       return {
         kind: "revoke_family",
         familyId: session.familyId,
         uid: session.uid,
-        reason: sameUa ? "reused_after_grace" : "ua_mismatch_replay",
+        reason,
+        auditOutboxIds,
       };
     }
 
-    // Active session: verify UA binding, user state, sessionVersion, and timeouts
+    // F-04 / M8 (D1=C): Active-session UA mismatch soft-fails ONLY that sid (no family kill, non-critical audit)
     if (!timingSafeEqualHex(session.uaHash, reqMeta.uaHash)) {
-      markFamilyRevokedInTx();
+      tx.update(sessionRef, {
+        revokedAt: txNowIso,
+        revokedReason: "ua_changed",
+      });
+      const auditOutboxId = enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "auth.session.ua_changed",
+          actorUid: session.uid,
+          targetType: "session",
+          targetId: session.sessionId,
+          outcome: "denied",
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          requestId: reqMeta.requestId,
+          metadata: { familyId: session.familyId },
+        },
+        txNowMs,
+      );
       return {
-        kind: "revoke_family",
+        kind: "ua_changed",
         familyId: session.familyId,
+        sid: session.sessionId,
         uid: session.uid,
-        reason: "active_ua_mismatch",
+        auditOutboxId,
       };
     }
 
@@ -181,19 +281,21 @@ export async function rotateRefreshToken(
     const expiresMs = Date.parse(session.expiresAt);
     const lastSeenMs = Date.parse(session.lastSeenAt);
     const createdMs = Date.parse(session.createdAt);
-    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+    if (!Number.isFinite(expiresMs) || expiresMs <= txNowMs || !Number.isFinite(createdMs)) {
       return { kind: "unauthorized" };
     }
 
     if (user.role === "admin") {
       if (
         !Number.isFinite(lastSeenMs) ||
-        !Number.isFinite(createdMs) ||
-        nowMs - lastSeenMs > ADMIN_IDLE_TIMEOUT_MS ||
-        nowMs - createdMs > ADMIN_ABSOLUTE_TIMEOUT_MS
+        txNowMs - lastSeenMs > ADMIN_IDLE_TIMEOUT_MS ||
+        txNowMs - createdMs > ADMIN_ABSOLUTE_TIMEOUT_MS
       ) {
         return { kind: "unauthorized" };
       }
+    } else if (txNowMs - createdMs >= USER_ABSOLUTE_TIMEOUT_MS) {
+      // OPUS-12 / M8 (D2=30d): Enforce non-admin absolute session lifetime
+      return { kind: "unauthorized" };
     }
 
     const newSid = `sid_${crypto.randomUUID()}`;
@@ -201,11 +303,13 @@ export async function rotateRefreshToken(
     const newHash = hashTokenSha256(newSecret);
     const newMac = computeRefreshTokenMac(newSid, newSecret, deps.refreshMacKey);
 
-    // Preserve original createdAt for Admin 8h absolute cap; slide normal user TTL
-    const newExpiresAt =
+    // Preserve original createdAt; clamp both admin (8h) and non-admin (30d) absolute caps
+    const newExpiresMs =
       user.role === "admin"
-        ? new Date(createdMs + ADMIN_ABSOLUTE_TIMEOUT_MS).toISOString()
-        : new Date(nowMs + USER_REFRESH_TTL_MS).toISOString();
+        ? createdMs + ADMIN_ABSOLUTE_TIMEOUT_MS
+        : Math.min(txNowMs + USER_REFRESH_TTL_MS, createdMs + USER_ABSOLUTE_TIMEOUT_MS);
+    const newExpiresAt = new Date(newExpiresMs).toISOString();
+    const newTtlAt = ttlAtFromMs(newExpiresMs);
 
     const replacement: SessionDocument = {
       sessionId: newSid,
@@ -221,28 +325,33 @@ export async function rotateRefreshToken(
       stepUpAt: session.stepUpAt,
       userAgentSummary: reqMeta.userAgentSummary,
       createdAt: session.createdAt,
-      lastSeenAt: nowIso,
+      lastSeenAt: txNowIso,
       expiresAt: newExpiresAt,
+      ttlAt: newTtlAt,
       revokedAt: null,
+      revokedReason: null,
       rotatedAt: null,
       replacedBySessionId: null,
       graceHitCount: 0,
     };
 
     tx.update(sessionRef, {
-      rotatedAt: nowIso,
+      rotatedAt: txNowIso,
       replacedBySessionId: newSid,
       graceHitCount: 0,
     });
     tx.create(deps.db.collection("sessions").doc(newSid), replacement);
+    // M8/M9: Extend session_families.ttlAt on EVERY rotation so family outlives active session
     tx.set(
       familyRef,
       {
         familyId: session.familyId,
         uid: user.uid,
         revokedAt: null,
+        revokedReason: null,
         currentSid: newSid,
-        updatedAt: nowIso,
+        updatedAt: txNowIso,
+        ttlAt: newTtlAt,
       } satisfies SessionFamilyDocument,
       { merge: true },
     );
@@ -262,47 +371,25 @@ export async function rotateRefreshToken(
     return { ok: false, status: 409, code: "REFRESH_IN_PROGRESS" };
   }
 
+  if (decision.kind === "ua_changed") {
+    await drainOrScheduleAuditOutbox(decision.auditOutboxId, deps);
+    return { ok: false, status: 401, code: "UNAUTHORIZED" };
+  }
+
   if (decision.kind === "revoke_family") {
-    const revokedCount = await revokeTokenFamily(decision.familyId, {
-      db: deps.db,
-      now: deps.now,
-    });
-    await appendAuditLog(
-      {
-        eventType: "auth.refresh.replay_detected",
-        actorUid: decision.uid,
-        targetType: "session_family",
-        targetId: decision.familyId,
-        outcome: "denied",
-        ipHash: reqMeta.ipHash,
-        userAgentSummary: reqMeta.userAgentSummary,
-        requestId: reqMeta.requestId,
-        metadata: { reason: decision.reason, revokedCount },
-      },
-      {
+    // Family tombstone is already committed atomically in tx; sweep active sessions best-effort
+    try {
+      await revokeTokenFamily(decision.familyId, {
         db: deps.db,
-        signingPrivateKeyPem: deps.signingPrivateKeyPem,
-        now: () => new Date(deps.now()),
-      },
-    );
-    await appendAuditLog(
-      {
-        eventType: "auth.token_family.revoked",
-        actorUid: decision.uid,
-        targetType: "session_family",
-        targetId: decision.familyId,
-        outcome: "success",
-        ipHash: reqMeta.ipHash,
-        userAgentSummary: reqMeta.userAgentSummary,
-        requestId: reqMeta.requestId,
-        metadata: { reason: decision.reason, revokedCount },
-      },
-      {
-        db: deps.db,
-        signingPrivateKeyPem: deps.signingPrivateKeyPem,
-        now: () => new Date(deps.now()),
-      },
-    );
+        now: deps.now,
+      });
+    } catch (err) {
+      getSecurityLogger().warn(
+        { err, familyId: decision.familyId },
+        "revoke_token_family_sweep_failed",
+      );
+    }
+    await drainOrScheduleAuditOutbox(decision.auditOutboxIds, deps);
     return { ok: false, status: 401, code: "UNAUTHORIZED" };
   }
 

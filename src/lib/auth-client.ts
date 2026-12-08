@@ -1,6 +1,6 @@
 "use client";
 
-const CSRF_COOKIE_NAME = "sd_csrf";
+const CSRF_COOKIE_NAMES = ["__Host-sd_csrf", "sd_csrf"] as const;
 const REFRESH_LOCK_NAME = "sd-auth-refresh";
 const REFRESH_CHANNEL_NAME = "sd-auth-refresh-bc";
 
@@ -9,12 +9,22 @@ export function readCsrfCookie(): string | null {
     return null;
   }
   const entries = document.cookie.split(";");
+  const parsed = new Map<string, string>();
   for (const entry of entries) {
     const idx = entry.indexOf("=");
     if (idx === -1) continue;
     const key = entry.slice(0, idx).trim();
-    if (key === CSRF_COOKIE_NAME) {
-      return decodeURIComponent(entry.slice(idx + 1).trim());
+    const rawVal = entry.slice(idx + 1).trim();
+    try {
+      parsed.set(key, decodeURIComponent(rawVal));
+    } catch {
+      parsed.set(key, rawVal);
+    }
+  }
+  for (const name of CSRF_COOKIE_NAMES) {
+    const value = parsed.get(name);
+    if (value) {
+      return value;
     }
   }
   return null;
@@ -45,13 +55,35 @@ export interface ApiJsonResponse<T = Record<string, unknown>> {
   data: T & { ok?: boolean; code?: string; reasons?: string[] };
 }
 
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+
 export function isSafeClientPath(path: string | undefined): path is string {
   return (
     typeof path === "string" &&
     path.startsWith("/") &&
     !path.startsWith("//") &&
-    !path.includes("\\")
+    !path.startsWith("/@") &&
+    !path.includes("\\") &&
+    !CONTROL_CHAR_RE.test(path)
   );
+}
+
+/**
+ * OPUS-18 / D4: Reads `#token=...` strictly from `window.location.hash` on the client and
+ * immediately scrubs the fragment via `history.replaceState` before any async call.
+ */
+export function extractAndScrubFragmentToken(): string {
+  if (typeof window === "undefined") {
+    return "";
+  }
+  const rawHash = window.location.hash;
+  if (!rawHash || rawHash.length <= 1) {
+    return "";
+  }
+  const params = new URLSearchParams(rawHash.slice(1));
+  const token = (params.get("token") ?? "").trim();
+  window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+  return token;
 }
 
 export function resolveAuthErrorMessage(errors: Record<string, string>, code?: string): string {
@@ -115,13 +147,13 @@ interface RefreshBroadcastMsg {
 
 let lastCrossTabRefreshAt = 0;
 
-async function performSingleRefresh(): Promise<{ ok: boolean; status: number }> {
+async function performSingleRefresh(retryOnCsrf = true): Promise<{ ok: boolean; status: number }> {
   // If another tab just finished refreshing within 2s, reuse the rotated cookies immediately
   if (Date.now() - lastCrossTabRefreshAt < 2_000) {
     return { ok: true, status: 200 };
   }
 
-  const csrf = readCsrfCookie() ?? (await ensureCsrfToken(true));
+  const csrf = (retryOnCsrf ? readCsrfCookie() : null) ?? (await ensureCsrfToken(true));
   const res = await fetch("/api/auth/refresh", {
     method: "POST",
     credentials: "same-origin",
@@ -129,6 +161,10 @@ async function performSingleRefresh(): Promise<{ ok: boolean; status: number }> 
       "X-CSRF-Token": csrf,
     },
   });
+
+  if (res.status === 403 && retryOnCsrf) {
+    return performSingleRefresh(false);
+  }
 
   if (res.status === 409) {
     // Server concurrency grace window <=5s: sibling tab is rotating right now -> wait briefly and consider refreshed

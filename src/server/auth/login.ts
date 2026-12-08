@@ -1,6 +1,8 @@
 import "server-only";
 import crypto from "node:crypto";
-import { appendAuditLog } from "@/server/audit/log";
+import type { Timestamp } from "firebase-admin/firestore";
+import { enqueueAuditOutboxInTransaction } from "@/server/audit/log";
+import { ttlAtFromMs } from "@/server/firebase/admin";
 import {
   verifyDummyPassword,
   verifyPassword,
@@ -19,11 +21,17 @@ import {
   type RequestMeta,
 } from "./helpers";
 import type { UserDocument } from "./session";
-import { type AuthServiceDeps, resolveAuthDeps } from "./types";
+import {
+  type AuthServiceDeps,
+  drainOrScheduleAuditOutbox,
+  recordStandaloneAuditEvent,
+  resolveAuthDeps,
+} from "./types";
 
 export const LOGIN_THROTTLE_MAX_FAILURES = 5;
 const BASE_LOCKOUT_MS = 15 * 60_000;
 const MAX_LOCKOUT_MS = 60 * 60_000;
+const LOGIN_THROTTLE_TTL_MS = 24 * 60 * 60_000;
 const MFA_CHALLENGE_TTL_MS = 5 * 60_000;
 
 interface LoginThrottleDoc {
@@ -32,6 +40,7 @@ interface LoginThrottleDoc {
   lockedUntil: string | null;
   lastFailedAt: string;
   totalHistoricalFailures: number;
+  ttlAt?: Timestamp;
 }
 
 export interface LoginInput {
@@ -64,7 +73,7 @@ export type LoginResult =
       retryAfterSeconds?: number;
     };
 
-function computeSourceThrottleKey(
+export function computeSourceThrottleKey(
   normalizedEmail: string,
   ip64: string,
   ipHmacSecretHex: string,
@@ -85,21 +94,14 @@ export async function loginWithPassword(
   const emailHash = hmacEmail(email, deps.emailHmacSecretHex);
   const sourceKeyHash = computeSourceThrottleKey(email, reqMeta.ip64, deps.ipHmacSecretHex);
 
-  const [ipRl, pairRl, emailRl] = await Promise.all([
-    deps.rateLimiter.consume("loginIp", reqMeta.ip64, ROUTE_RATE_LIMITS.loginIp),
-    deps.rateLimiter.consume("loginEmailIp", sourceKeyHash, ROUTE_RATE_LIMITS.loginEmailIp),
-    deps.rateLimiter.consume("loginEmail", emailHash, ROUTE_RATE_LIMITS.loginEmail),
-  ]);
-  if (!ipRl.allowed || !pairRl.allowed || !emailRl.allowed) {
+  // OPUS-01 / M7: Only attacker-controlled IP bucket runs pre-Turnstile; per-email buckets run AFTER Turnstile
+  const ipRl = await deps.rateLimiter.consume("loginIp", reqMeta.ip64, ROUTE_RATE_LIMITS.loginIp);
+  if (!ipRl.allowed) {
     return {
       ok: false,
       status: 429,
       code: "RATE_LIMITED",
-      retryAfterSeconds: Math.max(
-        ipRl.retryAfterSeconds,
-        pairRl.retryAfterSeconds,
-        emailRl.retryAfterSeconds,
-      ),
+      retryAfterSeconds: ipRl.retryAfterSeconds,
     };
   }
 
@@ -113,6 +115,21 @@ export async function loginWithPassword(
   });
   if (!turnstile.ok) {
     return { ok: false, status: 400, code: "TURNSTILE_FAILED" };
+  }
+
+  // DG-L1: Check per-(email, ip64) bucket and throttle lockout BEFORE consuming victim's global loginEmail quota
+  const pairRl = await deps.rateLimiter.consume(
+    "loginEmailIp",
+    sourceKeyHash,
+    ROUTE_RATE_LIMITS.loginEmailIp,
+  );
+  if (!pairRl.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      code: "RATE_LIMITED",
+      retryAfterSeconds: pairRl.retryAfterSeconds,
+    };
   }
 
   const throttleRef = deps.db.collection("login_throttle").doc(sourceKeyHash);
@@ -133,10 +150,24 @@ export async function loginWithPassword(
     }
   }
 
+  const emailRl = await deps.rateLimiter.consume(
+    "loginEmail",
+    emailHash,
+    ROUTE_RATE_LIMITS.loginEmail,
+  );
+  if (!emailRl.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      code: "RATE_LIMITED",
+      retryAfterSeconds: emailRl.retryAfterSeconds,
+    };
+  }
+
   const recordFailure = async (targetUid: string | null, reason: string) => {
     const failNowMs = deps.now();
     const failIso = new Date(failNowMs).toISOString();
-    await deps.db.runTransaction(async (tx) => {
+    const auditOutboxId = await deps.db.runTransaction(async (tx) => {
       const snap = await tx.get(throttleRef);
       const prev = snap.exists ? (snap.data() as LoginThrottleDoc) : undefined;
       const failedCount = (prev?.failedCount ?? 0) + 1;
@@ -153,28 +184,29 @@ export async function loginWithPassword(
         lockedUntil,
         lastFailedAt: failIso,
         totalHistoricalFailures,
+        ttlAt: ttlAtFromMs(failNowMs + LOGIN_THROTTLE_TTL_MS),
       } satisfies LoginThrottleDoc);
+
+      // ADR-03: Unauthenticated failures MUST pass actorUid: null so selectAuditShard spreads load across all 16 shards
+      return enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "auth.login.failed",
+          actorUid: null,
+          targetType: "auth",
+          targetId: targetUid ?? "anonymous",
+          outcome: "failure",
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          requestId: reqMeta.requestId,
+          metadata: { reason },
+        },
+        failNowMs,
+      );
     });
 
-    // ADR-03: Unauthenticated failures MUST pass actorUid: null so selectAuditShard spreads load across all 16 shards
-    await appendAuditLog(
-      {
-        eventType: "auth.login.failed",
-        actorUid: null,
-        targetType: "auth",
-        targetId: targetUid ?? "anonymous",
-        outcome: "failure",
-        ipHash: reqMeta.ipHash,
-        userAgentSummary: reqMeta.userAgentSummary,
-        requestId: reqMeta.requestId,
-        metadata: { reason },
-      },
-      {
-        db: deps.db,
-        signingPrivateKeyPem: deps.signingPrivateKeyPem,
-        now: () => new Date(deps.now()),
-      },
-    );
+    await drainOrScheduleAuditOutbox(auditOutboxId, deps);
   };
 
   return withConstantTimeFloor(async (): Promise<LoginResult> => {
@@ -206,9 +238,17 @@ export async function loginWithPassword(
       return { ok: false, status: 401, code: "INVALID_CREDENTIALS" };
     }
 
-    // Clear source failure streak after valid password
+    // Clear source failure streak after valid password (ignore concurrent delete from confirmPasswordReset)
     if (throttleSnap.exists) {
-      await throttleRef.update({ failedCount: 0, lockedUntil: null });
+      await throttleRef
+        .update({
+          failedCount: 0,
+          lockedUntil: null,
+          ttlAt: ttlAtFromMs(deps.now() + LOGIN_THROTTLE_TTL_MS),
+        })
+        .catch(() => {
+          // Concurrent password reset may have already deleted login_throttle doc — safe to ignore
+        });
     }
 
     // Mandatory MFA Policy (ASVS 5.0 V6.3.3 L2+L3): never issue full access JWT without MFA
@@ -225,7 +265,7 @@ export async function loginWithPassword(
       );
       const csrfToken = generateCsrfToken(deps.csrfSecretHex, preSid);
 
-      await appendAuditLog(
+      await recordStandaloneAuditEvent(
         {
           eventType: "auth.login.mfa_setup_required",
           actorUid: user.uid,
@@ -236,11 +276,7 @@ export async function loginWithPassword(
           userAgentSummary: reqMeta.userAgentSummary,
           requestId: reqMeta.requestId,
         },
-        {
-          db: deps.db,
-          signingPrivateKeyPem: deps.signingPrivateKeyPem,
-          now: () => new Date(deps.now()),
-        },
+        deps,
       );
 
       return {
@@ -254,6 +290,7 @@ export async function loginWithPassword(
     const challengeToken = generateOpaqueToken(32);
     const challengeHash = hashTokenSha256(challengeToken);
     const issueMs = deps.now();
+    const challengeExpMs = issueMs + MFA_CHALLENGE_TTL_MS;
 
     const passkeySnap = await deps.db
       .collection("passkeys")
@@ -261,37 +298,36 @@ export async function loginWithPassword(
       .limit(1)
       .get();
 
-    await deps.db
-      .collection("mfa_challenges")
-      .doc(challengeHash)
-      .create({
+    const auditOutboxId = await deps.db.runTransaction(async (tx) => {
+      tx.create(deps.db.collection("mfa_challenges").doc(challengeHash), {
         challengeHash,
         uid: user.uid,
         uaHash: reqMeta.uaHash,
         sessionVersion: user.sessionVersion,
         attempts: 0,
-        expiresAt: new Date(issueMs + MFA_CHALLENGE_TTL_MS).toISOString(),
+        expiresAt: new Date(challengeExpMs).toISOString(),
+        ttlAt: ttlAtFromMs(challengeExpMs),
         consumedAt: null,
         createdAt: new Date(issueMs).toISOString(),
       });
+      return enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "auth.login.mfa_challenge_issued",
+          actorUid: user.uid,
+          targetType: "user",
+          targetId: user.uid,
+          outcome: "success",
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          requestId: reqMeta.requestId,
+        },
+        issueMs,
+      );
+    });
 
-    await appendAuditLog(
-      {
-        eventType: "auth.login.mfa_challenge_issued",
-        actorUid: user.uid,
-        targetType: "user",
-        targetId: user.uid,
-        outcome: "success",
-        ipHash: reqMeta.ipHash,
-        userAgentSummary: reqMeta.userAgentSummary,
-        requestId: reqMeta.requestId,
-      },
-      {
-        db: deps.db,
-        signingPrivateKeyPem: deps.signingPrivateKeyPem,
-        now: () => new Date(deps.now()),
-      },
-    );
+    await drainOrScheduleAuditOutbox(auditOutboxId, deps);
 
     return {
       ok: true,

@@ -157,6 +157,36 @@ function buildDomainSigningBytes(hashHex: string, domain: AuditSignatureDomain):
   return Buffer.from(`sentineldesk:audit-${domain}:v1:${hashHex}`, "utf8");
 }
 
+const MAX_PARSED_SIGNING_KEY_CACHE = 16;
+const parsedSigningKeyCache = new Map<
+  string,
+  { privateKey: crypto.KeyObject; keyVersion: string }
+>();
+
+function getOrParseSigningPrivateKey(privateKeyPemRaw: string): {
+  privateKey: crypto.KeyObject;
+  keyVersion: string;
+} {
+  const normalized = normalizePem(privateKeyPemRaw);
+  const cached = parsedSigningKeyCache.get(normalized);
+  if (cached) {
+    return cached;
+  }
+  const privateKey = crypto.createPrivateKey(normalized);
+  assertEcP256Key(privateKey, "Audit private key");
+  const publicKey = crypto.createPublicKey(privateKey);
+  const der = publicKey.export({ type: "spki", format: "der" }) as Buffer;
+  const keyVersion = `ec-p256-${crypto.createHash("sha256").update(der).digest("hex").slice(0, 16)}`;
+
+  // EX-I: Bounded memoization avoids repeated PEM parsing & SPKI DER export on hot signing paths
+  if (parsedSigningKeyCache.size >= MAX_PARSED_SIGNING_KEY_CACHE) {
+    parsedSigningKeyCache.clear();
+  }
+  const entry = { privateKey, keyVersion };
+  parsedSigningKeyCache.set(normalized, entry);
+  return entry;
+}
+
 export function signAuditHash(
   entryHashHex: string,
   privateKeyPemRaw: string,
@@ -165,11 +195,7 @@ export function signAuditHash(
   if (!LOWERCASE_SHA256_HEX_RE.test(entryHashHex)) {
     throw new Error("Audit hash to sign must be a 64-character lowercase SHA-256 hex digest.");
   }
-  const privateKey = crypto.createPrivateKey(normalizePem(privateKeyPemRaw));
-  assertEcP256Key(privateKey, "Audit private key");
-  const publicKey = crypto.createPublicKey(privateKey);
-  const der = publicKey.export({ type: "spki", format: "der" }) as Buffer;
-  const keyVersion = `ec-p256-${crypto.createHash("sha256").update(der).digest("hex").slice(0, 16)}`;
+  const { privateKey, keyVersion } = getOrParseSigningPrivateKey(privateKeyPemRaw);
 
   const sig = crypto.sign("sha256", buildDomainSigningBytes(entryHashHex, domain), privateKey);
   return {

@@ -296,14 +296,20 @@ describe("Mutation-Kill Targeted Branch Coverage (refresh, password-reset, mfa, 
 
     const issueResetToken = async () => {
       ctx.advanceMs(61 * 60_000);
+      let issued = "";
       const req = await requestPasswordReset(
         { email, locale: "en" },
         ctx.makeMeta(`198.51.100.${Math.floor(Math.random() * 200) + 10}`),
-        ctx.deps,
+        {
+          ...ctx.deps,
+          onTokenIssued: (purpose, token) => {
+            if (purpose === "reset_password") issued = token;
+          },
+        },
       );
       expect(req.ok).toBe(true);
-      if (!req.ok || !req.resetToken) throw new Error("expected resetToken");
-      return req.resetToken;
+      if (!req.ok || !issued) throw new Error("expected resetToken");
+      return issued;
     };
 
     // A. Weak password + token deleted before recordResetAttemptFailure tx -> INVALID_OR_EXPIRED_TOKEN

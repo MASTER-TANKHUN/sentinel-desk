@@ -1,9 +1,8 @@
 "use client";
 
 import type { PublicKeyCredentialCreationOptionsJSON } from "@simplewebauthn/browser";
-import { startRegistration } from "@simplewebauthn/browser";
 import { CheckCircle2, KeyRound, QrCode, ShieldAlert } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useRef, useState } from "react";
 import { authPostJson, isSafeClientPath, resolveAuthErrorMessage } from "@/lib/auth-client";
 
 export interface MfaSetupCopy {
@@ -44,6 +43,37 @@ export function MfaSetupForm({
   const [backupCodes, setBackupCodes] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const tabRefs = useRef<Partial<Record<"totp" | "passkey", HTMLButtonElement | null>>>({});
+
+  const SETUP_TABS = ["totp", "passkey"] as const;
+
+  function selectSetupTab(next: "totp" | "passkey", focusTab = false) {
+    setTab(next);
+    setErrorMsg(null);
+    if (focusTab) {
+      tabRefs.current[next]?.focus();
+    }
+  }
+
+  function onTabKeyDown(e: KeyboardEvent<HTMLButtonElement>, currentIdx: number) {
+    let targetIdx: number | null = null;
+    if (e.key === "ArrowRight") {
+      targetIdx = (currentIdx + 1) % SETUP_TABS.length;
+    } else if (e.key === "ArrowLeft") {
+      targetIdx = (currentIdx - 1 + SETUP_TABS.length) % SETUP_TABS.length;
+    } else if (e.key === "Home") {
+      targetIdx = 0;
+    } else if (e.key === "End") {
+      targetIdx = SETUP_TABS.length - 1;
+    }
+    if (targetIdx !== null) {
+      e.preventDefault();
+      const target = SETUP_TABS[targetIdx];
+      if (target) {
+        selectSetupTab(target, true);
+      }
+    }
+  }
 
   const mapError = (c?: string) => resolveAuthErrorMessage(copy.errors, c);
 
@@ -76,15 +106,22 @@ export function MfaSetupForm({
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await authPostJson<{ backupCodes?: string[] }>("/api/auth/mfa/totp/confirm", {
-        setupToken,
-        code: code.trim(),
-      });
-      if (!res.ok || !res.data.backupCodes) {
+      const res = await authPostJson<{ backupCodes?: string[] | null }>(
+        "/api/auth/mfa/totp/confirm",
+        {
+          setupToken,
+          code: code.trim(),
+        },
+      );
+      if (!res.ok) {
         setErrorMsg(mapError(res.data.code));
         return;
       }
-      setBackupCodes(res.data.backupCodes);
+      if (res.data.backupCodes && res.data.backupCodes.length > 0) {
+        setBackupCodes(res.data.backupCodes);
+      } else {
+        window.location.assign(isSafeClientPath(nextPath) ? nextPath : `/${locale}/app`);
+      }
     } catch {
       setErrorMsg(mapError("GENERIC"));
     } finally {
@@ -105,6 +142,7 @@ export function MfaSetupForm({
         setErrorMsg(mapError(optRes.data.code));
         return;
       }
+      const { startRegistration } = await import("@simplewebauthn/browser");
       const attestation = await startRegistration({ optionsJSON: optRes.data.options });
       const verifyRes = await authPostJson<{ backupCodes?: string[] | null }>(
         "/api/auth/passkeys/register/verify",
@@ -159,15 +197,23 @@ export function MfaSetupForm({
 
   return (
     <div className="space-y-4">
-      <div role="tablist" className="grid grid-cols-2 gap-2 rounded-[4px] bg-[var(--paper-2)] p-1">
+      <div
+        role="tablist"
+        aria-label="MFA enrollment methods"
+        className="grid grid-cols-2 gap-2 rounded-[4px] bg-[var(--paper-2)] p-1"
+      >
         <button
+          ref={(el) => {
+            tabRefs.current.totp = el;
+          }}
+          id="mfa-setup-tab-totp"
           type="button"
           role="tab"
           aria-selected={tab === "totp"}
-          onClick={() => {
-            setTab("totp");
-            setErrorMsg(null);
-          }}
+          aria-controls="mfa-setup-panel-totp"
+          tabIndex={tab === "totp" ? 0 : -1}
+          onClick={() => selectSetupTab("totp")}
+          onKeyDown={(e) => onTabKeyDown(e, 0)}
           className={`inline-flex items-center justify-center gap-1.5 rounded-[4px] px-3 py-2 text-xs font-semibold ${
             tab === "totp"
               ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--line-strong)]"
@@ -178,13 +224,17 @@ export function MfaSetupForm({
           <span>{copy.tabTotp}</span>
         </button>
         <button
+          ref={(el) => {
+            tabRefs.current.passkey = el;
+          }}
+          id="mfa-setup-tab-passkey"
           type="button"
           role="tab"
           aria-selected={tab === "passkey"}
-          onClick={() => {
-            setTab("passkey");
-            setErrorMsg(null);
-          }}
+          aria-controls="mfa-setup-panel-passkey"
+          tabIndex={tab === "passkey" ? 0 : -1}
+          onClick={() => selectSetupTab("passkey")}
+          onKeyDown={(e) => onTabKeyDown(e, 1)}
           className={`inline-flex items-center justify-center gap-1.5 rounded-[4px] px-3 py-2 text-xs font-semibold ${
             tab === "passkey"
               ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--line-strong)]"
@@ -206,97 +256,99 @@ export function MfaSetupForm({
         </div>
       ) : null}
 
-      {tab === "totp" ? (
-        !qrSvg ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onStartTotp}
-            className="btn-press inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
-          >
-            <QrCode className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{busy ? copy.working : copy.startTotp}</span>
-          </button>
-        ) : (
-          <form onSubmit={onConfirmTotp} className="space-y-4">
-            <p className="text-sm text-[var(--muted)]">{copy.scanPrompt}</p>
-            <div className="flex justify-center rounded-[4px] border border-[var(--line)] bg-white p-3">
-              {/* eslint-disable @next/next/no-img-element */}
-              {/* biome-ignore lint/performance/noImgElement: Dynamic data:image/svg+xml TOTP QR sandboxes SVG without dangerouslySetInnerHTML */}
-              <img
-                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSvg)}`}
-                alt={copy.qrAlt}
-                width={180}
-                height={180}
-              />
-              {/* eslint-enable @next/next/no-img-element */}
-            </div>
-            {secretBase32 ? (
-              <div className="rounded-[4px] border border-[var(--line)] bg-[var(--paper-2)] p-2.5">
-                <span className="block text-xs text-[var(--muted)]">{copy.manualKeyLabel}</span>
-                <code className="font-mono-data mt-0.5 block text-xs text-[var(--ink)] break-all">
-                  {secretBase32}
-                </code>
+      <div id={`mfa-setup-panel-${tab}`} role="tabpanel" aria-labelledby={`mfa-setup-tab-${tab}`}>
+        {tab === "totp" ? (
+          !qrSvg ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onStartTotp}
+              className="btn-press inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
+            >
+              <QrCode className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{busy ? copy.working : copy.startTotp}</span>
+            </button>
+          ) : (
+            <form onSubmit={onConfirmTotp} className="space-y-4">
+              <p className="text-sm text-[var(--muted)]">{copy.scanPrompt}</p>
+              <div className="flex justify-center rounded-[4px] border border-[var(--line)] bg-white p-3">
+                {/* eslint-disable @next/next/no-img-element */}
+                {/* biome-ignore lint/performance/noImgElement: Dynamic data:image/svg+xml TOTP QR sandboxes SVG without dangerouslySetInnerHTML */}
+                <img
+                  src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSvg)}`}
+                  alt={copy.qrAlt}
+                  width={180}
+                  height={180}
+                />
+                {/* eslint-enable @next/next/no-img-element */}
               </div>
-            ) : null}
+              {secretBase32 ? (
+                <div className="rounded-[4px] border border-[var(--line)] bg-[var(--paper-2)] p-2.5">
+                  <span className="block text-xs text-[var(--muted)]">{copy.manualKeyLabel}</span>
+                  <code className="font-mono-data mt-0.5 block text-xs text-[var(--ink)] break-all">
+                    {secretBase32}
+                  </code>
+                </div>
+              ) : null}
 
+              <div>
+                <label htmlFor="totp-confirm-code" className="block text-sm font-medium">
+                  {copy.confirmCodeLabel}
+                </label>
+                <input
+                  id="totp-confirm-code"
+                  name="code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  required
+                  pattern="\d{6}"
+                  maxLength={6}
+                  placeholder="123456"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  className="font-mono-data mt-1 w-full rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="btn-press inline-flex w-full items-center justify-center rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
+              >
+                {busy ? copy.working : copy.confirmTotp}
+              </button>
+            </form>
+          )
+        ) : (
+          <form onSubmit={onRegisterPasskey} className="space-y-4">
             <div>
-              <label htmlFor="totp-confirm-code" className="block text-sm font-medium">
-                {copy.confirmCodeLabel}
+              <label htmlFor="passkey-label" className="block text-sm font-medium">
+                {copy.passkeyNameLabel}
               </label>
               <input
-                id="totp-confirm-code"
-                name="code"
+                id="passkey-label"
+                name="passkeyName"
                 type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
                 required
-                pattern="\d{6}"
-                maxLength={6}
-                placeholder="123456"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                className="font-mono-data mt-1 w-full rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                maxLength={64}
+                placeholder={copy.passkeyNamePlaceholder}
+                value={passkeyName}
+                onChange={(e) => setPasskeyName(e.target.value)}
+                className="mt-1 w-full rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
               />
             </div>
-
             <button
               type="submit"
               disabled={busy}
-              className="btn-press inline-flex w-full items-center justify-center rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
+              className="btn-press inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
             >
-              {busy ? copy.working : copy.confirmTotp}
+              <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{busy ? copy.working : copy.registerPasskey}</span>
             </button>
           </form>
-        )
-      ) : (
-        <form onSubmit={onRegisterPasskey} className="space-y-4">
-          <div>
-            <label htmlFor="passkey-label" className="block text-sm font-medium">
-              {copy.passkeyNameLabel}
-            </label>
-            <input
-              id="passkey-label"
-              name="passkeyName"
-              type="text"
-              required
-              maxLength={64}
-              placeholder={copy.passkeyNamePlaceholder}
-              value={passkeyName}
-              onChange={(e) => setPasskeyName(e.target.value)}
-              className="mt-1 w-full rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={busy}
-            className="btn-press inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
-          >
-            <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{busy ? copy.working : copy.registerPasskey}</span>
-          </button>
-        </form>
-      )}
+        )}
+      </div>
     </div>
   );
 }

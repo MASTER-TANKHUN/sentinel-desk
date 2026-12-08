@@ -4,8 +4,11 @@ import { applySessionCookies } from "@/server/auth/cookies";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import { verifyMfaChallenge } from "@/server/auth/mfa";
 import {
+  getRouteAuthDeps,
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
+  scheduleOutboxDispatch,
   verifyPreAuthRouteCsrf,
 } from "@/server/auth/route-guard";
 
@@ -28,15 +31,10 @@ export async function POST(request: NextRequest) {
     }
 
     const reqMeta = getRouteRequestMeta(request);
-    const result = await verifyMfaChallenge(body.data, reqMeta);
+    const result = await verifyMfaChallenge(body.data, reqMeta, getRouteAuthDeps());
     if (!result.ok) {
-      const headers: HeadersInit = result.retryAfterSeconds
-        ? { "Retry-After": String(result.retryAfterSeconds) }
-        : {};
-      return NextResponse.json(
-        { ok: false, code: result.code },
-        { status: result.status, headers },
-      );
+      scheduleOutboxDispatch(result.alertOutboxId);
+      return jsonAuthError(result);
     }
 
     const response = NextResponse.json({

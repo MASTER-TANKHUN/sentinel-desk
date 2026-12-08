@@ -9,6 +9,7 @@ import {
   COOKIE_NAMES,
   clearAllAuthCookies,
   clearWebAuthnChallengeCookie,
+  SECURE_COOKIE_NAMES,
   shouldUseSecureCookies,
   signWebAuthnChallengeCookie,
   verifyWebAuthnChallengeCookie,
@@ -132,8 +133,10 @@ describe("auth cookies and helpers (ADR-02 / ASVS 5.0 V3 & V7)", () => {
     );
     expect(hashTokenSha256("abc")).toMatch(/^[0-9a-f]{64}$/);
 
-    const formatted = formatRefreshCookieValue("sid-1", "secret-val");
-    expect(parseRefreshCookieValue(formatted)).toEqual({ sid: "sid-1", secret: "secret-val" });
+    const validSid = "sid_00000000-0000-4000-8000-000000000001";
+    const validSecret = "S".repeat(43);
+    const formatted = formatRefreshCookieValue(validSid, validSecret);
+    expect(parseRefreshCookieValue(formatted)).toEqual({ sid: validSid, secret: validSecret });
     expect(parseRefreshCookieValue("no-dot")).toBeNull();
     expect(parseRefreshCookieValue(".empty-sid")).toBeNull();
     expect(parseRefreshCookieValue("sid.")).toBeNull();
@@ -406,31 +409,31 @@ describe("session engine (ADR-02 / ASVS 5.0 V7 & V8)", () => {
       { accessToken: "acc-tok", refreshCookieValue: "sid.sec", csrfToken: "csrf-tok" },
       prodEnv,
     );
-    expect(res1.cookies.get(COOKIE_NAMES.access)?.httpOnly).toBe(true);
-    expect(res1.cookies.get(COOKIE_NAMES.access)?.secure).toBe(true);
-    expect(res1.cookies.get(COOKIE_NAMES.access)?.sameSite).toBe("strict");
-    expect(res1.cookies.get(COOKIE_NAMES.refresh)?.path).toBe("/api/auth");
-    expect(res1.cookies.get(COOKIE_NAMES.csrf)?.httpOnly).toBe(false);
-    expect(res1.cookies.get(COOKIE_NAMES.mfaSetup)?.maxAge).toBe(0);
+    expect(res1.cookies.get(SECURE_COOKIE_NAMES.access)?.httpOnly).toBe(true);
+    expect(res1.cookies.get(SECURE_COOKIE_NAMES.access)?.secure).toBe(true);
+    expect(res1.cookies.get(SECURE_COOKIE_NAMES.access)?.sameSite).toBe("strict");
+    expect(res1.cookies.get(SECURE_COOKIE_NAMES.refresh)?.path).toBe("/api/auth");
+    expect(res1.cookies.get(SECURE_COOKIE_NAMES.csrf)?.httpOnly).toBe(false);
+    expect(res1.cookies.get(SECURE_COOKIE_NAMES.mfaSetup)?.maxAge).toBe(0);
 
     const res2 = NextResponse.json({ ok: true });
     applyMfaSetupCookie(res2, "mfa-tok", "csrf-mfa", prodEnv);
-    expect(res2.cookies.get(COOKIE_NAMES.mfaSetup)?.value).toBe("mfa-tok");
-    expect(res2.cookies.get(COOKIE_NAMES.csrf)?.value).toBe("csrf-mfa");
+    expect(res2.cookies.get(SECURE_COOKIE_NAMES.mfaSetup)?.value).toBe("mfa-tok");
+    expect(res2.cookies.get(SECURE_COOKIE_NAMES.csrf)?.value).toBe("csrf-mfa");
 
     applyCsrfCookie(res2, "csrf-2", prodEnv);
-    expect(res2.cookies.get(COOKIE_NAMES.csrf)?.value).toBe("csrf-2");
+    expect(res2.cookies.get(SECURE_COOKIE_NAMES.csrf)?.value).toBe("csrf-2");
 
     applyWebAuthnChallengeCookie(res2, "ch.sig", prodEnv);
-    expect(res2.cookies.get(COOKIE_NAMES.webauthnChallenge)?.path).toBe("/api/auth");
+    expect(res2.cookies.get(SECURE_COOKIE_NAMES.webauthnChallenge)?.path).toBe("/api/auth");
     clearWebAuthnChallengeCookie(res2, prodEnv);
-    expect(res2.cookies.get(COOKIE_NAMES.webauthnChallenge)?.maxAge).toBe(0);
+    expect(res2.cookies.get(SECURE_COOKIE_NAMES.webauthnChallenge)?.maxAge).toBe(0);
 
     clearAllAuthCookies(res2, prodEnv);
-    expect(res2.cookies.get(COOKIE_NAMES.access)?.maxAge).toBe(0);
-    expect(res2.cookies.get(COOKIE_NAMES.refresh)?.maxAge).toBe(0);
-    expect(res2.cookies.get(COOKIE_NAMES.mfaSetup)?.maxAge).toBe(0);
-    expect(res2.cookies.get(COOKIE_NAMES.csrf)?.maxAge).toBe(0);
+    expect(res2.cookies.get(SECURE_COOKIE_NAMES.access)?.maxAge).toBe(0);
+    expect(res2.cookies.get(SECURE_COOKIE_NAMES.refresh)?.maxAge).toBe(0);
+    expect(res2.cookies.get(SECURE_COOKIE_NAMES.mfaSetup)?.maxAge).toBe(0);
+    expect(res2.cookies.get(SECURE_COOKIE_NAMES.csrf)?.maxAge).toBe(0);
 
     expect(() => signWebAuthnChallengeCookie("bad id!", WEBAUTHN_CH_KEY)).toThrow(/challengeId/);
     expect(verifyWebAuthnChallengeCookie("a.b.c", WEBAUTHN_CH_KEY)).toBeNull();
@@ -536,5 +539,103 @@ describe("session engine (ADR-02 / ASVS 5.0 V7 & V8)", () => {
         { db, jwtSecretHex: JWT_SECRET, now: () => after6m },
       ),
     ).rejects.toThrow(/UNAUTHORIZED/);
+  });
+
+  it("B2 M8: emits __Host-/__Secure- cookie prefixes in secure mode, rejects slash/non-UUID refresh sids (X-02), fails closed on missing family (EX-B), and skips rotated docs on revoke (SD-08)", async () => {
+    const prodEnv = { NODE_ENV: "production", LOCAL_PENTEST_MODE: "false" };
+    const localDevEnv = {
+      NODE_ENV: "development",
+      ALLOW_INSECURE_LOCAL_COOKIES: "true",
+    };
+
+    const prodRes = NextResponse.json({ ok: true });
+    applySessionCookies(
+      prodRes,
+      { accessToken: "acc", refreshCookieValue: "sid.sec", csrfToken: "csrf" },
+      prodEnv,
+    );
+    expect(prodRes.cookies.get("__Host-sd_access")?.value).toBe("acc");
+    expect(prodRes.cookies.get("__Host-sd_access")?.secure).toBe(true);
+    expect(prodRes.cookies.get("__Host-sd_csrf")?.value).toBe("csrf");
+    expect(prodRes.cookies.get("__Host-sd_mfa_setup")?.maxAge).toBe(0);
+    expect(prodRes.cookies.get("__Secure-sd_refresh")?.value).toBe("sid.sec");
+    expect(prodRes.cookies.get("__Secure-sd_refresh")?.path).toBe("/api/auth");
+
+    const devRes = NextResponse.json({ ok: true });
+    applySessionCookies(
+      devRes,
+      { accessToken: "acc", refreshCookieValue: "sid.sec", csrfToken: "csrf" },
+      localDevEnv,
+    );
+    expect(devRes.cookies.get("sd_access")?.value).toBe("acc");
+    expect(devRes.cookies.get("sd_refresh")?.value).toBe("sid.sec");
+
+    // X-02: strict sid + secret format validation blocks Firestore path traversal & 500s
+    expect(parseRefreshCookieValue("a/b.secretvalue")).toBeNull();
+    expect(parseRefreshCookieValue("a/b/c.secretvalue")).toBeNull();
+    expect(parseRefreshCookieValue(".. .secretvalue")).toBeNull();
+    expect(
+      parseRefreshCookieValue(`sid_00000000-0000-4000-8000-000000000001.${"A".repeat(43)}`),
+    ).toEqual({
+      sid: "sid_00000000-0000-4000-8000-000000000001",
+      secret: "A".repeat(43),
+    });
+
+    // EX-B: missing session_families doc MUST fail closed
+    const fake = new FakeFirestore();
+    const db = fake.asFirestore();
+    const nowMs = 1_760_000_000_000;
+    const uaHash = computeUaHash("Mozilla/5.0 (Windows NT 10.0) Chrome/130.0", UA_KEY);
+    await db.collection("users").doc("uid-alice").set(makeUserDoc());
+    const issued = await createSessionRecord(
+      {
+        uid: "uid-alice",
+        role: "user",
+        sessionVersion: 1,
+        uaHash,
+        ipHash: "a".repeat(64),
+        userAgentSummary: "Chrome / Windows",
+        mfaMethod: "totp",
+      },
+      {
+        db,
+        jwtSecretHex: JWT_SECRET,
+        csrfSecretHex: CSRF_SECRET,
+        refreshMacKey: REFRESH_MAC_KEY,
+        now: () => nowMs,
+      },
+    );
+    fake.store.get("session_families")?.delete(issued.familyId);
+    await expect(
+      requireSessionCore(
+        { accessToken: issued.accessToken, currentUaHash: uaHash },
+        { db, jwtSecretHex: JWT_SECRET, now: () => nowMs },
+      ),
+    ).rejects.toThrow(/UNAUTHORIZED/);
+
+    // SD-08: revokeTokenFamily skips already-rotated historical session docs
+    await db
+      .collection("session_families")
+      .doc(issued.familyId)
+      .set({
+        familyId: issued.familyId,
+        uid: "uid-alice",
+        revokedAt: null,
+        currentSid: issued.sid,
+        updatedAt: new Date(nowMs).toISOString(),
+      });
+    const oldRotatedSid = "sid_00000000-0000-4000-8000-000000000099";
+    await db
+      .collection("sessions")
+      .doc(oldRotatedSid)
+      .set({
+        ...fake.store.get("sessions")?.get(issued.sid),
+        sessionId: oldRotatedSid,
+        rotatedAt: new Date(nowMs - 60_000).toISOString(),
+        revokedAt: null,
+      });
+    const revokedCount = await revokeTokenFamily(issued.familyId, { db, now: () => nowMs });
+    expect(revokedCount).toBe(1);
+    expect(fake.store.get("sessions")?.get(oldRotatedSid)?.revokedAt).toBeNull();
   });
 });

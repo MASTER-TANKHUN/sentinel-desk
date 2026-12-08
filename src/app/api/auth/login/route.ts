@@ -4,8 +4,10 @@ import { applyMfaSetupCookie, clearStaleAuthCookiesForMfaVerify } from "@/server
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import { loginWithPassword } from "@/server/auth/login";
 import {
+  getRouteAuthDeps,
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
   verifyPreAuthRouteCsrf,
 } from "@/server/auth/route-guard";
 import { sanitizeRedirectPath } from "@/server/security/redirect";
@@ -13,7 +15,7 @@ import { sanitizeRedirectPath } from "@/server/security/redirect";
 const loginSchema = z
   .object({
     email: z.string().email().max(254),
-    password: z.string().min(1).max(128),
+    password: z.string().min(1).max(512),
     locale: z.enum(["en", "th"]).optional(),
     turnstileToken: z.string().max(2048).optional(),
     next: z.string().max(2048).optional(),
@@ -38,16 +40,11 @@ export async function POST(request: NextRequest) {
         turnstileToken: body.data.turnstileToken,
       },
       reqMeta,
+      getRouteAuthDeps(),
     );
 
     if (!result.ok) {
-      const headers: HeadersInit = result.retryAfterSeconds
-        ? { "Retry-After": String(result.retryAfterSeconds) }
-        : {};
-      return NextResponse.json(
-        { ok: false, code: result.code },
-        { status: result.status, headers },
-      );
+      return jsonAuthError(result);
     }
 
     const fallbackDest = `/${body.data.locale ?? "en"}/app`;

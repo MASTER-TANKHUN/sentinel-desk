@@ -1,8 +1,12 @@
 "use client";
 
 import { CheckCircle2, MailCheck } from "lucide-react";
-import { useState } from "react";
-import { authPostJson } from "@/lib/auth-client";
+import { useEffect, useState } from "react";
+import {
+  authPostJson,
+  extractAndScrubFragmentToken,
+  resolveAuthErrorMessage,
+} from "@/lib/auth-client";
 
 export interface VerifyEmailCopy {
   submit: string;
@@ -14,18 +18,22 @@ export interface VerifyEmailCopy {
   errors: Record<string, string>;
 }
 
-export function VerifyEmailForm({
-  locale,
-  token,
-  copy,
-}: {
-  locale: "en" | "th";
-  token: string;
-  copy: VerifyEmailCopy;
-}) {
+export function VerifyEmailForm({ locale, copy }: { locale: "en" | "th"; copy: VerifyEmailCopy }) {
+  const [token, setToken] = useState("");
+  const [mounted, setMounted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [verified, setVerified] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const extracted = extractAndScrubFragmentToken();
+    setToken((prev) => extracted || prev);
+    setMounted(true);
+  }, []);
+
+  if (!mounted) {
+    return null;
+  }
 
   if (!token) {
     return (
@@ -52,8 +60,7 @@ export function VerifyEmailForm({
     try {
       const res = await authPostJson("/api/auth/verify-email", { token });
       if (!res.ok) {
-        const code = res.data.code;
-        setErrorMsg((code && copy.errors[code]) || copy.errors.GENERIC || "Request failed");
+        setErrorMsg(resolveAuthErrorMessage(copy.errors, res.data.code));
         return;
       }
       setVerified(true);

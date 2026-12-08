@@ -19,30 +19,38 @@ vi.mock("next/headers", () => ({
   })),
 }));
 
-vi.mock("@/server/firebase/admin", () => ({
-  getAdminDb: () => {
-    if (!mocks.fake) {
-      throw new Error("FakeFirestore not initialized");
-    }
-    return mocks.fake.asFirestore();
-  },
-}));
+vi.mock("@/server/firebase/admin", async () => {
+  const { Timestamp } = await import("firebase-admin/firestore");
+  return {
+    getAdminDb: () => {
+      if (!mocks.fake) {
+        throw new Error("FakeFirestore not initialized");
+      }
+      return mocks.fake.asFirestore();
+    },
+    ttlAtFromMs: (ms: number) => Timestamp.fromMillis(ms),
+  };
+});
 
 const ENV_JWT_SECRET = "aa".repeat(32);
 const ENV_CSRF_SECRET = "bb".repeat(32);
 const ENV_MASTER_HEX = "cc".repeat(32);
 const ENV_SALT_HEX = "dd".repeat(32);
 
-vi.mock("@/env", () => ({
-  getServerEnv: () => ({
-    JWT_ACCESS_SECRET: ENV_JWT_SECRET,
-    CSRF_SECRET: ENV_CSRF_SECRET,
-    APP_MASTER_KEY: ENV_MASTER_HEX,
-    HKDF_SALT: ENV_SALT_HEX,
-  }),
-}));
+vi.mock("@/env", async () => {
+  const actual = await vi.importActual<typeof import("@/env")>("@/env");
+  return {
+    ...actual,
+    getServerEnv: () => ({
+      JWT_ACCESS_SECRET: ENV_JWT_SECRET,
+      CSRF_SECRET: ENV_CSRF_SECRET,
+      APP_MASTER_KEY: ENV_MASTER_HEX,
+      HKDF_SALT: ENV_SALT_HEX,
+    }),
+  };
+});
 
-import { COOKIE_NAMES } from "@/server/auth/cookies";
+import { getCookieNames, shouldUseSecureCookies } from "@/server/auth/cookies";
 import { computeUaHash } from "@/server/auth/helpers";
 import {
   AuthError,
@@ -140,7 +148,8 @@ describe("Next.js RSC session wrappers & revokeAllUserSessions edge cases", () =
       },
     );
 
-    mocks.cookieMap.set(COOKIE_NAMES.access, created.accessToken);
+    const activeCookies = getCookieNames(shouldUseSecureCookies());
+    mocks.cookieMap.set(activeCookies.access, created.accessToken);
     const s = await requireSession();
     expect(s.uid).toBe("u_admin_rsc");
     expect(s.role).toBe("admin");
@@ -177,7 +186,7 @@ describe("Next.js RSC session wrappers & revokeAllUserSessions edge cases", () =
         now: () => nowMs,
       },
     );
-    mocks.cookieMap.set(COOKIE_NAMES.access, emptyUaSession.accessToken);
+    mocks.cookieMap.set(activeCookies.access, emptyUaSession.accessToken);
     expect((await requireSession()).sid).toBe(emptyUaSession.sid);
     expect((await requireAdminSession()).sid).toBe(emptyUaSession.sid);
 
@@ -187,7 +196,7 @@ describe("Next.js RSC session wrappers & revokeAllUserSessions edge cases", () =
       { uid: pendingUser.uid, sid: "setup_sid_1", sessionVersion: 1, uaHash },
       ENV_JWT_SECRET,
     );
-    mocks.cookieMap.set(COOKIE_NAMES.mfaSetup, setupToken);
+    mocks.cookieMap.set(activeCookies.mfaSetup, setupToken);
     mocks.headerMap.set("user-agent", ua);
     const setupRes = await requireMfaSetupSession();
     expect(setupRes.uid).toBe("u_mfa_rsc");
@@ -199,7 +208,7 @@ describe("Next.js RSC session wrappers & revokeAllUserSessions edge cases", () =
       { uid: pendingUser.uid, sid: "setup_sid_2", sessionVersion: 1, uaHash: emptyUaHash },
       ENV_JWT_SECRET,
     );
-    mocks.cookieMap.set(COOKIE_NAMES.mfaSetup, emptySetupToken);
+    mocks.cookieMap.set(activeCookies.mfaSetup, emptySetupToken);
     expect((await requireMfaSetupSession()).uid).toBe("u_mfa_rsc");
   });
 

@@ -2,8 +2,10 @@ import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import {
+  getRouteAuthDeps,
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
   scheduleOutboxDispatch,
   verifyPreAuthRouteCsrf,
 } from "@/server/auth/route-guard";
@@ -12,7 +14,7 @@ import { signupUser } from "@/server/auth/signup";
 const signupSchema = z
   .object({
     email: z.string().email().max(254),
-    password: z.string().min(1).max(128),
+    password: z.string().min(1).max(512),
     displayName: z.string().trim().min(1).max(80),
     locale: z.enum(["en", "th"]).default("en"),
     turnstileToken: z.string().max(2048).optional(),
@@ -30,16 +32,10 @@ export async function POST(request: NextRequest) {
     }
 
     const reqMeta = getRouteRequestMeta(request);
-    const result = await signupUser(body.data, reqMeta);
+    const result = await signupUser(body.data, reqMeta, getRouteAuthDeps());
 
     if (!result.ok) {
-      const headers: HeadersInit = result.retryAfterSeconds
-        ? { "Retry-After": String(result.retryAfterSeconds) }
-        : {};
-      return NextResponse.json(
-        { ok: false, code: result.code, reasons: result.reasons },
-        { status: result.status, headers },
-      );
+      return jsonAuthError(result);
     }
 
     scheduleOutboxDispatch(result.outboxId);

@@ -117,13 +117,16 @@ test.describe("Phase 2 Auth E2E: Signup, Mandatory MFA, FIDO2 Passkey Virtual Au
     await page.click('button[type="submit"]');
     await expect(page.getByText("Check your inbox")).toBeVisible();
 
-    // 2. Read durable local outbox (no HTTP backdoor!) and verify email
+    // 2. Read durable local outbox (no HTTP backdoor!) and verify email via #token= fragment (OPUS-18)
     const verifyMail = await waitForOutboxEntry(
       (e) => e.template === "verify_email" && e.toEmail === email,
     );
     const verifyUrl = (verifyMail.payload as { verifyUrl: string }).verifyUrl;
+    expect(verifyUrl).toContain("#token=");
     const verifyRes = await page.goto(verifyUrl, { waitUntil: "networkidle" });
     expect(verifyRes?.headers()["referrer-policy"]).toBe("no-referrer");
+    // D4: Fragment token MUST be scrubbed immediately from URL bar via history.replaceState
+    expect(page.url()).not.toContain("#token=");
     await page.click('button:has-text("Verify email")');
     await expect(page.getByText("Email verified")).toBeVisible();
 
@@ -134,18 +137,33 @@ test.describe("Phase 2 Auth E2E: Signup, Mandatory MFA, FIDO2 Passkey Virtual Au
     await page.click('button[type="submit"]');
     await page.waitForURL("**/en/auth/mfa-setup**");
 
-    // Pre-MFA escalation check: attempting /en/app with only sd_mfa_setup MUST redirect to login!
+    // Pre-MFA escalation check: attempting /en/app with only sd_mfa_setup MUST bounce through resume -> login!
     await page.goto("/en/app", { waitUntil: "networkidle" });
+    await page.waitForURL("**/en/auth/login**");
     expect(page.url()).toContain("/en/auth/login");
 
-    // Return to /en/auth/mfa-setup and enroll FIDO2 Passkey via Virtual Authenticator
+    // Return to /en/auth/mfa-setup, verify OPUS-17 WAI-ARIA APG Tabs keyboard navigation + 0 Axe violations
     await page.goto("/en/auth/mfa-setup", { waitUntil: "networkidle" });
-    await page.click('button:has-text("Passkey (FIDO2)")');
+    const mfaSetupAxe = await new AxeBuilder({ page }).analyze();
+    expect(
+      mfaSetupAxe.violations.filter((v) => v.impact === "critical" || v.impact === "serious"),
+    ).toEqual([]);
+    const totpTab = page.locator("#mfa-setup-tab-totp");
+    await totpTab.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("#mfa-setup-tab-passkey")).toBeFocused();
+    await expect(page.locator("#mfa-setup-panel-passkey")).toBeVisible();
     await page.click('button:has-text("Register Passkey")');
 
     // ADR-02: Passkey enrollment issues 10 80-bit backup codes to prevent Last-Admin deadlock
     await expect(page.getByText("Store your 10 single-use backup codes")).toBeVisible();
     await page.click('a:has-text("Enter workspace")');
+    await page.waitForURL("**/en/app");
+    await expect(page.getByText(email)).toBeVisible();
+
+    // 3b. OPUS-07 Auto-Refresh Resume UX: expire sd_access cookie -> /en/app silently refreshes via /en/auth/resume!
+    await context.clearCookies({ name: "sd_access" });
+    await page.goto("/en/app", { waitUntil: "networkidle" });
     await page.waitForURL("**/en/app");
     await expect(page.getByText(email)).toBeVisible();
 
@@ -184,8 +202,10 @@ test.describe("Phase 2 Auth E2E: Signup, Mandatory MFA, FIDO2 Passkey Virtual Au
       (e) => e.template === "reset_password" && e.toEmail === email,
     );
     const resetUrl = (resetMail.payload as { resetUrl: string }).resetUrl;
+    expect(resetUrl).toContain("#token=");
     const resetPageRes = await page.goto(resetUrl, { waitUntil: "networkidle" });
     expect(resetPageRes?.headers()["referrer-policy"]).toBe("no-referrer");
+    expect(page.url()).not.toContain("#token=");
 
     // Reusing initial password rejected (5-password history)
     await page.fill("#reset-password", initialPassword);

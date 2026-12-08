@@ -1,7 +1,13 @@
 import "server-only";
-import { appendAuditLog } from "@/server/audit/log";
-import { enqueueEmailInTransaction, type MailLocale } from "@/server/mail/outbox";
+import { enqueueAuditOutboxInTransaction } from "@/server/audit/log";
+import { ttlAtFromMs } from "@/server/firebase/admin";
+import {
+  enqueuePreparedEmailInTransaction,
+  type MailLocale,
+  prepareEncryptedEmail,
+} from "@/server/mail/outbox";
 import { hashPassword, verifyPassword, withConstantTimeFloor } from "@/server/security/argon2";
+import { getSecurityLogger } from "@/server/security/logger";
 import {
   type PasswordPolicyViolation,
   validatePasswordPolicy,
@@ -15,8 +21,9 @@ import {
   normalizeEmail,
   type RequestMeta,
 } from "./helpers";
+import { computeSourceThrottleKey } from "./login";
 import { revokeAllUserSessions, type UserDocument } from "./session";
-import { type AuthServiceDeps, resolveAuthDeps } from "./types";
+import { type AuthServiceDeps, drainOrScheduleAuditOutbox, resolveAuthDeps } from "./types";
 
 const RESET_TOKEN_TTL_MS = 30 * 60_000;
 const RESET_TOKEN_MAX_ATTEMPTS = 5;
@@ -42,8 +49,6 @@ export type RequestPasswordResetResult =
       ok: true;
       code: "CHECK_YOUR_EMAIL";
       outboxId: string | null;
-      /** Internal-only for unit/integration tests; NEVER expose over HTTP */
-      resetToken?: string;
     }
   | {
       ok: false;
@@ -106,15 +111,32 @@ export async function requestPasswordReset(
 
     const { uid } = indexSnap.data() as { uid: string };
     const userRef = deps.db.collection("users").doc(uid);
+    const preUserSnap = await userRef.get();
+    if (!preUserSnap.exists) {
+      return { ok: true, code: "CHECK_YOUR_EMAIL", outboxId: null };
+    }
+    const preUser = preUserSnap.data() as UserDocument;
+    if (preUser.status !== "active") {
+      return { ok: true, code: "CHECK_YOUR_EMAIL", outboxId: null };
+    }
 
     const resetToken = generateOpaqueToken(32);
     const tokenHash = hashTokenSha256(resetToken);
     const nowMs = deps.now();
     const nowIso = new Date(nowMs).toISOString();
-    const resetUrl = `${deps.appBaseUrl}/${input.locale}/auth/reset-password?token=${encodeURIComponent(resetToken)}`;
+    const resetExpiresMs = nowMs + RESET_TOKEN_TTL_MS;
+    const resetUrl = `${deps.appBaseUrl}/${input.locale}/auth/reset-password#token=${encodeURIComponent(resetToken)}`;
+
+    // OPUS-20 / B3.6: Pre-encrypt outbox payload BEFORE opening Firestore transaction
+    const preparedResetEmail = await prepareEncryptedEmail(deps.kms, {
+      toEmail: preUser.email,
+      template: "reset_password",
+      locale: input.locale,
+      payload: { resetUrl, displayName: preUser.displayName },
+    });
 
     // P2-11: Atomic O(1) stale-token invalidation via users.activeResetTokenHash inside runTransaction
-    const outboxId = await deps.db.runTransaction(async (tx) => {
+    const txOut = await deps.db.runTransaction(async (tx) => {
       const userSnap = await tx.get(userRef);
       if (!userSnap.exists) {
         return null;
@@ -139,7 +161,8 @@ export async function requestPasswordReset(
         uid,
         purpose: "reset_password",
         attempts: 0,
-        expiresAt: new Date(nowMs + RESET_TOKEN_TTL_MS).toISOString(),
+        expiresAt: new Date(resetExpiresMs).toISOString(),
+        ttlAt: ttlAtFromMs(resetExpiresMs),
         usedAt: null,
         invalidatedAt: null,
         createdAt: nowIso,
@@ -150,41 +173,36 @@ export async function requestPasswordReset(
         updatedAt: nowIso,
       });
 
-      return enqueueEmailInTransaction(tx, deps.db, deps.kms, {
-        toEmail: user.email,
-        template: "reset_password",
-        locale: input.locale,
-        payload: { resetUrl, displayName: user.displayName },
-      });
+      const outboxId = enqueuePreparedEmailInTransaction(tx, deps.db, preparedResetEmail, nowMs);
+      const auditOutboxId = enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "auth.password.reset_requested",
+          actorUid: uid,
+          targetType: "user",
+          targetId: uid,
+          outcome: "success",
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          requestId: reqMeta.requestId,
+        },
+        nowMs,
+      );
+      return { outboxId, auditOutboxId };
     });
 
-    if (!outboxId) {
+    if (!txOut) {
       return { ok: true, code: "CHECK_YOUR_EMAIL", outboxId: null };
     }
 
-    await appendAuditLog(
-      {
-        eventType: "auth.password.reset_requested",
-        actorUid: uid,
-        targetType: "user",
-        targetId: uid,
-        outcome: "success",
-        ipHash: reqMeta.ipHash,
-        userAgentSummary: reqMeta.userAgentSummary,
-        requestId: reqMeta.requestId,
-      },
-      {
-        db: deps.db,
-        signingPrivateKeyPem: deps.signingPrivateKeyPem,
-        now: () => new Date(deps.now()),
-      },
-    );
+    await drainOrScheduleAuditOutbox(txOut.auditOutboxId, deps);
+    deps.onTokenIssued?.("reset_password", resetToken);
 
     return {
       ok: true,
       code: "CHECK_YOUR_EMAIL",
-      outboxId,
-      resetToken,
+      outboxId: txOut.outboxId,
     };
   }, deps.constantTimeFloorMs);
 }
@@ -314,11 +332,29 @@ export async function confirmPasswordReset(
   }
 
   const newPasswordHash = await hashPassword(input.newPassword);
+  const preparedAlertEmail = await prepareEncryptedEmail(deps.kms, {
+    toEmail: user.email,
+    template: "password_changed_alert",
+    locale: user.locale ?? "en",
+    payload: { displayName: user.displayName },
+  });
   const commitMs = deps.now();
   const commitIso = new Date(commitMs).toISOString();
+  const emailHash = hmacEmail(user.email, deps.emailHmacSecretHex);
+  const emailIndexRef = deps.db.collection("email_index").doc(emailHash);
+  const throttleKeyHash = computeSourceThrottleKey(
+    normalizeEmail(user.email),
+    reqMeta.ip64,
+    deps.ipHmacSecretHex,
+  );
+  const throttleRef = deps.db.collection("login_throttle").doc(throttleKeyHash);
 
   const txResult = await deps.db.runTransaction(async (tx) => {
-    const [freshTokenSnap, freshUserSnap] = await Promise.all([tx.get(tokenRef), tx.get(userRef)]);
+    const [freshTokenSnap, freshUserSnap, emailIndexSnap] = await Promise.all([
+      tx.get(tokenRef),
+      tx.get(userRef),
+      tx.get(emailIndexRef),
+    ]);
     if (!freshTokenSnap.exists || !freshUserSnap.exists) {
       return null;
     }
@@ -352,22 +388,51 @@ export async function confirmPasswordReset(
     ).slice(0, PASSWORD_HISTORY_LIMIT);
 
     tx.update(tokenRef, { usedAt: commitIso });
+    // X-03 / M10b: Completing password reset proves mailbox control -> mark account emailVerified
     tx.update(userRef, {
       passwordHash: newPasswordHash,
       passwordHistory: nextHistory,
+      emailVerified: true,
       sessionVersion: (freshUser.sessionVersion ?? 1) + 1,
       activeResetTokenHash: null,
       updatedAt: commitIso,
     });
+    if (
+      emailIndexSnap.exists &&
+      (emailIndexSnap.data() as { uid?: string }).uid === freshUser.uid
+    ) {
+      tx.update(emailIndexRef, {
+        status: "active",
+        pendingExpiresAt: null,
+        updatedAt: commitIso,
+      });
+    }
+    // EX-N: Clear requester's (email, ip64) login throttle so immediate post-reset login succeeds
+    tx.delete(throttleRef);
 
-    const alertOutboxId = await enqueueEmailInTransaction(tx, deps.db, deps.kms, {
-      toEmail: freshUser.email,
-      template: "password_changed_alert",
-      locale: freshUser.locale ?? "en",
-      payload: { displayName: freshUser.displayName },
-    });
+    const alertOutboxId = enqueuePreparedEmailInTransaction(
+      tx,
+      deps.db,
+      preparedAlertEmail,
+      commitMs,
+    );
+    const auditOutboxId = enqueueAuditOutboxInTransaction(
+      tx,
+      deps.db,
+      {
+        eventType: "auth.password.reset",
+        actorUid: freshUser.uid,
+        targetType: "user",
+        targetId: freshUser.uid,
+        outcome: "success",
+        ipHash: reqMeta.ipHash,
+        userAgentSummary: reqMeta.userAgentSummary,
+        requestId: reqMeta.requestId,
+      },
+      commitMs,
+    );
 
-    return { uid: freshUser.uid, alertOutboxId };
+    return { uid: freshUser.uid, alertOutboxId, auditOutboxId };
   });
 
   if (!txResult) {
@@ -375,29 +440,20 @@ export async function confirmPasswordReset(
   }
 
   // Sweep session & session_family docs across every device (sessionVersion already bumped atomically in tx)
-  await revokeAllUserSessions(txResult.uid, {
-    db: deps.db,
-    now: deps.now,
-    bumpSessionVersion: false,
-  });
-
-  await appendAuditLog(
-    {
-      eventType: "auth.password.reset",
-      actorUid: txResult.uid,
-      targetType: "user",
-      targetId: txResult.uid,
-      outcome: "success",
-      ipHash: reqMeta.ipHash,
-      userAgentSummary: reqMeta.userAgentSummary,
-      requestId: reqMeta.requestId,
-    },
-    {
+  try {
+    await revokeAllUserSessions(txResult.uid, {
       db: deps.db,
-      signingPrivateKeyPem: deps.signingPrivateKeyPem,
-      now: () => new Date(deps.now()),
-    },
-  );
+      now: deps.now,
+      bumpSessionVersion: false,
+    });
+  } catch (err) {
+    getSecurityLogger().warn(
+      { err, uid: txResult.uid },
+      "post_reset_session_sweep_failed_session_version_bumped",
+    );
+  }
+
+  await drainOrScheduleAuditOutbox(txResult.auditOutboxId, deps);
 
   return { ok: true, uid: txResult.uid, alertOutboxId: txResult.alertOutboxId };
 }

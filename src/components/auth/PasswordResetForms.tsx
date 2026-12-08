@@ -2,8 +2,12 @@
 
 import type { TurnstileInstance } from "@marsidev/react-turnstile";
 import { CheckCircle2, KeyRound, MailCheck } from "lucide-react";
-import { type FormEvent, useRef, useState } from "react";
-import { authPostJson, resolveAuthErrorMessage } from "@/lib/auth-client";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  authPostJson,
+  extractAndScrubFragmentToken,
+  resolveAuthErrorMessage,
+} from "@/lib/auth-client";
 import { TurnstileField } from "./TurnstileField";
 
 export interface ForgotFormCopy {
@@ -146,19 +150,23 @@ export interface ResetFormCopy {
   errors: Record<string, string>;
 }
 
-export function ResetPasswordForm({
-  locale,
-  token,
-  copy,
-}: {
-  locale: "en" | "th";
-  token: string;
-  copy: ResetFormCopy;
-}) {
+export function ResetPasswordForm({ locale, copy }: { locale: "en" | "th"; copy: ResetFormCopy }) {
+  const [token, setToken] = useState("");
+  const [mounted, setMounted] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const extracted = extractAndScrubFragmentToken();
+    setToken((prev) => extracted || prev);
+    setMounted(true);
+  }, []);
+
+  if (!mounted) {
+    return null;
+  }
 
   if (!token) {
     return (
@@ -237,7 +245,7 @@ export function ResetPasswordForm({
             type="password"
             required
             minLength={12}
-            maxLength={128}
+            maxLength={512}
             autoComplete="new-password"
             aria-describedby="reset-password-hint"
             value={newPassword}

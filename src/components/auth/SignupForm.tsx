@@ -141,7 +141,7 @@ export function SignupForm({
             type="password"
             required
             minLength={12}
-            maxLength={128}
+            maxLength={512}
             autoComplete="new-password"
             aria-describedby="signup-password-hint"
             value={password}

@@ -7,6 +7,7 @@ const keys = [
   "CSRF_SECRET",
   "IP_HMAC_SECRET",
   "EMAIL_HMAC_SECRET",
+  "CRON_SECRET",
 ] as const;
 
 console.log("# SentinelDesk — Generated 256-bit CSPRNG Secrets (paste into .env.local)");

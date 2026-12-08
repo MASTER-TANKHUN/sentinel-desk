@@ -2,8 +2,10 @@ import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import {
+  getRouteAuthDeps,
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
   verifyPreAuthRouteCsrf,
 } from "@/server/auth/route-guard";
 import { verifyEmailToken } from "@/server/auth/signup";
@@ -25,15 +27,9 @@ export async function POST(request: NextRequest) {
     }
 
     const reqMeta = getRouteRequestMeta(request);
-    const result = await verifyEmailToken(body.data.token, reqMeta);
+    const result = await verifyEmailToken(body.data.token, reqMeta, getRouteAuthDeps());
     if (!result.ok) {
-      const headers: HeadersInit = result.retryAfterSeconds
-        ? { "Retry-After": String(result.retryAfterSeconds) }
-        : {};
-      return NextResponse.json(
-        { ok: false, code: result.code },
-        { status: result.status, headers },
-      );
+      return jsonAuthError(result);
     }
 
     return NextResponse.json({ ok: true, code: "EMAIL_VERIFIED" });

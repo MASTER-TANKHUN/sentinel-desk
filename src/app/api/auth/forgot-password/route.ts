@@ -3,8 +3,10 @@ import { z } from "zod";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import { requestPasswordReset } from "@/server/auth/password-reset";
 import {
+  getRouteAuthDeps,
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
   scheduleOutboxDispatch,
   verifyPreAuthRouteCsrf,
 } from "@/server/auth/route-guard";
@@ -28,15 +30,9 @@ export async function POST(request: NextRequest) {
     }
 
     const reqMeta = getRouteRequestMeta(request);
-    const result = await requestPasswordReset(body.data, reqMeta);
+    const result = await requestPasswordReset(body.data, reqMeta, getRouteAuthDeps());
     if (!result.ok) {
-      const headers: HeadersInit = result.retryAfterSeconds
-        ? { "Retry-After": String(result.retryAfterSeconds) }
-        : {};
-      return NextResponse.json(
-        { ok: false, code: result.code },
-        { status: result.status, headers },
-      );
+      return jsonAuthError(result);
     }
 
     scheduleOutboxDispatch(result.outboxId);

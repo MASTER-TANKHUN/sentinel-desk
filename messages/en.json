@@ -101,6 +101,12 @@
       "requestNewLink": "Request a new reset link",
       "goLogin": "Sign in with new password"
     },
+    "resume": {
+      "title": "Restoring your session",
+      "subtitle": "Checking your device refresh credential before opening the workspace.",
+      "status": "Refreshing session credentials...",
+      "fallbackLink": "Continue to sign in instead"
+    },
     "errors": {
       "INVALID_CREDENTIALS": "Invalid email or password, or the account is not yet verified.",
       "RATE_LIMITED": "Too many attempts. Wait before trying again.",

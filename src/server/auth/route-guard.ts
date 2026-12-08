@@ -1,10 +1,11 @@
 import "server-only";
 import { after, type NextRequest, NextResponse } from "next/server";
-import { getServerEnv } from "@/env";
+import { getServerEnv, isRealProductionRuntime } from "@/env";
+import { drainAuditOutboxEntry } from "@/server/audit/log";
 import { dispatchOutboxEntry } from "@/server/mail/outbox";
 import { verifyCsrfRequest } from "@/server/security/csrf";
 import { getSecurityLogger } from "@/server/security/logger";
-import { COOKIE_NAMES } from "./cookies";
+import { getAuthCookieValue } from "./cookies";
 import { extractRequestMeta, type RequestMeta } from "./helpers";
 import {
   AuthError,
@@ -20,7 +21,7 @@ export function verifyRouteCsrf(
   requireJsonContentType = true,
 ): NextResponse | null {
   const env = getServerEnv();
-  const cookieToken = request.cookies.get(COOKIE_NAMES.csrf)?.value;
+  const cookieToken = getAuthCookieValue(request.cookies, "csrf");
   const check = verifyCsrfRequest({
     method: request.method,
     headers: request.headers,
@@ -53,7 +54,7 @@ export async function verifyPreAuthRouteCsrf(
   }
 
   const reqMeta = getRouteRequestMeta(request);
-  const accessCookie = request.cookies.get(COOKIE_NAMES.access)?.value;
+  const accessCookie = getAuthCookieValue(request.cookies, "access");
   if (accessCookie) {
     try {
       const session = await requireSessionCore({
@@ -67,7 +68,7 @@ export async function verifyPreAuthRouteCsrf(
     }
   }
 
-  const refreshCookie = request.cookies.get(COOKIE_NAMES.refresh)?.value;
+  const refreshCookie = getAuthCookieValue(request.cookies, "refresh");
   if (refreshCookie) {
     const verifiedRefresh = await verifyRefreshCookieForSessionBinding({
       rawRefreshCookie: refreshCookie,
@@ -79,7 +80,7 @@ export async function verifyPreAuthRouteCsrf(
     }
   }
 
-  const mfaSetupCookie = request.cookies.get(COOKIE_NAMES.mfaSetup)?.value;
+  const mfaSetupCookie = getAuthCookieValue(request.cookies, "mfaSetup");
   if (mfaSetupCookie) {
     try {
       const setup = await requireMfaSetupSessionCore({
@@ -100,11 +101,12 @@ export interface EnrollmentActor {
   email: string;
   displayName: string;
   sid: string;
+  sessionVersion: number;
   isMfaSetupFlow: boolean;
 }
 
 /**
- * Resolves the authenticated actor for MFA / Passkey enrollment routes (`P2-01`, `P2-02`, `P2-03`).
+ * Resolves the authenticated actor for MFA / Passkey enrollment routes (`P2-01`, `P2-02`, `P2-03`, `SD-11`).
  * - Fails closed (`401`) if `sd_access` and `sd_mfa_setup` coexist (shared-browser collision).
  * - Requires fresh step-up (`assertStepUpFresh`) on active-session (`sd_access`) changes.
  * - Rejects `sd_mfa_setup` once `user.mfaEnabled === true` (via `requireMfaSetupSessionCore`).
@@ -113,8 +115,8 @@ export async function resolveEnrollmentActor(
   request: NextRequest,
   uaHash: string,
 ): Promise<EnrollmentActor> {
-  const accessCookie = request.cookies.get(COOKIE_NAMES.access)?.value;
-  const setupCookie = request.cookies.get(COOKIE_NAMES.mfaSetup)?.value;
+  const accessCookie = getAuthCookieValue(request.cookies, "access");
+  const setupCookie = getAuthCookieValue(request.cookies, "mfaSetup");
 
   if (accessCookie && setupCookie) {
     throw new AuthError("UNAUTHORIZED", 401);
@@ -131,6 +133,7 @@ export async function resolveEnrollmentActor(
       email: session.email,
       displayName: session.displayName,
       sid: session.sid,
+      sessionVersion: session.sessionVersion,
       isMfaSetupFlow: false,
     };
   }
@@ -145,6 +148,7 @@ export async function resolveEnrollmentActor(
       email: setup.email,
       displayName: setup.displayName,
       sid: setup.sid,
+      sessionVersion: setup.sessionVersion,
       isMfaSetupFlow: true,
     };
   }
@@ -156,7 +160,7 @@ export function getRouteRequestMeta(request: NextRequest): RequestMeta {
   const env = getServerEnv();
   let socketIp: string | undefined;
   if (env.TRUST_PROXY_MODE === "none") {
-    if (env.LOCAL_PENTEST_MODE === "true" || env.NODE_ENV !== "production") {
+    if (!isRealProductionRuntime(env)) {
       socketIp = "127.0.0.1";
     }
   } else if (env.TRUST_PROXY_MODE === "whitelist") {
@@ -179,6 +183,42 @@ export function scheduleOutboxDispatch(outboxId: string | null | undefined): voi
   after(async () => {
     await dispatchOutboxEntry(outboxId);
   });
+}
+
+export function scheduleAuditOutboxDispatch(outboxId: string | null | undefined): void {
+  if (!outboxId) {
+    return;
+  }
+  after(async () => {
+    try {
+      await drainAuditOutboxEntry(outboxId);
+    } catch (err) {
+      getSecurityLogger().warn({ err, outboxId }, "audit_outbox_after_drain_deferred");
+    }
+  });
+}
+
+export function getRouteAuthDeps(): { scheduleAuditDrain: (outboxId: string) => void } {
+  return { scheduleAuditDrain: scheduleAuditOutboxDispatch };
+}
+
+/**
+ * CQ-2: Standardized JSON error response builder attaching `Retry-After` whenever provided.
+ */
+export function jsonAuthError(result: {
+  status: number;
+  code: string;
+  retryAfterSeconds?: number;
+  reasons?: unknown;
+}): NextResponse {
+  const headers: HeadersInit = result.retryAfterSeconds
+    ? { "Retry-After": String(result.retryAfterSeconds) }
+    : {};
+  const body: Record<string, unknown> = { ok: false, code: result.code };
+  if (result.reasons !== undefined) {
+    body.reasons = result.reasons;
+  }
+  return NextResponse.json(body, { status: result.status, headers });
 }
 
 export function handleAuthRouteError(err: unknown, route: string): NextResponse {

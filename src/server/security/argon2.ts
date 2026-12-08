@@ -4,7 +4,8 @@ import { hash, verify } from "@node-rs/argon2";
 // Numeric constant for Argon2id (avoids TS 7 isolatedModules ambient const enum issue)
 const ARGON2ID = 2 as const;
 
-export const ARGON2_MAX_PASSWORD_BYTES = 128;
+// EX-E / D7: 512 UTF-8 bytes accommodates >= 64-grapheme Thai passphrases with combining marks
+export const ARGON2_MAX_PASSWORD_BYTES = 512;
 
 export const ARGON2_OWASP_OPTIONS = {
   algorithm: ARGON2ID,

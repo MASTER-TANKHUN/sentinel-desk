@@ -56,5 +56,65 @@ jobs:
       - name: Firestore & Storage Security Rules Tests (100% Client Deny)
         run: pnpm test:rules
 
+      - name: Real Firestore Emulator Integration Tests
+        run: pnpm test:integration
+
       - name: Production Build & Client Bundle Leak + Budget Scan
         run: pnpm build && pnpm scan:bundle
+
+  e2e:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 26 LTS
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "26.x"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11
+
+      - name: Setup Temurin OpenJDK 21 LTS (for Firestore Emulator)
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Generate ephemeral CI local secrets & audit keys
+        run: |
+          pnpm gen:secrets > .env.local
+          pnpm gen:audit-keys >> .env.local
+          cat >> .env.local << 'EOF'
+          NODE_ENV=production
+          LOCAL_PENTEST_MODE=true
+          APP_BASE_URL=http://127.0.0.1:3000
+          WEBAUTHN_RP_ID=localhost
+          WEBAUTHN_RP_NAME=SentinelDesk
+          FIREBASE_PROJECT_ID=sentineldesk-local
+          FIRESTORE_EMULATOR_HOST=127.0.0.1:8085
+          KMS_PROVIDER=local
+          RATE_LIMIT_BACKEND=local
+          MAILER_PROVIDER=local-outbox
+          EMAIL_FROM=security@sentineldesk.local
+          TRUST_PROXY_MODE=none
+          ALLOW_INSECURE_LOCAL_COOKIES=true
+          EOF
+
+      - name: Build production app
+        run: pnpm build
+
+      - name: Playwright E2E + Axe WCAG AA against Real Firestore Emulator
+        run: pnpm exec firebase emulators:exec --only firestore "pnpm test:e2e"

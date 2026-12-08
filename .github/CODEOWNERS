@@ -1,6 +1,8 @@
 # Security-critical files require human owner sign-off (prevent silent gate weakening)
 /firestore.rules @MASTER-TANKHUN
 /storage.rules @MASTER-TANKHUN
+/firestore.indexes.json @MASTER-TANKHUN
+/vercel.json @MASTER-TANKHUN
 /tests/rules/ @MASTER-TANKHUN
 /tests/e2e/ @MASTER-TANKHUN
 /src/env.ts @MASTER-TANKHUN
@@ -8,8 +10,16 @@
 /src/proxy.ts @MASTER-TANKHUN
 /src/server/security/ @MASTER-TANKHUN
 /src/server/auth/ @MASTER-TANKHUN
+/src/server/audit/ @MASTER-TANKHUN
+/src/server/mail/ @MASTER-TANKHUN
+/src/server/firebase/ @MASTER-TANKHUN
+/src/server/internal/ @MASTER-TANKHUN
+/src/app/api/ @MASTER-TANKHUN
 /next.config.ts @MASTER-TANKHUN
 /biome.json @MASTER-TANKHUN
 /eslint.config.mjs @MASTER-TANKHUN
-/.github/workflows/ci.yml @MASTER-TANKHUN
+/stryker.config.mjs @MASTER-TANKHUN
+/vitest*.config.ts @MASTER-TANKHUN
+/playwright.config.ts @MASTER-TANKHUN
+/.github/ @MASTER-TANKHUN
 /scripts/scan-client-bundle.ts @MASTER-TANKHUN

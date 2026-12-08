@@ -5,7 +5,7 @@ import path from "node:path";
 import type { Firestore, Transaction } from "firebase-admin/firestore";
 import { Resend } from "resend";
 import { getServerEnv } from "@/env";
-import { getAdminDb } from "@/server/firebase/admin";
+import { getAdminDb, ttlAtFromMs } from "@/server/firebase/admin";
 import {
   buildOutboxAad,
   decryptEnvelope,
@@ -21,7 +21,8 @@ export type AuthEmailTemplate =
   | "verify_email"
   | "reset_password"
   | "password_changed_alert"
-  | "mfa_changed_alert";
+  | "mfa_changed_alert"
+  | "mfa_locked_alert";
 
 export type MailLocale = "en" | "th";
 
@@ -105,8 +106,8 @@ export function renderAuthEmailTemplate(
       case "verify_email":
         return {
           subject: "SentinelDesk — ยืนยันอีเมลสำหรับบัญชีของคุณ",
-          html: `<p>สวัสดี ${safeName}</p><p>กรุณายืนยันอีเมลภายใน 24 ชั่วโมงผ่านลิงก์ด้านล่าง:</p><p><a href="${safeUrl}">${safeUrl}</a></p>`,
-          text: `สวัสดี ${payload.displayName ?? "Operator"}\nยืนยันอีเมลของคุณ: ${rawUrl}`,
+          html: `<p>สวัสดี ${safeName}</p><p>กรุณายืนยันอีเมลภายใน 24 ชั่วโมงผ่านลิงก์ด้านล่าง:</p><p><a href="${safeUrl}">${safeUrl}</a></p><p>หากคุณไม่ได้สมัครบัญชีนี้ สามารถละเว้นอีเมลนี้ได้อย่างปลอดภัย</p>`,
+          text: `สวัสดี ${payload.displayName ?? "Operator"}\nยืนยันอีเมลของคุณ: ${rawUrl}\nหากคุณไม่ได้สมัครบัญชีนี้ สามารถละเว้นอีเมลนี้ได้อย่างปลอดภัย`,
         };
       case "reset_password":
         return {
@@ -126,6 +127,12 @@ export function renderAuthEmailTemplate(
           html: `<p>สวัสดี ${safeName}</p><p>มีการเปลี่ยนแปลงการตั้งค่าการยืนยันตัวตนหลายปัจจัยบนบัญชีของคุณ</p>`,
           text: `มีการเปลี่ยนแปลงการตั้งค่าการยืนยันตัวตนหลายปัจจัยบนบัญชี SentinelDesk ของคุณ`,
         };
+      case "mfa_locked_alert":
+        return {
+          subject: "SentinelDesk — แจ้งเตือนความปลอดภัย: บัญชีถูกล็อกการยืนยัน MFA ชั่วคราว",
+          html: `<p>สวัสดี ${safeName}</p><p>พบความพยายามใส่รหัส MFA ผิดซ้ำหลายครั้ง ระบบจึงล็อกการยืนยัน MFA ชั่วคราว หากไม่ใช่คุณ โปรดรีเซ็ตรหัสผ่านทันที</p>`,
+          text: `พบความพยายามใส่รหัส MFA ผิดซ้ำหลายครั้งบนบัญชี SentinelDesk ระบบจึงล็อกการยืนยัน MFA ชั่วคราว หากไม่ใช่คุณ โปรดรีเซ็ตรหัสผ่านทันที`,
+        };
     }
   }
 
@@ -133,8 +140,8 @@ export function renderAuthEmailTemplate(
     case "verify_email":
       return {
         subject: "SentinelDesk — Verify your email address",
-        html: `<p>Hello ${safeName},</p><p>Confirm your email within 24 hours using the link below:</p><p><a href="${safeUrl}">${safeUrl}</a></p>`,
-        text: `Hello ${payload.displayName ?? "Operator"}, verify your email: ${rawUrl}`,
+        html: `<p>Hello ${safeName},</p><p>Confirm your email within 24 hours using the link below:</p><p><a href="${safeUrl}">${safeUrl}</a></p><p>If you did not create this account, you can safely ignore this email.</p>`,
+        text: `Hello ${payload.displayName ?? "Operator"}, verify your email: ${rawUrl}\nIf you did not create this account, you can safely ignore this email.`,
       };
     case "reset_password":
       return {
@@ -154,15 +161,32 @@ export function renderAuthEmailTemplate(
         html: `<p>Hello ${safeName},</p><p>Your multi-factor authentication configuration was updated.</p>`,
         text: `Your SentinelDesk multi-factor authentication configuration was updated.`,
       };
+    case "mfa_locked_alert":
+      return {
+        subject: "SentinelDesk — Security alert: MFA temporarily locked",
+        html: `<p>Hello ${safeName},</p><p>Multiple failed multi-factor verification attempts triggered a temporary MFA lockout on your account. If this was not you, reset your password immediately.</p>`,
+        text: `Multiple failed MFA verification attempts triggered a temporary MFA lockout on your SentinelDesk account. If this was not you, reset your password immediately.`,
+      };
   }
 }
 
-export async function enqueueEmailInTransaction(
-  tx: Transaction,
-  db: Firestore,
+export const OUTBOX_RETENTION_MS = 30 * 24 * 60 * 60_000;
+
+export interface PreparedEncryptedEmail {
+  outboxId: string;
+  toEmail: string;
+  template: AuthEmailTemplate;
+  payloadEnc: EnvelopeCiphertext;
+}
+
+/**
+ * OPUS-20 / B3.6: Encrypts the outbox payload via KMS BEFORE opening a Firestore transaction
+ * so transaction contention retries never trigger duplicate Cloud KMS network calls.
+ */
+export async function prepareEncryptedEmail(
   kms: KmsProvider,
   input: EnqueueEmailInput,
-): Promise<string> {
+): Promise<PreparedEncryptedEmail> {
   const outboxId = `mail_${crypto.randomUUID()}`;
   const aad = buildOutboxAad(outboxId);
   const payloadEnc = await encryptEnvelope(
@@ -170,19 +194,43 @@ export async function enqueueEmailInTransaction(
     aad,
     kms,
   );
-
-  tx.create(db.collection("email_outbox").doc(outboxId), {
+  return {
     outboxId,
     toEmail: input.toEmail,
     template: input.template,
     payloadEnc,
+  };
+}
+
+export function enqueuePreparedEmailInTransaction(
+  tx: Transaction,
+  db: Firestore,
+  prepared: PreparedEncryptedEmail,
+  nowMs = Date.now(),
+): string {
+  tx.create(db.collection("email_outbox").doc(prepared.outboxId), {
+    outboxId: prepared.outboxId,
+    toEmail: prepared.toEmail,
+    template: prepared.template,
+    payloadEnc: prepared.payloadEnc,
     status: "pending",
     leaseUntil: null,
     attempts: 0,
-    createdAt: new Date().toISOString(),
+    createdAt: new Date(nowMs).toISOString(),
+    ttlAt: ttlAtFromMs(nowMs + OUTBOX_RETENTION_MS),
   });
+  return prepared.outboxId;
+}
 
-  return outboxId;
+export async function enqueueEmailInTransaction(
+  tx: Transaction,
+  db: Firestore,
+  kms: KmsProvider,
+  input: EnqueueEmailInput,
+  nowMs = Date.now(),
+): Promise<string> {
+  const prepared = await prepareEncryptedEmail(kms, input);
+  return enqueuePreparedEmailInTransaction(tx, db, prepared, nowMs);
 }
 
 interface OutboxDoc {
@@ -258,7 +306,12 @@ export async function dispatchOutboxEntry(
       }
     }
     if ((data.attempts ?? 0) >= MAX_OUTBOX_ATTEMPTS) {
-      tx.update(docRef, { status: "dead_letter", leaseUntil: null });
+      tx.update(docRef, {
+        status: "dead_letter",
+        leaseUntil: null,
+        payloadEnc: null,
+        ttlAt: ttlAtFromMs(nowMs + OUTBOX_RETENTION_MS),
+      });
       return { kind: "dead_letter" };
     }
 
@@ -302,25 +355,47 @@ export async function dispatchOutboxEntry(
       createdAt: data.createdAt,
     });
 
-    // Scrub sensitive encrypted verify/reset URLs once delivery completes
+    // Scrub sensitive encrypted verify/reset URLs once delivery completes and refresh 30d TTL
+    const sentNowMs = (deps.now ?? (() => Date.now()))();
     await docRef.update({
       status: "sent",
-      sentAt: new Date((deps.now ?? (() => Date.now()))()).toISOString(),
+      sentAt: new Date(sentNowMs).toISOString(),
       leaseUntil: null,
       payloadEnc: null,
+      ttlAt: ttlAtFromMs(sentNowMs + OUTBOX_RETENTION_MS),
     });
     return { status: "sent" };
   } catch (err) {
     const isTerminal = claim.attemptNumber >= MAX_OUTBOX_ATTEMPTS;
+    const failNowMs = (deps.now ?? (() => Date.now()))();
     getSecurityLogger().error(
       { err, outboxId, attempts: claim.attemptNumber, terminal: isTerminal },
       "outbox dispatch failed",
     );
-    await docRef.update({
-      status: isTerminal ? "dead_letter" : "failed",
-      leaseUntil: null,
-    });
-    return { status: isTerminal ? "dead_letter" : "failed" };
+    // DG-Low-4: Guard late-worker failure update inside a transaction so an expired-lease worker
+    // never reverts a row already delivered by another worker back from "sent" to "failed".
+    const finalStatus = await db.runTransaction(
+      async (tx): Promise<"sent" | "failed" | "dead_letter"> => {
+        const snap = await tx.get(docRef);
+        if (!snap.exists) {
+          return isTerminal ? "dead_letter" : "failed";
+        }
+        const curr = snap.data() as OutboxDoc;
+        if (curr.status === "sent") {
+          return "sent";
+        }
+        const nextStatus = isTerminal ? "dead_letter" : "failed";
+        tx.update(docRef, {
+          status: nextStatus,
+          leaseUntil: null,
+          ...(isTerminal
+            ? { payloadEnc: null, ttlAt: ttlAtFromMs(failNowMs + OUTBOX_RETENTION_MS) }
+            : {}),
+        });
+        return nextStatus;
+      },
+    );
+    return { status: finalStatus };
   }
 }
 
@@ -330,10 +405,11 @@ export async function sweepPendingOutbox(
   const db = deps.db ?? getAdminDb();
   const batchSize = deps.batchSize ?? 25;
 
-  // Uses declared composite index [status ASC, createdAt ASC]; dead_letter entries never starve sweep
+  // OPUS-02 / M9: Include "sending" so rows stranded by a crashed worker after lease expiry are recovered;
+  // dispatchOutboxEntry's transactional lease check skips still-active leases safely.
   const snap = await db
     .collection("email_outbox")
-    .where("status", "in", ["pending", "failed"])
+    .where("status", "in", ["pending", "failed", "sending"])
     .orderBy("createdAt", "asc")
     .limit(batchSize)
     .get();

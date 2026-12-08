@@ -11,17 +11,18 @@ const config = {
   vitest: {
     configFile: "vitest.stryker.config.ts",
   },
-  incremental: true,
-  incrementalFile: "reports/mutation/stryker-incremental.json",
+  // OPUS-16: Disable incremental caching so gate runs never carry stale mutant scores forward
+  incremental: false,
   // TypeScript 7.0.2 (native tsgo) has no JS ts.parseConfigFileTextToJson API;
   // Vitest resolves paths via vitest.config.ts, so skip Stryker's tsconfig rewriter.
   tsconfigFile: "tsconfig.stryker-none.json",
   mutate: [
-    "src/server/security/**/*.ts",
-    "src/server/auth/**/*.ts",
+    "src/server/**/*.ts",
+    "src/proxy.ts",
+    "src/env.ts",
     "!src/server/security/runtime.ts",
-    "!src/server/auth/route-guard.ts",
-    "!src/server/auth/types.ts",
+    "!src/server/security/data/**/*.ts",
+    "!src/server/firebase/admin.ts",
     "!src/server/**/*.d.ts",
   ],
   ignorePatterns: [
@@ -31,6 +32,8 @@ const config = {
     "reports",
     "playwright-report",
     "test-results",
+    "Review",
+    "corpus",
   ],
   reporters: ["clear-text", "progress", "json"],
   thresholds: {
@@ -39,7 +42,7 @@ const config = {
     break: 80,
   },
   concurrency: 4,
-  timeoutMS: 4000,
+  timeoutMS: 3000,
   timeoutFactor: 1.5,
   maxTestRunnerReuse: 15,
   tempDirName: ".stryker-tmp",

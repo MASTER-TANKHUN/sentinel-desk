@@ -100,6 +100,7 @@ export async function verifyAccessToken(
     typ: ACCESS_TOKEN_TYP,
     requiredClaims: ["exp", "iat", "sub"],
     maxTokenAge: ACCESS_TOKEN_TTL_SECONDS,
+    clockTolerance: 2,
   });
 
   if (payload.type !== "access") {
@@ -167,6 +168,7 @@ export async function verifyMfaSetupToken(
     typ: MFA_SETUP_TOKEN_TYP,
     requiredClaims: ["exp", "iat", "sub"],
     maxTokenAge: MFA_SETUP_TOKEN_TTL_SECONDS,
+    clockTolerance: 2,
   });
 
   if (payload.type !== "mfa_setup") {

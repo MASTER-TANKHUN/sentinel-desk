@@ -40,6 +40,9 @@ export function formatRefreshCookieValue(sid: string, secret: string): string {
   return `${sid}.${secret}`;
 }
 
+const SAFE_REFRESH_SID_RE = /^sid_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_REFRESH_SECRET_RE = /^[A-Za-z0-9_-]{32,128}$/;
+
 export function parseRefreshCookieValue(
   raw: string | undefined,
 ): { sid: string; secret: string } | null {
@@ -52,15 +55,37 @@ export function parseRefreshCookieValue(
   }
   const sid = raw.slice(0, dotIdx);
   const secret = raw.slice(dotIdx + 1);
-  if (sid.length > 128 || secret.length > 256) {
+  // X-02 / M10e: Strict sid & secret charset prevents Firestore documentPath traversal / 500s
+  if (!SAFE_REFRESH_SID_RE.test(sid) || !SAFE_REFRESH_SECRET_RE.test(secret)) {
     return null;
   }
   return { sid, secret };
 }
 
+/**
+ * F-04 / M8 (D1=C): Normalizes User-Agent to stable browser family + OS + form-factor
+ * so routine browser auto-updates (e.g. Chrome 130 -> 131) never invalidate live sessions.
+ */
+export function normalizeUaFamily(userAgent: string): string {
+  const summary = summarizeUserAgent(userAgent);
+  if (summary === "Unknown Client") {
+    return "unknown";
+  }
+  if (summary === "CLI / Automated") {
+    return "cli";
+  }
+  const lower = userAgent.toLowerCase();
+  const isMobile =
+    lower.includes("mobile") ||
+    lower.includes("android") ||
+    lower.includes("iphone") ||
+    lower.includes("ipad");
+  return `${summary} / ${isMobile ? "mobile" : "desktop"}`;
+}
+
 export function computeUaHash(userAgent: string, uaKey: Buffer): string {
-  const normalized = (userAgent.trim() || "unknown").slice(0, 512);
-  return hmacHex(uaKey, `ua:v1:${normalized}`);
+  const family = normalizeUaFamily(userAgent);
+  return hmacHex(uaKey, `ua:v2:${family}`);
 }
 
 export function summarizeUserAgent(userAgent: string): string {
@@ -130,7 +155,8 @@ export function extractRequestMeta(
   });
   const ip64 = normalizeIpForRateLimit(clientIp);
   const ipHmacSecret = config?.ipHmacSecretHex ?? env?.IP_HMAC_SECRET ?? "";
-  const ipHash = hashIp(ip64, ipHmacSecret);
+  // OPUS-10: Pass raw clientIp (not already-/64 ip64) so IPv6 clients preserve distinct /64 hashes
+  const ipHash = hashIp(clientIp, ipHmacSecret);
 
   const rawUa = headers.get("user-agent") ?? "";
   const uaKey = config?.uaKey ?? deriveServerPurposeKey(HKDF_PURPOSES.UA_HMAC);

@@ -36,6 +36,20 @@ export function normalizePem(raw: string): string {
   return raw.replace(/\\n/g, "\n").trim();
 }
 
+/**
+ * CQ-4: Single canonical predicate distinguishing real production / Vercel hosted runtimes
+ * from local dev/test or explicit loopback `LOCAL_PENTEST_MODE=true`.
+ */
+export function isRealProductionRuntime(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const isVercel = env.VERCEL === "1" || Boolean(env.VERCEL_ENV);
+  if (isVercel) {
+    return true;
+  }
+  return env.NODE_ENV === "production" && env.LOCAL_PENTEST_MODE !== "true";
+}
+
 export function validateServerCryptoMaterials(input: {
   APP_MASTER_KEY: string;
   HKDF_SALT: string;
@@ -43,6 +57,7 @@ export function validateServerCryptoMaterials(input: {
   CSRF_SECRET: string;
   IP_HMAC_SECRET: string;
   EMAIL_HMAC_SECRET: string;
+  CRON_SECRET?: string;
   AUDIT_SIGNING_PRIVATE_KEY_PEM: string;
   AUDIT_SIGNING_PUBLIC_KEY_PEM: string;
 }): void {
@@ -53,18 +68,21 @@ export function validateServerCryptoMaterials(input: {
     input.CSRF_SECRET,
     input.IP_HMAC_SECRET,
     input.EMAIL_HMAC_SECRET,
+    ...(input.CRON_SECRET !== undefined ? [input.CRON_SECRET] : []),
   ];
 
   for (const key of hexKeys) {
     if (!isValidEvenHexSecret(key)) {
-      throw new Error("FATAL: All 6 server secrets must be even-length hex strings (>= 64 chars).");
+      throw new Error(
+        `FATAL: All ${hexKeys.length} server secrets must be even-length hex strings (>= 64 chars).`,
+      );
     }
   }
 
   const normalizedKeys = hexKeys.map((k) => Buffer.from(k, "hex").toString("hex"));
   if (new Set(normalizedKeys).size !== normalizedKeys.length) {
     throw new Error(
-      "FATAL: All 6 server hex secrets must be cryptographically distinct (no key reuse).",
+      `FATAL: All ${hexKeys.length} server hex secrets must be cryptographically distinct (no key reuse).`,
     );
   }
 
@@ -126,6 +144,7 @@ const serverSchema = {
   CSRF_SECRET: hexSecret64,
   IP_HMAC_SECRET: hexSecret64,
   EMAIL_HMAC_SECRET: hexSecret64,
+  CRON_SECRET: hexSecret64.optional(),
 
   // ECDSA P-256 Audit Log Signing Keys (+ optional JSON map for zero-downtime key rotation)
   AUDIT_SIGNING_PRIVATE_KEY_PEM: z.string().min(64),
@@ -171,6 +190,8 @@ export interface ProductionGuardInput {
   TRUST_PROXY_MODE: string;
   TRUST_PROXY_IPS?: string;
   TURNSTILE_SECRET_KEY?: string;
+  NEXT_PUBLIC_TURNSTILE_SITE_KEY?: string;
+  CRON_SECRET?: string;
   ALLOW_INSECURE_LOCAL_COOKIES: string;
 }
 
@@ -280,6 +301,12 @@ export function assertFailClosedProductionConfig(
   if (!hasNonEmptyValue(values.TURNSTILE_SECRET_KEY)) {
     throw new Error("FATAL: Production requires TURNSTILE_SECRET_KEY.");
   }
+  if (!hasNonEmptyValue(values.NEXT_PUBLIC_TURNSTILE_SITE_KEY)) {
+    throw new Error("FATAL: Production requires NEXT_PUBLIC_TURNSTILE_SITE_KEY.");
+  }
+  if (!hasNonEmptyValue(values.CRON_SECRET) || !isValidEvenHexSecret(values.CRON_SECRET.trim())) {
+    throw new Error("FATAL: Production requires CRON_SECRET (>= 64 even-length hex chars).");
+  }
   if (values.TRUST_PROXY_MODE === "none") {
     throw new Error(
       "FATAL: TRUST_PROXY_MODE cannot be 'none' in production (use 'vercel' on Vercel or 'whitelist' behind a trusted proxy).",
@@ -329,6 +356,7 @@ export function getServerEnv(): ServerEnv {
       CSRF_SECRET: process.env.CSRF_SECRET,
       IP_HMAC_SECRET: process.env.IP_HMAC_SECRET,
       EMAIL_HMAC_SECRET: process.env.EMAIL_HMAC_SECRET,
+      CRON_SECRET: process.env.CRON_SECRET,
       AUDIT_SIGNING_PRIVATE_KEY_PEM: process.env.AUDIT_SIGNING_PRIVATE_KEY_PEM,
       AUDIT_SIGNING_PUBLIC_KEY_PEM: process.env.AUDIT_SIGNING_PUBLIC_KEY_PEM,
       AUDIT_VERIFY_PUBLIC_KEYS_JSON: process.env.AUDIT_VERIFY_PUBLIC_KEYS_JSON,

@@ -5,12 +5,10 @@ import { getAuthErrorMessages } from "@/lib/auth-messages";
 
 export default async function ResetPasswordPage({
   params,
-  searchParams,
 }: {
   params: Promise<{ locale: string }>;
-  searchParams: Promise<{ token?: string }>;
 }) {
-  const [{ locale: rawLocale }, query] = await Promise.all([params, searchParams]);
+  const { locale: rawLocale } = await params;
   const locale = rawLocale === "th" ? "th" : "en";
   const [t, errors] = await Promise.all([
     getTranslations({ locale, namespace: "auth" }),
@@ -29,7 +27,6 @@ export default async function ResetPasswordPage({
     >
       <ResetPasswordForm
         locale={locale}
-        token={typeof query.token === "string" ? query.token : ""}
         copy={{
           newPasswordLabel: t("newPasswordLabel"),
           passwordHint: t("passwordHint"),

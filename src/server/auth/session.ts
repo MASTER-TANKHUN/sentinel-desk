@@ -1,9 +1,9 @@
 import "server-only";
 import crypto from "node:crypto";
-import type { Firestore } from "firebase-admin/firestore";
+import type { Firestore, Timestamp, Transaction } from "firebase-admin/firestore";
 import { cookies, headers } from "next/headers";
 import { getServerEnv } from "@/env";
-import { getAdminDb } from "@/server/firebase/admin";
+import { getAdminDb, ttlAtFromMs } from "@/server/firebase/admin";
 import { generateCsrfToken } from "@/server/security/csrf";
 import type { EnvelopeCiphertext } from "@/server/security/envelope";
 import { HKDF_PURPOSES, timingSafeEqualHex } from "@/server/security/hkdf";
@@ -13,8 +13,9 @@ import {
   verifyAccessToken,
   verifyMfaSetupToken,
 } from "@/server/security/jwt";
+import { getSecurityLogger } from "@/server/security/logger";
 import { deriveServerPurposeKey } from "@/server/security/runtime";
-import { COOKIE_NAMES } from "./cookies";
+import { getAuthCookieValue } from "./cookies";
 import {
   computeRefreshTokenMac,
   computeUaHash,
@@ -25,6 +26,7 @@ import {
 } from "./helpers";
 
 export const USER_REFRESH_TTL_MS = 7 * 24 * 60 * 60_000;
+export const USER_ABSOLUTE_TIMEOUT_MS = 30 * 24 * 60 * 60_000;
 export const ADMIN_IDLE_TIMEOUT_MS = 15 * 60_000;
 export const ADMIN_ABSOLUTE_TIMEOUT_MS = 8 * 60 * 60_000;
 export const STEP_UP_WINDOW_MS = 5 * 60_000;
@@ -34,6 +36,7 @@ export const MAX_FIRESTORE_BATCH_WRITES = 400;
 
 export type MfaMethod = "totp" | "passkey" | "backup";
 export type UserStatus = "active" | "suspended" | "deleting";
+export type SessionRevokeReason = "logout" | "password_reset" | "admin" | "ua_changed" | "replay";
 
 export interface UserDocument {
   uid: string;
@@ -51,6 +54,8 @@ export interface UserDocument {
   sessionVersion: number;
   emailVerified: boolean;
   mfaEnabled: boolean;
+  mfaFailedCount?: number;
+  mfaLockedUntil?: string | null;
   totpSecretEnc?: EnvelopeCiphertext;
   totpLastAcceptedStep?: number;
   totpUsedHashes?: Array<{ hash: string; expiresAtMs: number }>;
@@ -64,8 +69,10 @@ export interface SessionFamilyDocument {
   familyId: string;
   uid: string;
   revokedAt: string | null;
+  revokedReason?: SessionRevokeReason | null;
   currentSid: string;
   updatedAt: string;
+  ttlAt?: Timestamp;
 }
 
 export interface SessionDocument {
@@ -84,7 +91,9 @@ export interface SessionDocument {
   createdAt: string;
   lastSeenAt: string;
   expiresAt: string;
+  ttlAt?: Timestamp;
   revokedAt: string | null;
+  revokedReason?: SessionRevokeReason | null;
   rotatedAt: string | null;
   replacedBySessionId: string | null;
   graceHitCount: number;
@@ -146,6 +155,120 @@ export interface IssuedSessionTokens {
   csrfToken: string;
 }
 
+export interface PreparedSessionSecrets {
+  sid: string;
+  familyId: string;
+  refreshSecret: string;
+  refreshTokenHash: string;
+  refreshTokenMac: string;
+}
+
+/**
+ * Generates session IDs, refresh secret, and MAC BEFORE a Firestore transaction so
+ * retries are idempotent and enrollment/MFA transactions can commit sessions atomically (OPUS-15).
+ */
+export function prepareSessionSecrets(
+  refreshMacKey: Buffer,
+  familyId?: string,
+): PreparedSessionSecrets {
+  const sid = `sid_${crypto.randomUUID()}`;
+  const resolvedFamilyId = familyId ?? `fam_${crypto.randomUUID()}`;
+  const refreshSecret = generateOpaqueToken(32);
+  const refreshTokenHash = hashTokenSha256(refreshSecret);
+  const refreshTokenMac = computeRefreshTokenMac(sid, refreshSecret, refreshMacKey);
+  return {
+    sid,
+    familyId: resolvedFamilyId,
+    refreshSecret,
+    refreshTokenHash,
+    refreshTokenMac,
+  };
+}
+
+export function writeSessionInTx(
+  tx: Transaction,
+  db: Firestore,
+  input: CreateSessionInput,
+  secrets: PreparedSessionSecrets,
+  nowMs: number,
+): void {
+  const nowIso = new Date(nowMs).toISOString();
+  const ttlMs = input.role === "admin" ? ADMIN_ABSOLUTE_TIMEOUT_MS : USER_REFRESH_TTL_MS;
+  const expiresMs = nowMs + ttlMs;
+  const ttlAt = ttlAtFromMs(expiresMs);
+
+  const sessionDoc: SessionDocument = {
+    sessionId: secrets.sid,
+    uid: input.uid,
+    familyId: secrets.familyId,
+    sessionVersion: input.sessionVersion,
+    refreshTokenHash: secrets.refreshTokenHash,
+    refreshTokenMac: secrets.refreshTokenMac,
+    uaHash: input.uaHash,
+    ipHash: input.ipHash,
+    mfaVerified: true,
+    mfaMethod: input.mfaMethod,
+    stepUpAt: input.stepUpAt ?? nowIso,
+    userAgentSummary: input.userAgentSummary,
+    createdAt: nowIso,
+    lastSeenAt: nowIso,
+    expiresAt: new Date(expiresMs).toISOString(),
+    ttlAt,
+    revokedAt: null,
+    revokedReason: null,
+    rotatedAt: null,
+    replacedBySessionId: null,
+    graceHitCount: 0,
+  };
+
+  tx.create(db.collection("sessions").doc(secrets.sid), sessionDoc);
+  tx.set(
+    db.collection("session_families").doc(secrets.familyId),
+    {
+      familyId: secrets.familyId,
+      uid: input.uid,
+      revokedAt: null,
+      revokedReason: null,
+      currentSid: secrets.sid,
+      updatedAt: nowIso,
+      ttlAt,
+    } satisfies SessionFamilyDocument,
+    { merge: true },
+  );
+}
+
+export async function signSessionTokens(
+  secrets: PreparedSessionSecrets,
+  claims: {
+    uid: string;
+    role: UserRole;
+    sessionVersion: number;
+    uaHash: string;
+  },
+  keys: { jwtSecretHex: string; csrfSecretHex: string },
+): Promise<IssuedSessionTokens> {
+  const accessToken = await signAccessToken(
+    {
+      uid: claims.uid,
+      sid: secrets.sid,
+      fid: secrets.familyId,
+      role: claims.role,
+      sessionVersion: claims.sessionVersion,
+      uaHash: claims.uaHash,
+    },
+    keys.jwtSecretHex,
+  );
+  const csrfToken = generateCsrfToken(keys.csrfSecretHex, secrets.sid);
+
+  return {
+    sid: secrets.sid,
+    familyId: secrets.familyId,
+    accessToken,
+    refreshCookieValue: formatRefreshCookieValue(secrets.sid, secrets.refreshSecret),
+    csrfToken,
+  };
+}
+
 export async function createSessionRecord(
   input: CreateSessionInput,
   deps: {
@@ -164,20 +287,18 @@ export async function createSessionRecord(
   const nowMs = (deps.now ?? (() => Date.now()))();
   const nowIso = new Date(nowMs).toISOString();
 
-  const sid = `sid_${crypto.randomUUID()}`;
-  const familyId = input.familyId ?? `fam_${crypto.randomUUID()}`;
-  const refreshSecret = generateOpaqueToken(32);
-  const refreshTokenHash = hashTokenSha256(refreshSecret);
-  const refreshTokenMac = computeRefreshTokenMac(sid, refreshSecret, refreshMacKey);
-
+  const secrets = prepareSessionSecrets(refreshMacKey, input.familyId);
   const ttlMs = input.role === "admin" ? ADMIN_ABSOLUTE_TIMEOUT_MS : USER_REFRESH_TTL_MS;
+  const expiresMs = nowMs + ttlMs;
+  const ttlAt = ttlAtFromMs(expiresMs);
+
   const sessionDoc: SessionDocument = {
-    sessionId: sid,
+    sessionId: secrets.sid,
     uid: input.uid,
-    familyId,
+    familyId: secrets.familyId,
     sessionVersion: input.sessionVersion,
-    refreshTokenHash,
-    refreshTokenMac,
+    refreshTokenHash: secrets.refreshTokenHash,
+    refreshTokenMac: secrets.refreshTokenMac,
     uaHash: input.uaHash,
     ipHash: input.ipHash,
     mfaVerified: true,
@@ -186,48 +307,42 @@ export async function createSessionRecord(
     userAgentSummary: input.userAgentSummary,
     createdAt: nowIso,
     lastSeenAt: nowIso,
-    expiresAt: new Date(nowMs + ttlMs).toISOString(),
+    expiresAt: new Date(expiresMs).toISOString(),
+    ttlAt,
     revokedAt: null,
+    revokedReason: null,
     rotatedAt: null,
     replacedBySessionId: null,
     graceHitCount: 0,
   };
 
   const batch = db.batch();
-  batch.set(db.collection("sessions").doc(sid), sessionDoc);
+  batch.set(db.collection("sessions").doc(secrets.sid), sessionDoc);
   batch.set(
-    db.collection("session_families").doc(familyId),
+    db.collection("session_families").doc(secrets.familyId),
     {
-      familyId,
+      familyId: secrets.familyId,
       uid: input.uid,
       revokedAt: null,
-      currentSid: sid,
+      revokedReason: null,
+      currentSid: secrets.sid,
       updatedAt: nowIso,
+      ttlAt,
     } satisfies SessionFamilyDocument,
     { merge: true },
   );
   await batch.commit();
 
-  const accessToken = await signAccessToken(
+  return signSessionTokens(
+    secrets,
     {
       uid: input.uid,
-      sid,
-      fid: familyId,
       role: input.role,
       sessionVersion: input.sessionVersion,
       uaHash: input.uaHash,
     },
-    jwtSecretHex,
+    { jwtSecretHex, csrfSecretHex },
   );
-  const csrfToken = generateCsrfToken(csrfSecretHex, sid);
-
-  return {
-    sid,
-    familyId,
-    accessToken,
-    refreshCookieValue: formatRefreshCookieValue(sid, refreshSecret),
-    csrfToken,
-  };
 }
 
 export async function requireSessionCore(
@@ -258,14 +373,13 @@ export async function requireSessionCore(
     db.collection("session_families").doc(claims.fid).get(),
   ]);
 
-  if (!userSnap.exists || !sessionSnap.exists) {
+  // EX-B / M8: Fail closed if user, session, OR session_families tombstone doc is missing
+  if (!userSnap.exists || !sessionSnap.exists || !familySnap.exists) {
     throw new AuthError("UNAUTHORIZED", 401);
   }
-  if (familySnap.exists) {
-    const family = familySnap.data() as SessionFamilyDocument;
-    if (family.revokedAt !== null) {
-      throw new AuthError("UNAUTHORIZED", 401);
-    }
+  const family = familySnap.data() as SessionFamilyDocument;
+  if (family.revokedAt !== null) {
+    throw new AuthError("UNAUTHORIZED", 401);
   }
 
   const user = userSnap.data() as UserDocument;
@@ -300,7 +414,7 @@ export async function requireSessionCore(
   const lastSeenMs = Date.parse(session.lastSeenAt);
   const createdMs = Date.parse(session.createdAt);
 
-  // ASVS 5.0 L3 Admin Session Timeouts: 15m idle / 8h absolute
+  // ASVS 5.0 L3 Admin Session Timeouts: 15m idle / 8h absolute; Non-Admin 30d absolute (OPUS-12 / M8)
   if (user.role === "admin") {
     if (
       !Number.isFinite(lastSeenMs) ||
@@ -310,15 +424,25 @@ export async function requireSessionCore(
     ) {
       throw new AuthError("SESSION_EXPIRED", 401);
     }
+  } else if (!Number.isFinite(createdMs) || nowMs - createdMs > USER_ABSOLUTE_TIMEOUT_MS) {
+    throw new AuthError("SESSION_EXPIRED", 401);
   }
 
   const throttleMs =
     user.role === "admin" ? ADMIN_LAST_SEEN_THROTTLE_MS : USER_LAST_SEEN_THROTTLE_MS;
   if (!Number.isFinite(lastSeenMs) || nowMs - lastSeenMs >= throttleMs) {
-    await db
-      .collection("sessions")
-      .doc(claims.sid)
-      .update({ lastSeenAt: new Date(nowMs).toISOString() });
+    try {
+      await db
+        .collection("sessions")
+        .doc(claims.sid)
+        .update({ lastSeenAt: new Date(nowMs).toISOString() });
+    } catch (err) {
+      // EX-H: Admin idle tracking stays strict; non-admin read paths tolerate transient lastSeenAt update errors
+      if (user.role === "admin") {
+        throw err;
+      }
+      getSecurityLogger().warn({ err, sid: claims.sid }, "non_admin_last_seen_update_failed");
+    }
   }
 
   return {
@@ -402,15 +526,29 @@ export async function requireMfaSetupSessionCore(
 
 export async function revokeSessionById(
   sid: string,
-  deps: { db?: Firestore; now?: () => number } = {},
-): Promise<void> {
+  deps: {
+    db?: Firestore;
+    now?: () => number;
+    reason?: SessionRevokeReason;
+    expectedUid?: string;
+  } = {},
+): Promise<boolean> {
   const db = deps.db ?? getAdminDb();
   const nowIso = new Date((deps.now ?? (() => Date.now()))()).toISOString();
   const ref = db.collection("sessions").doc(sid);
   const snap = await ref.get();
-  if (snap.exists) {
-    await ref.update({ revokedAt: nowIso });
+  if (!snap.exists) {
+    return false;
   }
+  const existing = snap.data() as SessionDocument;
+  if (deps.expectedUid !== undefined && existing.uid !== deps.expectedUid) {
+    return false;
+  }
+  await ref.update({
+    revokedAt: nowIso,
+    revokedReason: deps.reason ?? "logout",
+  });
+  return true;
 }
 
 export async function verifyRefreshCookieForSessionBinding(
@@ -452,18 +590,22 @@ export async function verifyRefreshCookieForSessionBinding(
     db.collection("users").doc(session.uid).get(),
     db.collection("session_families").doc(session.familyId).get(),
   ]);
-  if (!userSnap.exists) {
+  // EX-B / M8: Fail closed if user OR session_families tombstone doc is missing
+  if (!userSnap.exists || !familySnap.exists) {
     return null;
   }
-  if (familySnap.exists && (familySnap.data() as SessionFamilyDocument).revokedAt !== null) {
+  if ((familySnap.data() as SessionFamilyDocument).revokedAt !== null) {
     return null;
   }
   const user = userSnap.data() as UserDocument;
+  const createdMs = Date.parse(session.createdAt);
   if (
     user.status !== "active" ||
     !user.emailVerified ||
     !user.mfaEnabled ||
-    user.sessionVersion !== session.sessionVersion
+    user.sessionVersion !== session.sessionVersion ||
+    !Number.isFinite(createdMs) ||
+    (user.role !== "admin" && nowMs - createdMs > USER_ABSOLUTE_TIMEOUT_MS)
   ) {
     return null;
   }
@@ -489,41 +631,69 @@ async function commitUpdatesInChunks(
 
 export async function revokeTokenFamily(
   familyId: string,
-  deps: { db?: Firestore; now?: () => number } = {},
+  deps: { db?: Firestore; now?: () => number; reason?: SessionRevokeReason } = {},
 ): Promise<number> {
   const db = deps.db ?? getAdminDb();
-  const nowIso = new Date((deps.now ?? (() => Date.now()))()).toISOString();
-
-  await db.collection("session_families").doc(familyId).set(
-    {
-      familyId,
-      revokedAt: nowIso,
-      updatedAt: nowIso,
-    },
-    { merge: true },
-  );
+  const nowMs = (deps.now ?? (() => Date.now()))();
+  const nowIso = new Date(nowMs).toISOString();
+  const reason: SessionRevokeReason = deps.reason ?? "replay";
 
   const snap = await db.collection("sessions").where("familyId", "==", familyId).get();
+  let maxSessionExpMs = nowMs + USER_REFRESH_TTL_MS;
+  for (const doc of snap.docs) {
+    const s = doc.data() as SessionDocument;
+    const expMs = Date.parse(s.expiresAt);
+    if (Number.isFinite(expMs) && expMs > maxSessionExpMs) {
+      maxSessionExpMs = expMs;
+    }
+  }
+
+  // M8/M9: Tombstone ttlAt MUST outlive every session in the family
+  await db
+    .collection("session_families")
+    .doc(familyId)
+    .set(
+      {
+        familyId,
+        revokedAt: nowIso,
+        revokedReason: reason,
+        updatedAt: nowIso,
+        ttlAt: ttlAtFromMs(maxSessionExpMs),
+      },
+      { merge: true },
+    );
+
   if (snap.empty) {
     return 0;
   }
 
+  // SD-08: Skip already-rotated historical sessions (session_families tombstone blocks all rotated tokens)
   const toRevoke = snap.docs
-    .filter((doc) => !(doc.data() as SessionDocument).revokedAt)
+    .filter((doc) => {
+      const s = doc.data() as SessionDocument;
+      return !s.revokedAt && !s.rotatedAt;
+    })
     .map((doc) => doc.ref);
   if (toRevoke.length > 0) {
-    await commitUpdatesInChunks(db, toRevoke, { revokedAt: nowIso });
+    await commitUpdatesInChunks(db, toRevoke, { revokedAt: nowIso, revokedReason: reason });
   }
   return toRevoke.length;
 }
 
 export async function revokeAllUserSessions(
   uid: string,
-  deps: { db?: Firestore; now?: () => number; bumpSessionVersion?: boolean } = {},
+  deps: {
+    db?: Firestore;
+    now?: () => number;
+    bumpSessionVersion?: boolean;
+    reason?: SessionRevokeReason;
+  } = {},
 ): Promise<number> {
   const db = deps.db ?? getAdminDb();
-  const nowIso = new Date((deps.now ?? (() => Date.now()))()).toISOString();
+  const nowMs = (deps.now ?? (() => Date.now()))();
+  const nowIso = new Date(nowMs).toISOString();
   const shouldBump = deps.bumpSessionVersion !== false;
+  const reason: SessionRevokeReason = deps.reason ?? "password_reset";
 
   let nextVersion = 1;
   if (shouldBump) {
@@ -550,21 +720,38 @@ export async function revokeAllUserSessions(
     db.collection("session_families").where("uid", "==", uid).get(),
   ]);
 
+  let maxSessionExpMs = nowMs + USER_REFRESH_TTL_MS;
+  for (const doc of sessionsSnap.docs) {
+    const expMs = Date.parse((doc.data() as SessionDocument).expiresAt);
+    if (Number.isFinite(expMs) && expMs > maxSessionExpMs) {
+      maxSessionExpMs = expMs;
+    }
+  }
+
   if (!familiesSnap.empty) {
     const openFamilies = familiesSnap.docs
       .filter((doc) => !(doc.data() as SessionFamilyDocument).revokedAt)
       .map((doc) => doc.ref);
     if (openFamilies.length > 0) {
-      await commitUpdatesInChunks(db, openFamilies, { revokedAt: nowIso, updatedAt: nowIso });
+      await commitUpdatesInChunks(db, openFamilies, {
+        revokedAt: nowIso,
+        revokedReason: reason,
+        updatedAt: nowIso,
+        ttlAt: ttlAtFromMs(maxSessionExpMs),
+      });
     }
   }
 
   if (!sessionsSnap.empty) {
+    // SD-08: Only update active non-rotated sessions (sessionVersion bump + family tombstone cover rotated docs)
     const openSessions = sessionsSnap.docs
-      .filter((doc) => !(doc.data() as SessionDocument).revokedAt)
+      .filter((doc) => {
+        const s = doc.data() as SessionDocument;
+        return !s.revokedAt && !s.rotatedAt;
+      })
       .map((doc) => doc.ref);
     if (openSessions.length > 0) {
-      await commitUpdatesInChunks(db, openSessions, { revokedAt: nowIso });
+      await commitUpdatesInChunks(db, openSessions, { revokedAt: nowIso, revokedReason: reason });
     }
   }
 
@@ -576,7 +763,7 @@ export async function requireSession(): Promise<VerifiedSession> {
   const uaKey = deriveServerPurposeKey(HKDF_PURPOSES.UA_HMAC);
   const currentUaHash = computeUaHash(reqHeaders.get("user-agent") ?? "", uaKey);
   return requireSessionCore({
-    accessToken: cookieStore.get(COOKIE_NAMES.access)?.value,
+    accessToken: getAuthCookieValue(cookieStore, "access"),
     currentUaHash,
   });
 }
@@ -586,7 +773,7 @@ export async function requireAdminSession(): Promise<VerifiedSession> {
   const uaKey = deriveServerPurposeKey(HKDF_PURPOSES.UA_HMAC);
   const currentUaHash = computeUaHash(reqHeaders.get("user-agent") ?? "", uaKey);
   return requireAdminSessionCore({
-    accessToken: cookieStore.get(COOKIE_NAMES.access)?.value,
+    accessToken: getAuthCookieValue(cookieStore, "access"),
     currentUaHash,
   });
 }
@@ -596,7 +783,7 @@ export async function requireMfaSetupSession(): Promise<VerifiedMfaSetupSession>
   const uaKey = deriveServerPurposeKey(HKDF_PURPOSES.UA_HMAC);
   const currentUaHash = computeUaHash(reqHeaders.get("user-agent") ?? "", uaKey);
   return requireMfaSetupSessionCore({
-    mfaSetupToken: cookieStore.get(COOKIE_NAMES.mfaSetup)?.value,
+    mfaSetupToken: getAuthCookieValue(cookieStore, "mfaSetup"),
     currentUaHash,
   });
 }

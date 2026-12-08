@@ -4,6 +4,7 @@ import { proxy, config as proxyConfig } from "@/proxy";
 import {
   buildCspHeader,
   buildSecurityHeaders,
+  canonicalizeRoutePath,
   classifyRouteZone,
   generateCspNonce,
   mostRestrictiveZone,
@@ -335,5 +336,12 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
     const tabReset = proxy(new NextRequest("http://localhost:3000/en/auth/reset-%09password"));
     expect(tabReset.headers.get("referrer-policy")).toBe("no-referrer");
     expect(tabReset.headers.get("cache-control")).toBe("no-store, private");
+  });
+
+  it("rejects dot-segments (.. and .) by failing closed to private zone (EX-K)", () => {
+    expect(canonicalizeRoutePath("/en/auth%2F..%2Fapp")).toBeNull();
+    expect(canonicalizeRoutePath("/en/auth/../app")).toBeNull();
+    expect(canonicalizeRoutePath("/en/./credits")).toBeNull();
+    expect(classifyRouteZone("/en/auth%2F..%2Fapp")).toBe("private");
   });
 });

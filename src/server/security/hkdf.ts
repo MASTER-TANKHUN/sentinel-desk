@@ -14,6 +14,7 @@ export const HKDF_PURPOSES = {
   REFRESH_MAC: "sentineldesk:v1:refresh-mac",
   UA_HMAC: "sentineldesk:v1:ua-hmac",
   WEBAUTHN_CHALLENGE_COOKIE: "sentineldesk:v1:webauthn-challenge-cookie",
+  WEBAUTHN_CHALLENGE_SEAL: "sentineldesk:v1:webauthn-challenge-seal",
 } as const;
 
 export function kekInfo(kekVersion: string): string {

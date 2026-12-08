@@ -4,8 +4,10 @@ import { applySessionCookies } from "@/server/auth/cookies";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import { confirmTotpSetup } from "@/server/auth/mfa";
 import {
+  getRouteAuthDeps,
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
   resolveEnrollmentActor,
   scheduleOutboxDispatch,
   verifyRouteCsrf,
@@ -40,18 +42,14 @@ export async function POST(request: NextRequest) {
         setupToken: body.data.setupToken,
         code: body.data.code,
         issueSession: actor.isMfaSetupFlow,
+        expectedSessionVersion: actor.sessionVersion,
       },
       reqMeta,
+      getRouteAuthDeps(),
     );
 
     if (!result.ok) {
-      const headers: HeadersInit = result.retryAfterSeconds
-        ? { "Retry-After": String(result.retryAfterSeconds) }
-        : {};
-      return NextResponse.json(
-        { ok: false, code: result.code },
-        { status: result.status, headers },
-      );
+      return jsonAuthError(result);
     }
 
     scheduleOutboxDispatch(result.alertOutboxId);

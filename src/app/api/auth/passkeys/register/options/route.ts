@@ -4,6 +4,7 @@ import { startPasskeyRegistration } from "@/server/auth/passkeys";
 import {
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
   resolveEnrollmentActor,
   verifyRouteCsrf,
 } from "@/server/auth/route-guard";
@@ -21,13 +22,7 @@ export async function POST(request: NextRequest) {
       reqMeta,
     );
     if (!started.ok) {
-      const headers: HeadersInit = started.retryAfterSeconds
-        ? { "Retry-After": String(started.retryAfterSeconds) }
-        : {};
-      return NextResponse.json(
-        { ok: false, code: started.code },
-        { status: started.status, headers },
-      );
+      return jsonAuthError(started);
     }
 
     const response = NextResponse.json({ ok: true, options: started.options });

@@ -158,8 +158,16 @@ function canonicalizeExactIp(raw: string | undefined): string | null {
   return hextets.map((h) => h.toString(16).padStart(4, "0")).join(":");
 }
 
+const CANONICAL_IPV6_SLASH64_RE = /^[0-9a-f]{4}:[0-9a-f]{4}:[0-9a-f]{4}:[0-9a-f]{4}::\/64$/i;
+
 export function normalizeIpForRateLimit(rawIp: string): string {
-  const valid = parseStrictIp(rawIp);
+  const trimmed = rawIp.trim();
+  // OPUS-10: Idempotent on already-normalized IPv6 /64 prefix strings
+  if (CANONICAL_IPV6_SLASH64_RE.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+
+  const valid = parseStrictIp(trimmed);
   if (!valid) {
     return "unknown";
   }

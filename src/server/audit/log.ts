@@ -2,9 +2,9 @@ import "server-only";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { Firestore } from "firebase-admin/firestore";
+import type { Firestore, Timestamp, Transaction } from "firebase-admin/firestore";
 import { getServerEnv } from "@/env";
-import { getAdminDb } from "@/server/firebase/admin";
+import { getAdminDb, ttlAtFromMs } from "@/server/firebase/admin";
 import {
   AUDIT_GENESIS_HASH,
   AUDIT_SHARD_COUNT,
@@ -17,11 +17,14 @@ import {
   verifyAuditHashSignature,
   verifyAuditShardChain,
 } from "@/server/security/audit-signer";
+import { getSecurityLogger } from "@/server/security/logger";
 import { getAuditKeyRing } from "@/server/security/runtime";
 
-const AUDIT_RETENTION_DAYS = 180;
+export const AUDIT_RETENTION_DAYS = 180;
+export const AUDIT_OUTBOX_COMMITTED_TTL_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const AUDIT_VERIFY_PAGE_SIZE = 500;
+const CHECKPOINT_PAGE_SIZE = 100;
 
 export interface AppendAuditLogInput {
   eventType: string;
@@ -39,6 +42,18 @@ export interface AuditLogDeps {
   db?: Firestore;
   signingPrivateKeyPem?: string;
   now?: () => Date;
+}
+
+export interface AuditOutboxDoc {
+  outboxId: string;
+  shard: number;
+  payload: AppendAuditLogInput;
+  createdAt: string;
+  status: "pending" | "committed";
+  committedShard?: number;
+  committedSeq?: number;
+  committedAt?: string;
+  ttlAt?: Timestamp;
 }
 
 export interface AuditCheckpointRecord {
@@ -71,6 +86,45 @@ export class LocalFileAuditAnchorSink implements AuditAnchorSink {
   }
 }
 
+function buildSignedAuditEntry(params: {
+  shard: number;
+  seq: number;
+  prevHash: string;
+  input: AppendAuditLogInput;
+  createdAt: string;
+  signingKeyPem: string;
+}): SignedAuditEntry {
+  const payload = {
+    shard: params.shard,
+    seq: params.seq,
+    prevHash: params.prevHash,
+    eventType: params.input.eventType,
+    actorUid: params.input.actorUid,
+    targetType: params.input.targetType,
+    targetId: params.input.targetId,
+    outcome: params.input.outcome,
+    ipHash: params.input.ipHash,
+    userAgentSummary: params.input.userAgentSummary,
+    requestId: params.input.requestId,
+    createdAt: params.createdAt,
+    metadata: params.input.metadata ?? {},
+  };
+
+  const entryHash = computeAuditEntryHash(payload);
+  const entry: SignedAuditEntry = {
+    ...payload,
+    entryHash,
+  };
+
+  if (isCriticalAuditEvent(params.input.eventType)) {
+    const signed = signAuditHash(entryHash, params.signingKeyPem, "entry");
+    entry.signature = signed.signature;
+    entry.keyVersion = signed.keyVersion;
+  }
+
+  return entry;
+}
+
 export async function appendAuditLog(
   input: AppendAuditLogInput,
   deps: AuditLogDeps = {},
@@ -79,7 +133,8 @@ export async function appendAuditLog(
   const signingKeyPem = deps.signingPrivateKeyPem ?? getServerEnv().AUDIT_SIGNING_PRIVATE_KEY_PEM;
   const nowDate = (deps.now ?? (() => new Date()))();
   const createdAt = nowDate.toISOString();
-  const expiresAt = new Date(nowDate.getTime() + AUDIT_RETENTION_DAYS * DAY_MS).toISOString();
+  const expiresAtMs = nowDate.getTime() + AUDIT_RETENTION_DAYS * DAY_MS;
+  const expiresAt = new Date(expiresAtMs).toISOString();
 
   const shard = selectAuditShard({
     actorUid: input.actorUid,
@@ -97,50 +152,173 @@ export async function appendAuditLog(
 
     const seq = (headData?.lastSeq ?? 0) + 1;
     const prevHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
-    const metadata = input.metadata ?? {};
-
-    const payload = {
+    const entry = buildSignedAuditEntry({
       shard,
       seq,
       prevHash,
-      eventType: input.eventType,
-      actorUid: input.actorUid,
-      targetType: input.targetType,
-      targetId: input.targetId,
-      outcome: input.outcome,
-      ipHash: input.ipHash,
-      userAgentSummary: input.userAgentSummary,
-      requestId: input.requestId,
+      input,
       createdAt,
-      metadata,
-    };
-
-    const entryHash = computeAuditEntryHash(payload);
-    const entry: SignedAuditEntry = {
-      ...payload,
-      entryHash,
-    };
-
-    if (isCriticalAuditEvent(input.eventType)) {
-      const signed = signAuditHash(entryHash, signingKeyPem, "entry");
-      entry.signature = signed.signature;
-      entry.keyVersion = signed.keyVersion;
-    }
+      signingKeyPem,
+    });
 
     const logRef = db.collection("audit_logs").doc(`s${shard}_${seq}`);
     tx.create(logRef, {
       ...entry,
       expiresAt,
+      ttlAt: ttlAtFromMs(expiresAtMs),
     });
     tx.set(headRef, {
       shard,
       lastSeq: seq,
-      lastHash: entryHash,
+      lastHash: entry.entryHash,
       updatedAt: createdAt,
     });
 
     return entry;
   });
+}
+
+/**
+ * OPUS-15 / M9e (D6 = B'): Atomically enqueues an audit event inside the caller's business
+ * transaction without locking any shared `audit_heads/shard_{0..15}` document.
+ * Pending rows carry NO `ttlAt` so TTL can never purge an undrained audit event.
+ */
+export function enqueueAuditOutboxInTransaction(
+  tx: Transaction,
+  db: Firestore,
+  input: AppendAuditLogInput,
+  nowMs = Date.now(),
+): string {
+  const outboxId = `aud_${crypto.randomUUID()}`;
+  const shard = selectAuditShard({
+    actorUid: input.actorUid,
+    ipHash: input.ipHash,
+    requestId: input.requestId,
+  });
+
+  const doc: AuditOutboxDoc = {
+    outboxId,
+    shard,
+    payload: {
+      ...input,
+      metadata: input.metadata ?? {},
+    },
+    createdAt: new Date(nowMs).toISOString(),
+    status: "pending",
+  };
+  tx.create(db.collection("audit_outbox").doc(outboxId), doc);
+  return outboxId;
+}
+
+/**
+ * OPUS-15 / M9e (D6 = B'): Atomic 3-document drain transaction.
+ * Reads `[audit_outbox/{id}, audit_heads/shard_{k}]`, then atomically commits
+ * `[audit_logs/s{k}_{seq}, audit_heads/shard_{k}, audit_outbox/{id}.status="committed"]`
+ * with a 7-day committed `ttlAt`. Idempotent under concurrent `after()` + Cron races.
+ */
+export async function drainAuditOutboxEntry(
+  outboxId: string,
+  deps: AuditLogDeps = {},
+): Promise<{ status: "committed" | "already_committed" | "not_found"; entry?: SignedAuditEntry }> {
+  const db = deps.db ?? getAdminDb();
+  const signingKeyPem = deps.signingPrivateKeyPem ?? getServerEnv().AUDIT_SIGNING_PRIVATE_KEY_PEM;
+  const outboxRef = db.collection("audit_outbox").doc(outboxId);
+
+  return db.runTransaction(async (tx) => {
+    const outboxSnap = await tx.get(outboxRef);
+    if (!outboxSnap.exists) {
+      return { status: "not_found" as const };
+    }
+    const outbox = outboxSnap.data() as AuditOutboxDoc;
+    if (outbox.status === "committed") {
+      return { status: "already_committed" as const };
+    }
+
+    const shard =
+      typeof outbox.shard === "number" && outbox.shard >= 0 && outbox.shard < AUDIT_SHARD_COUNT
+        ? outbox.shard
+        : selectAuditShard({
+            actorUid: outbox.payload.actorUid,
+            ipHash: outbox.payload.ipHash,
+            requestId: outbox.payload.requestId,
+          });
+    const headRef = db.collection("audit_heads").doc(`shard_${shard}`);
+    const headSnap = await tx.get(headRef);
+    const headData = headSnap.exists
+      ? (headSnap.data() as { lastSeq?: number; lastHash?: string })
+      : undefined;
+
+    const nowDate = (deps.now ?? (() => new Date()))();
+    const nowMs = nowDate.getTime();
+    const nowIso = nowDate.toISOString();
+    const eventMs = Date.parse(outbox.createdAt);
+    const retentionBaseMs = Number.isFinite(eventMs) ? eventMs : nowMs;
+    const expiresAtMs = retentionBaseMs + AUDIT_RETENTION_DAYS * DAY_MS;
+    const expiresAt = new Date(expiresAtMs).toISOString();
+
+    const seq = (headData?.lastSeq ?? 0) + 1;
+    const prevHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
+    const entry = buildSignedAuditEntry({
+      shard,
+      seq,
+      prevHash,
+      input: outbox.payload,
+      createdAt: outbox.createdAt,
+      signingKeyPem,
+    });
+
+    tx.create(db.collection("audit_logs").doc(`s${shard}_${seq}`), {
+      ...entry,
+      expiresAt,
+      ttlAt: ttlAtFromMs(expiresAtMs),
+    });
+    tx.set(headRef, {
+      shard,
+      lastSeq: seq,
+      lastHash: entry.entryHash,
+      updatedAt: nowIso,
+    });
+    tx.update(outboxRef, {
+      status: "committed",
+      committedShard: shard,
+      committedSeq: seq,
+      committedAt: nowIso,
+      ttlAt: ttlAtFromMs(nowMs + AUDIT_OUTBOX_COMMITTED_TTL_DAYS * DAY_MS),
+    });
+
+    return { status: "committed" as const, entry };
+  });
+}
+
+export async function sweepPendingAuditOutbox(
+  deps: AuditLogDeps & { batchSize?: number } = {},
+): Promise<{ committed: number; failed: number }> {
+  const db = deps.db ?? getAdminDb();
+  const batchSize = deps.batchSize ?? 50;
+
+  const snap = await db
+    .collection("audit_outbox")
+    .where("status", "==", "pending")
+    .orderBy("createdAt", "asc")
+    .limit(batchSize)
+    .get();
+
+  let committed = 0;
+  let failed = 0;
+
+  for (const doc of snap.docs) {
+    try {
+      const res = await drainAuditOutboxEntry(doc.id, deps);
+      if (res.status === "committed") {
+        committed += 1;
+      }
+    } catch (err) {
+      failed += 1;
+      getSecurityLogger().error({ err, outboxId: doc.id }, "audit_outbox_drain_failed");
+    }
+  }
+
+  return { committed, failed };
 }
 
 export async function createSignedAuditCheckpoint(
@@ -203,7 +381,10 @@ export async function createSignedAuditCheckpoint(
     record.anchoredExternally = await effectiveSink.anchor(record);
   }
 
-  await db.collection("audit_checkpoints").doc(checkpointId).set(record);
+  const batch = db.batch();
+  batch.set(db.collection("audit_checkpoints").doc(checkpointId), record);
+  batch.set(db.collection("audit_checkpoint_heads").doc("latest"), record);
+  await batch.commit();
   return record;
 }
 
@@ -213,41 +394,188 @@ export interface VerifyAllShardsResult {
   failedShards: Array<{ shard: number; failedIndex: number; reason: string }>;
 }
 
+function isValidSignedCheckpoint(
+  cp: AuditCheckpointRecord,
+  keyRing: ReadonlyMap<string, crypto.KeyObject>,
+): boolean {
+  if (!cp || typeof cp !== "object" || !cp.shardHeads) {
+    return false;
+  }
+  const expectedRoot = crypto
+    .createHash("sha256")
+    .update(canonicalJson(cp.shardHeads), "utf8")
+    .digest("hex");
+  return (
+    expectedRoot === cp.rootHash &&
+    verifyAuditHashSignature(cp.rootHash, cp.signature, cp.keyVersion, keyRing, "checkpoint")
+  );
+}
+
+const LOWERCASE_SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
 async function loadVerifiedCheckpoints(
   db: Firestore,
   keyRing: ReadonlyMap<string, crypto.KeyObject>,
-): Promise<AuditCheckpointRecord[]> {
-  const snap = await db
-    .collection("audit_checkpoints")
-    .orderBy("createdAt", "desc")
-    .limit(20)
-    .get();
+): Promise<{ checkpoints: AuditCheckpointRecord[]; tamperedCheckpointIds: string[] }> {
+  const verifiedById = new Map<string, AuditCheckpointRecord>();
+  const tamperedCheckpointIds: string[] = [];
 
-  const verified: AuditCheckpointRecord[] = [];
-  for (const doc of snap.docs) {
-    const cp = doc.data() as AuditCheckpointRecord;
-    const expectedRoot = crypto
-      .createHash("sha256")
-      .update(canonicalJson(cp.shardHeads), "utf8")
-      .digest("hex");
-    if (
-      expectedRoot === cp.rootHash &&
-      verifyAuditHashSignature(cp.rootHash, cp.signature, cp.keyVersion, keyRing, "checkpoint")
-    ) {
-      verified.push(cp);
+  const latestHeadSnap = await db.collection("audit_checkpoint_heads").doc("latest").get();
+  if (latestHeadSnap.exists) {
+    const latestCp = latestHeadSnap.data() as AuditCheckpointRecord;
+    if (isValidSignedCheckpoint(latestCp, keyRing)) {
+      verifiedById.set(latestCp.checkpointId, latestCp);
+    } else {
+      tamperedCheckpointIds.push("audit_checkpoint_heads/latest");
     }
   }
-  return verified;
+
+  // Paginate checkpoints using DocumentSnapshot cursors so duplicate createdAt never skips docs (OPUS-03 / DG-H1)
+  let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | undefined;
+  while (true) {
+    let query = db.collection("audit_checkpoints").orderBy("createdAt", "desc");
+    if (lastDoc !== undefined) {
+      query = query.startAfter(lastDoc);
+    }
+    const snap = await query.limit(CHECKPOINT_PAGE_SIZE).get();
+    if (snap.empty) {
+      break;
+    }
+    for (const doc of snap.docs) {
+      const cp = doc.data() as AuditCheckpointRecord;
+      if (isValidSignedCheckpoint(cp, keyRing)) {
+        if (!verifiedById.has(cp.checkpointId)) {
+          verifiedById.set(cp.checkpointId, cp);
+        }
+      } else {
+        tamperedCheckpointIds.push(doc.id);
+      }
+    }
+    lastDoc = snap.docs[snap.docs.length - 1];
+    if (snap.docs.length < CHECKPOINT_PAGE_SIZE || !lastDoc) {
+      break;
+    }
+  }
+
+  return {
+    checkpoints: Array.from(verifiedById.values()),
+    tamperedCheckpointIds,
+  };
+}
+
+function getEffectiveAuditExpiryMs(entry: SignedAuditEntry): number {
+  const createdMs = Date.parse(entry.createdAt);
+  if (!Number.isFinite(createdMs)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return createdMs + AUDIT_RETENTION_DAYS * DAY_MS;
+}
+
+function verifySurvivingPreCheckpointEntry(params: {
+  docId: string;
+  entry: SignedAuditEntry;
+  shard: number;
+  attestedHashes: ReadonlyMap<number, string>;
+  prevEntry: SignedAuditEntry | null;
+  nowMs: number;
+  keyRing: ReadonlyMap<string, crypto.KeyObject>;
+}): string | null {
+  const { docId, entry, shard, attestedHashes, prevEntry, nowMs, keyRing } = params;
+  if (entry.shard !== shard) {
+    return "SHARD_MISMATCH";
+  }
+  if (!Number.isSafeInteger(entry.seq) || entry.seq < 1) {
+    return "INVALID_SEQ";
+  }
+  if (docId !== `s${shard}_${entry.seq}`) {
+    return "DOC_ID_MISMATCH";
+  }
+  if (
+    !LOWERCASE_SHA256_HEX_RE.test(entry.prevHash) ||
+    !LOWERCASE_SHA256_HEX_RE.test(entry.entryHash)
+  ) {
+    return "INVALID_HASH_FORMAT";
+  }
+  if (entry.seq === 1 && entry.prevHash !== AUDIT_GENESIS_HASH) {
+    return "BROKEN_HASH_CHAIN";
+  }
+  if (prevEntry) {
+    const prevCreatedMs = Date.parse(prevEntry.createdAt);
+    const currCreatedMs = Date.parse(entry.createdAt);
+    if (
+      Number.isFinite(prevCreatedMs) &&
+      Number.isFinite(currCreatedMs) &&
+      currCreatedMs < prevCreatedMs
+    ) {
+      return "NON_MONOTONIC_TIMESTAMP";
+    }
+    if (entry.seq === prevEntry.seq + 1) {
+      if (entry.prevHash !== prevEntry.entryHash) {
+        return "BROKEN_HASH_CHAIN";
+      }
+    } else if (getEffectiveAuditExpiryMs(prevEntry) > nowMs) {
+      // DG-H1: A gap after a non-TTL-expired entry cannot be legitimate Firestore TTL pruning
+      return "UNEXPECTED_PRE_CHECKPOINT_GAP";
+    }
+  }
+  let recomputedHash: string;
+  try {
+    recomputedHash = computeAuditEntryHash({
+      shard: entry.shard,
+      seq: entry.seq,
+      prevHash: entry.prevHash,
+      eventType: entry.eventType,
+      actorUid: entry.actorUid,
+      targetType: entry.targetType,
+      targetId: entry.targetId,
+      outcome: entry.outcome,
+      ipHash: entry.ipHash,
+      userAgentSummary: entry.userAgentSummary,
+      requestId: entry.requestId,
+      createdAt: entry.createdAt,
+      metadata: entry.metadata,
+    });
+  } catch {
+    return "INVALID_ENTRY_PAYLOAD";
+  }
+  if (recomputedHash !== entry.entryHash) {
+    return "ENTRY_HASH_MISMATCH";
+  }
+  const attestedHash = attestedHashes.get(entry.seq);
+  if (attestedHash !== undefined && entry.entryHash !== attestedHash) {
+    return "CHECKPOINT_HASH_MISMATCH";
+  }
+  const mustSign = isCriticalAuditEvent(entry.eventType);
+  const hasSigField = entry.signature !== undefined || entry.keyVersion !== undefined;
+  if (mustSign && !hasSigField) {
+    return "MISSING_CRITICAL_SIGNATURE";
+  }
+  if (mustSign || hasSigField) {
+    if (
+      !entry.signature ||
+      !entry.keyVersion ||
+      !verifyAuditHashSignature(entry.entryHash, entry.signature, entry.keyVersion, keyRing)
+    ) {
+      return "INVALID_CRITICAL_SIGNATURE";
+    }
+  }
+  return null;
 }
 
 export async function verifyAllAuditShards(
-  deps: { db?: Firestore; keyRing?: ReadonlyMap<string, crypto.KeyObject>; pageSize?: number } = {},
+  deps: {
+    db?: Firestore;
+    keyRing?: ReadonlyMap<string, crypto.KeyObject>;
+    pageSize?: number;
+    now?: () => Date;
+  } = {},
 ): Promise<VerifyAllShardsResult> {
   const db = deps.db ?? getAdminDb();
   const keyRing = deps.keyRing ?? getAuditKeyRing();
   const pageSize = deps.pageSize ?? AUDIT_VERIFY_PAGE_SIZE;
+  const nowMs = (deps.now ?? (() => new Date()))().getTime();
 
-  const [verifiedCheckpoints, headSnaps] = await Promise.all([
+  const [cpLoad, headSnaps] = await Promise.all([
     loadVerifiedCheckpoints(db, keyRing),
     Promise.all(
       Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) =>
@@ -255,9 +583,18 @@ export async function verifyAllAuditShards(
       ),
     ),
   ]);
+  const verifiedCheckpoints = cpLoad.checkpoints;
 
   let totalChecked = 0;
   const failedShards: Array<{ shard: number; failedIndex: number; reason: string }> = [];
+
+  if (cpLoad.tamperedCheckpointIds.length > 0) {
+    failedShards.push({
+      shard: -1,
+      failedIndex: 0,
+      reason: "TAMPERED_CHECKPOINT_DOCUMENT",
+    });
+  }
 
   for (let shard = 0; shard < AUDIT_SHARD_COUNT; shard++) {
     const headSnap = headSnaps.at(shard);
@@ -268,74 +605,155 @@ export async function verifyAllAuditShards(
     const headHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
     const shardKey = `shard_${shard}`;
 
-    let lastSeenSeq: number | undefined;
-    let lastSeenHash: string | undefined;
+    // OPUS-03 / M9d / DG-H1: Retain EVERY verified checkpoint attestation for this shard + pick highest lastSeq
+    const attestedHashes = new Map<number, string>();
+    let latestCpHead: { lastSeq: number; lastHash: string } | null = null;
+    let conflictingCheckpoints = false;
+    for (const cp of verifiedCheckpoints) {
+      const candidate = cp.shardHeads[shardKey];
+      if (candidate && candidate.lastSeq > 0) {
+        const existingHash = attestedHashes.get(candidate.lastSeq);
+        if (existingHash !== undefined && existingHash !== candidate.lastHash) {
+          conflictingCheckpoints = true;
+          break;
+        }
+        attestedHashes.set(candidate.lastSeq, candidate.lastHash);
+        if (!latestCpHead || candidate.lastSeq > latestCpHead.lastSeq) {
+          latestCpHead = candidate;
+        }
+      }
+    }
+    if (conflictingCheckpoints) {
+      failedShards.push({
+        shard,
+        failedIndex: 0,
+        reason: "CONFLICTING_CHECKPOINT_HEADS",
+      });
+      continue;
+    }
+
+    // Anti-rewind: audit_heads can NEVER regress below a cryptographically signed checkpoint
+    if (latestCpHead && headSeq < latestCpHead.lastSeq) {
+      failedShards.push({
+        shard,
+        failedIndex: 0,
+        reason: "HEAD_REWOUND_BELOW_CHECKPOINT",
+      });
+      continue;
+    }
+
+    if (latestCpHead && headSeq === latestCpHead.lastSeq && headHash !== latestCpHead.lastHash) {
+      failedShards.push({
+        shard,
+        failedIndex: 0,
+        reason: "HEAD_CHECKPOINT_HASH_MISMATCH",
+      });
+      continue;
+    }
+
+    const cpSeq = latestCpHead?.lastSeq ?? 0;
+    const cpHash = latestCpHead?.lastHash ?? AUDIT_GENESIS_HASH;
+
+    let lastLogDoc: FirebaseFirestore.QueryDocumentSnapshot | undefined;
+    let lastPreEntry: SignedAuditEntry | null = null;
+    let postExpectedSeq = cpSeq + 1;
+    let postAnchorPrevHash = cpHash;
+    let lastPostSeq: number | undefined;
+    let lastPostHash: string | undefined;
     let shardChecked = 0;
+    let postChecked = 0;
     let shardFailed = false;
-    let pageExpectedSeq: number | undefined;
-    let pageAnchorPrevHash: string | undefined;
 
     while (true) {
       let query = db.collection("audit_logs").where("shard", "==", shard).orderBy("seq", "asc");
-      if (lastSeenSeq !== undefined) {
-        query = query.startAfter(lastSeenSeq);
+      if (lastLogDoc !== undefined) {
+        query = query.startAfter(lastLogDoc);
       }
       const snap = await query.limit(pageSize).get();
       if (snap.empty) {
         break;
       }
 
-      const entries = snap.docs.map((doc) => doc.data() as SignedAuditEntry);
-      const firstEntry = entries[0];
-      if (!firstEntry) {
+      const preItems: Array<{ docId: string; entry: SignedAuditEntry }> = [];
+      const postEntries: SignedAuditEntry[] = [];
+
+      for (const doc of snap.docs) {
+        const entry = doc.data() as SignedAuditEntry;
+        if (entry.seq <= cpSeq) {
+          preItems.push({ docId: doc.id, entry });
+        } else {
+          if (doc.id !== `s${shard}_${entry.seq}`) {
+            failedShards.push({
+              shard,
+              failedIndex: shardChecked,
+              reason: "DOC_ID_MISMATCH",
+            });
+            shardFailed = true;
+            break;
+          }
+          postEntries.push(entry);
+        }
+      }
+      if (shardFailed) {
         break;
       }
 
-      // First page: anchor from genesis (seq 1) or from a verified checkpoint when 180d TTL pruned older entries
-      if (shardChecked === 0) {
-        if (firstEntry.seq === 1) {
-          pageExpectedSeq = 1;
-          pageAnchorPrevHash = AUDIT_GENESIS_HASH;
-        } else {
-          const anchorCp = verifiedCheckpoints.find(
-            (cp) => cp.shardHeads[shardKey]?.lastSeq === firstEntry.seq - 1,
-          );
-          if (anchorCp) {
-            pageExpectedSeq = firstEntry.seq;
-            pageAnchorPrevHash = anchorCp.shardHeads[shardKey]?.lastHash;
-          } else {
-            pageExpectedSeq = 1;
-            pageAnchorPrevHash = AUDIT_GENESIS_HASH;
-          }
+      // 1. Verify surviving pre-checkpoint entries for integrity without false-alarming on genuine >180d TTL gaps
+      for (const { docId, entry } of preItems) {
+        const preReason = verifySurvivingPreCheckpointEntry({
+          docId,
+          entry,
+          shard,
+          attestedHashes,
+          prevEntry: lastPreEntry,
+          nowMs,
+          keyRing,
+        });
+        if (preReason) {
+          failedShards.push({
+            shard,
+            failedIndex: shardChecked,
+            reason: preReason,
+          });
+          shardFailed = true;
+          break;
+        }
+        lastPreEntry = entry;
+        shardChecked += 1;
+      }
+      if (shardFailed) {
+        break;
+      }
+
+      // 2. Strictly verify every post-checkpoint entry contiguously from (cpSeq + 1, cpHash)
+      if (postEntries.length > 0) {
+        const result = verifyAuditShardChain(postEntries, keyRing, {
+          expectedShard: shard,
+          expectedStartSeq: postExpectedSeq,
+          anchorPrevHash: postAnchorPrevHash,
+        });
+        if (!result.valid) {
+          failedShards.push({
+            shard,
+            failedIndex: shardChecked + result.failedIndex,
+            reason: result.reason,
+          });
+          shardFailed = true;
+          break;
+        }
+        const lastPost = postEntries[postEntries.length - 1];
+        shardChecked += result.checked;
+        postChecked += result.checked;
+        if (lastPost) {
+          lastPostSeq = lastPost.seq;
+          lastPostHash = lastPost.entryHash;
+          postExpectedSeq = lastPost.seq + 1;
+          postAnchorPrevHash = lastPost.entryHash;
         }
       }
 
-      const result = verifyAuditShardChain(entries, keyRing, {
-        expectedShard: shard,
-        expectedStartSeq: pageExpectedSeq,
-        anchorPrevHash: pageAnchorPrevHash,
-      });
-
-      if (!result.valid) {
-        failedShards.push({
-          shard,
-          failedIndex: shardChecked + result.failedIndex,
-          reason: result.reason,
-        });
-        shardFailed = true;
-        break;
-      }
-
-      const lastEntry = entries[entries.length - 1];
-      shardChecked += result.checked;
-      if (lastEntry) {
-        lastSeenSeq = lastEntry.seq;
-        lastSeenHash = lastEntry.entryHash;
-        pageExpectedSeq = lastEntry.seq + 1;
-        pageAnchorPrevHash = lastEntry.entryHash;
-      }
-
-      if (snap.docs.length < pageSize) {
+      lastLogDoc = snap.docs[snap.docs.length - 1];
+      if (snap.docs.length < pageSize || !lastLogDoc) {
         break;
       }
     }
@@ -344,29 +762,43 @@ export async function verifyAllAuditShards(
       continue;
     }
 
-    // P2-17: Assert tail matches audit_heads/shard_{N} to detect tail-truncation tampering
-    if (shardChecked === 0) {
-      if (headSeq > 0) {
-        const fullyExpiredAtVerifiedCheckpoint = verifiedCheckpoints.some(
-          (cp) =>
-            cp.shardHeads[shardKey]?.lastSeq === headSeq &&
-            cp.shardHeads[shardKey]?.lastHash === headHash,
-        );
-        if (!fullyExpiredAtVerifiedCheckpoint) {
-          failedShards.push({
-            shard,
-            failedIndex: 0,
-            reason: "TAIL_TRUNCATED_OR_MISSING_ENTRIES",
-          });
-        }
-      }
+    // DG-H1: If a surviving pre-checkpoint entry is NOT yet TTL-expired, cpSeq (newer) MUST also survive
+    if (
+      lastPreEntry &&
+      cpSeq > 0 &&
+      lastPreEntry.seq < cpSeq &&
+      getEffectiveAuditExpiryMs(lastPreEntry) > nowMs
+    ) {
+      failedShards.push({
+        shard,
+        failedIndex: Math.max(0, shardChecked - 1),
+        reason: "MISSING_CHECKPOINT_ENTRY",
+      });
       continue;
     }
 
-    if (headSeq > 0 && (lastSeenSeq !== headSeq || lastSeenHash !== headHash)) {
+    if (headSeq > cpSeq) {
+      if (postChecked === 0) {
+        failedShards.push({
+          shard,
+          failedIndex: shardChecked,
+          reason: "TAIL_TRUNCATED_OR_MISSING_ENTRIES",
+        });
+        continue;
+      }
+      if (lastPostSeq !== headSeq || lastPostHash !== headHash) {
+        failedShards.push({
+          shard,
+          failedIndex: Math.max(0, shardChecked - 1),
+          reason: "HEAD_TAIL_MISMATCH",
+        });
+        continue;
+      }
+    } else if (postChecked > 0) {
+      // Entries exist past headSeq (head regression / orphaned entries)
       failedShards.push({
         shard,
-        failedIndex: shardChecked - 1,
+        failedIndex: Math.max(0, shardChecked - 1),
         reason: "HEAD_TAIL_MISMATCH",
       });
       continue;

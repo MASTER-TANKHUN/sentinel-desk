@@ -12,6 +12,7 @@ import {
   clearAllAuthCookies,
   clearWebAuthnChallengeCookie,
   REFRESH_COOKIE_MAX_AGE_SECONDS,
+  SECURE_COOKIE_NAMES,
   signWebAuthnChallengeCookie,
   verifyWebAuthnChallengeCookie,
   WEBAUTHN_COOKIE_MAX_AGE_SECONDS,
@@ -50,6 +51,7 @@ import {
 } from "@/server/security/jwt";
 import { LocalKmsProvider } from "@/server/security/kms";
 import { LocalSlidingWindowRateLimiter } from "@/server/security/rate-limit";
+import { createTokenCapture } from "../helpers/auth-test-meta";
 import { FakeFirestore } from "../helpers/fake-firestore";
 
 const MASTER_HEX = "11".repeat(32);
@@ -82,6 +84,8 @@ function makeDeps(clock: { ms: number }) {
   const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const signingPrivateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 
+  const tokens = createTokenCapture();
+
   return {
     fake,
     db,
@@ -103,6 +107,8 @@ function makeDeps(clock: { ms: number }) {
     allowLocalTurnstileBypass: true,
     constantTimeFloorMs: 1,
     now: () => clock.ms,
+    onTokenIssued: tokens.onTokenIssued,
+    tokens,
   };
 }
 
@@ -153,7 +159,7 @@ describe("cookies strict attribute assertions", () => {
       { accessToken: "acc1", refreshCookieValue: "sid1.sec1", csrfToken: "csrf1" },
       prodEnv,
     );
-    expect(res.cookies.get(COOKIE_NAMES.access)).toMatchObject({
+    expect(res.cookies.get(SECURE_COOKIE_NAMES.access)).toMatchObject({
       value: "acc1",
       httpOnly: true,
       secure: true,
@@ -161,7 +167,7 @@ describe("cookies strict attribute assertions", () => {
       path: "/",
       maxAge: ACCESS_TOKEN_TTL_SECONDS,
     });
-    expect(res.cookies.get(COOKIE_NAMES.refresh)).toMatchObject({
+    expect(res.cookies.get(SECURE_COOKIE_NAMES.refresh)).toMatchObject({
       value: "sid1.sec1",
       httpOnly: true,
       secure: true,
@@ -169,7 +175,7 @@ describe("cookies strict attribute assertions", () => {
       path: "/api/auth",
       maxAge: REFRESH_COOKIE_MAX_AGE_SECONDS,
     });
-    expect(res.cookies.get(COOKIE_NAMES.csrf)).toMatchObject({
+    expect(res.cookies.get(SECURE_COOKIE_NAMES.csrf)).toMatchObject({
       value: "csrf1",
       httpOnly: false,
       secure: true,
@@ -177,7 +183,7 @@ describe("cookies strict attribute assertions", () => {
       path: "/",
       maxAge: REFRESH_COOKIE_MAX_AGE_SECONDS,
     });
-    expect(res.cookies.get(COOKIE_NAMES.mfaSetup)).toMatchObject({
+    expect(res.cookies.get(SECURE_COOKIE_NAMES.mfaSetup)).toMatchObject({
       value: "",
       httpOnly: true,
       secure: true,
@@ -207,7 +213,7 @@ describe("cookies strict attribute assertions", () => {
 
     const csrfRes = NextResponse.json({ ok: true });
     applyCsrfCookie(csrfRes, "csrf-only", prodEnv);
-    expect(csrfRes.cookies.get(COOKIE_NAMES.csrf)).toMatchObject({
+    expect(csrfRes.cookies.get(SECURE_COOKIE_NAMES.csrf)).toMatchObject({
       value: "csrf-only",
       httpOnly: false,
       secure: true,
@@ -218,7 +224,7 @@ describe("cookies strict attribute assertions", () => {
 
     const waRes = NextResponse.json({ ok: true });
     applyWebAuthnChallengeCookie(waRes, "ch.sig", prodEnv);
-    expect(waRes.cookies.get(COOKIE_NAMES.webauthnChallenge)).toMatchObject({
+    expect(waRes.cookies.get(SECURE_COOKIE_NAMES.webauthnChallenge)).toMatchObject({
       value: "ch.sig",
       httpOnly: true,
       secure: true,
@@ -227,7 +233,7 @@ describe("cookies strict attribute assertions", () => {
       maxAge: WEBAUTHN_COOKIE_MAX_AGE_SECONDS,
     });
     clearWebAuthnChallengeCookie(waRes, prodEnv);
-    expect(waRes.cookies.get(COOKIE_NAMES.webauthnChallenge)).toMatchObject({
+    expect(waRes.cookies.get(SECURE_COOKIE_NAMES.webauthnChallenge)).toMatchObject({
       value: "",
       httpOnly: true,
       secure: true,
@@ -239,11 +245,11 @@ describe("cookies strict attribute assertions", () => {
     const clrRes = NextResponse.json({ ok: true });
     clearAllAuthCookies(clrRes, prodEnv);
     for (const [name, expectedPath, expectedHttpOnly] of [
-      [COOKIE_NAMES.access, "/", true],
-      [COOKIE_NAMES.refresh, "/api/auth", true],
-      [COOKIE_NAMES.mfaSetup, "/", true],
-      [COOKIE_NAMES.webauthnChallenge, "/api/auth", true],
-      [COOKIE_NAMES.csrf, "/", false],
+      [SECURE_COOKIE_NAMES.access, "/", true],
+      [SECURE_COOKIE_NAMES.refresh, "/api/auth", true],
+      [SECURE_COOKIE_NAMES.mfaSetup, "/", true],
+      [SECURE_COOKIE_NAMES.webauthnChallenge, "/api/auth", true],
+      [SECURE_COOKIE_NAMES.csrf, "/", false],
     ] as const) {
       expect(clrRes.cookies.get(name)).toMatchObject({
         value: "",
@@ -480,12 +486,13 @@ describe("session & refresh exhaustive boundary and rejection paths", () => {
       code: "UNAUTHORIZED",
     });
 
-    // 6. Refresh rate limit (30/15m)
+    // 6. Refresh per-sid rate limit (5/60s)
     const rlIp = makeMeta("203.0.113.61");
-    for (let i = 0; i < 30; i++) {
-      await rotateRefreshToken("missing.tok", rlIp, deps);
+    const rlCookie = `sid_00000000-0000-4000-8000-000000000061.${"R".repeat(43)}`;
+    for (let i = 0; i < 5; i++) {
+      await rotateRefreshToken(rlCookie, rlIp, deps);
     }
-    const rlRes = await rotateRefreshToken("missing.tok", rlIp, deps);
+    const rlRes = await rotateRefreshToken(rlCookie, rlIp, deps);
     expect(rlRes.ok).toBe(false);
     if (!rlRes.ok) {
       expect(rlRes.status).toBe(429);
@@ -504,7 +511,7 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
     const meta = makeMeta("203.0.113.70", "Chrome/130");
     const otherMeta = makeMeta("203.0.113.70", "Safari/17");
 
-    const signup = await signupUser(
+    await signupUser(
       {
         email: "mfa-edge@sentineldesk.local",
         password: "Quantum-Ledger-Vault-99!",
@@ -514,7 +521,7 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       meta,
       deps,
     );
-    const vTok = (signup.ok && signup.verificationToken) || "";
+    const vTok = deps.tokens.consumeVerifyToken() ?? "";
     expect((await verifyEmailToken(vTok, meta, deps)).ok).toBe(true);
 
     // Wrong-purpose token on verifyEmailToken & expired token on verifyEmailToken
@@ -615,17 +622,18 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       ),
     ).toEqual({ ok: false, status: 401, code: "INVALID_CHALLENGE" });
 
-    // MFA verify rate limit (limit = 10)
+    // MFA verify per-challenge rate limit (limit = 10 under M7)
     const rlMeta = makeMeta("203.0.113.71");
+    const rlChallengeTok = "mfa_rl_challenge_token_123456";
     for (let i = 0; i < 10; i++) {
       await verifyMfaChallenge(
-        { challengeToken: "short", method: "totp", code: "123456" },
+        { challengeToken: rlChallengeTok, method: "totp", code: "123456" },
         rlMeta,
         deps,
       );
     }
     const rlBlocked = await verifyMfaChallenge(
-      { challengeToken: "short", method: "totp", code: "123456" },
+      { challengeToken: rlChallengeTok, method: "totp", code: "123456" },
       rlMeta,
       deps,
     );
@@ -788,9 +796,10 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       meta,
       deps,
     );
-    expect(resetReq.ok && resetReq.resetToken).toBeTruthy();
+    const resetTok = deps.tokens.consumeResetToken() ?? "";
+    expect(resetReq.ok && resetTok).toBeTruthy();
     const weakReset = await confirmPasswordReset(
-      { token: (resetReq.ok && resetReq.resetToken) || "", newPassword: "short" },
+      { token: resetTok, newPassword: "short" },
       meta,
       deps,
     );
@@ -809,7 +818,7 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
 
     const suspConfirm = await confirmPasswordReset(
       {
-        token: (resetReq.ok && resetReq.resetToken) || "",
+        token: resetTok,
         newPassword: "Strong-Suspended-Reset-99!",
       },
       meta,
@@ -907,15 +916,9 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       code: "INVALID_OR_EXPIRED_TOKEN",
     });
 
-    expect(
-      (
-        await verifyEmailToken(
-          (longNameSignup.ok && longNameSignup.verificationToken) || "",
-          meta,
-          deps,
-        )
-      ).ok,
-    ).toBe(true);
+    expect((await verifyEmailToken(deps.tokens.consumeVerifyToken() ?? "", meta, deps)).ok).toBe(
+      true,
+    );
 
     // --- LOGIN unknown email, exponential lockout, lockout expiry, rate limit ---
     const unknownLogin = await loginWithPassword(
@@ -1489,9 +1492,9 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       ),
     ).toEqual({ ok: false, status: 401, code: "INVALID_CHALLENGE" });
 
-    // Passkey auth rate limit (10)
+    // Passkey auth per-IP rate limit (passkeyVerifyIp = 120 under M7)
     const pkRlMeta = makeMeta("203.0.113.83");
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 120; i++) {
       await finishPasskeyAuthentication(
         {
           signedChallengeCookie: undefined,
@@ -1616,7 +1619,8 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       deps,
     );
     expect(s.ok).toBe(true);
-    if (!s.ok || !s.verificationToken || !s.outboxId) return;
+    const sVerTok = deps.tokens.consumeVerifyToken();
+    if (!s.ok || !sVerTok || !s.outboxId) return;
 
     const uid = Array.from(deps.fake.store.get("users")?.keys() ?? [])[0] as string;
     const signupAudit = Array.from(deps.fake.store.get("audit_logs")?.values() ?? []).find(
@@ -1630,7 +1634,7 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       metadata: { locale: "th" },
     });
 
-    const verified = await verifyEmailToken(s.verificationToken, meta, deps);
+    const verified = await verifyEmailToken(sVerTok, meta, deps);
     expect(verified).toEqual({ ok: true, uid });
     expect(
       deps.fake.store
@@ -1853,9 +1857,10 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
         rMeta,
         deps,
       );
-      expect(rReq.ok && rReq.resetToken).toBeTruthy();
+      const rTok = deps.tokens.consumeResetToken() ?? "";
+      expect(rReq.ok && rTok).toBeTruthy();
       const rConf = await confirmPasswordReset(
-        { token: (rReq.ok && rReq.resetToken) || "", newPassword: passwords[i] as string },
+        { token: rTok, newPassword: passwords[i] as string },
         rMeta,
         deps,
       );
@@ -1868,10 +1873,12 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       makeMeta("203.0.113.98"),
       deps,
     );
+    const rCheckTok = deps.tokens.consumeResetToken() ?? "";
+    expect(rCheck.ok && rCheckTok).toBeTruthy();
     expect(
       await confirmPasswordReset(
         {
-          token: (rCheck.ok && rCheck.resetToken) || "",
+          token: rCheckTok,
           newPassword: "Vault-Matrix-Alpha-1!",
         },
         makeMeta("203.0.113.98"),
@@ -1882,7 +1889,7 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
     // Adding a 6th password rotates history cap to 5, then Alpha is evicted and allowed on next reset
     const r6 = await confirmPasswordReset(
       {
-        token: (rCheck.ok && rCheck.resetToken) || "",
+        token: rCheckTok,
         newPassword: "Persist-Password-Zeta-6!",
       },
       makeMeta("203.0.113.98"),
@@ -1917,8 +1924,9 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       deps,
     );
     expect(s.ok).toBe(true);
-    if (!s.ok || !s.verificationToken) throw new Error("signup failed");
-    const v = await verifyEmailToken(s.verificationToken, meta, deps);
+    const deepVerTok = deps.tokens.consumeVerifyToken();
+    if (!s.ok || !deepVerTok) throw new Error("signup failed");
+    const v = await verifyEmailToken(deepVerTok, meta, deps);
     expect(v.ok).toBe(true);
     if (!v.ok) throw new Error("verify failed");
     const uid = v.uid;
@@ -1958,8 +1966,9 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       meta,
       deps,
     );
+    const req1ResetTok = deps.tokens.consumeResetToken();
     expect(req1.ok).toBe(true);
-    if (!req1.ok || !req1.resetToken || !req1.outboxId) throw new Error("req1 failed");
+    if (!req1.ok || !req1ResetTok || !req1.outboxId) throw new Error("req1 failed");
 
     // Existing used token stays un-invalidated, already-invalidated keeps its timestamp, open token gets invalidated
     expect(tokensMap.get(usedHash)?.invalidatedAt).toBeNull();
@@ -1980,7 +1989,7 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
     expect(resetPlain.locale).toBe("th");
     expect(resetPlain.payload.displayName).toBe("Deep Resetter");
     expect(resetPlain.payload.resetUrl).toBe(
-      `http://localhost:3000/th/auth/reset-password?token=${encodeURIComponent(req1.resetToken)}`,
+      `http://localhost:3000/th/auth/reset-password#token=${encodeURIComponent(req1ResetTok)}`,
     );
 
     // Verify audit log for reset_requested
@@ -2070,7 +2079,7 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
 
     // Valid exact 16-char token with weak password containing displayName rejects with WEAK_PASSWORD (proves length 16 passed!)
     const userRow = deps.fake.store.get("users")?.get(uid) as Record<string, unknown>;
-    const req1Hash = hashTokenSha256(req1.resetToken);
+    const req1Hash = hashTokenSha256(req1ResetTok);
     tokensMap.set(tok16Hash, {
       uid,
       purpose: "reset_password",
@@ -2107,7 +2116,7 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
     userRow.activeResetTokenHash = req1Hash;
     userRow.locale = undefined;
     const c1 = await confirmPasswordReset(
-      { token: `  ${req1.resetToken}  `, newPassword: "Deep-Reset-Next-2!" },
+      { token: `  ${req1ResetTok}  `, newPassword: "Deep-Reset-Next-2!" },
       meta,
       deps,
     );
@@ -2360,19 +2369,11 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
     expect(anomAudit?.targetType).toBe("passkey");
     expect(anomAudit?.targetId).toBe(regDone.credentialIdHash);
 
-    // finishPasskeyAuthentication: exact expMs === nowMs -> INVALID_CHALLENGE
+    // finishPasskeyAuthentication: exact expMs === nowMs -> INVALID_CHALLENGE (stateless sealed cookie TTL = 5m)
     const authOptsExp = await startPasskeyAuthentication({}, meta, deps);
     if (!authOptsExp.ok) throw new Error("authOptsExp failed");
-    const authExpChId = verifyWebAuthnChallengeCookie(
-      authOptsExp.signedChallengeCookie,
-      WEBAUTHN_COOKIE_KEY,
-    ) as string;
-    const authExpHash = hashTokenSha256(authExpChId);
-    const savedAuthCh = { ...(tokensMap.get(authExpHash) as Record<string, unknown>) };
-    tokensMap.set(authExpHash, {
-      ...savedAuthCh,
-      expiresAt: new Date(clock.ms).toISOString(),
-    });
+    const savedClockBeforeExp = clock.ms;
+    clock.ms = savedClockBeforeExp + 5 * 60_000;
     expect(
       await finishPasskeyAuthentication(
         {
@@ -2383,6 +2384,7 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
         deps,
       ),
     ).toEqual({ ok: false, status: 401, code: "INVALID_CHALLENGE" });
+    clock.ms = savedClockBeforeExp;
 
     // finishPasskeyAuthentication: unverified or !mfaEnabled user -> 401 PASSKEY_VERIFICATION_FAILED
     const authOptsInactive = await startPasskeyAuthentication({}, meta, deps);

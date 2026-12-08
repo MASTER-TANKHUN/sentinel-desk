@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { crc32c } from "@/server/security/crc32c";
 import {
   buildFindingEvidenceAad,
   buildOutboxAad,
@@ -208,6 +209,8 @@ describe("kms and envelope encryption (ADR-04)", () => {
         name: string;
         plaintext: Uint8Array;
         additionalAuthenticatedData?: Uint8Array;
+        plaintextCrc32c?: { value: number };
+        additionalAuthenticatedDataCrc32c?: { value: number };
       }) => {
         lastEncryptName = req.name;
         lastEncryptAad = Buffer.from(req.additionalAuthenticatedData ?? []).toString("utf8");
@@ -218,15 +221,32 @@ describe("kms and envelope encryption (ADR-04)", () => {
         }
         const ct = Buffer.concat([cipher.update(req.plaintext), cipher.final()]);
         const tag = cipher.getAuthTag();
-        return [{ name: keyVersionName, ciphertext: Buffer.concat([iv, tag, ct]) }] as const;
+        const packed = Buffer.concat([iv, tag, ct]);
+        return [
+          {
+            name: keyVersionName,
+            ciphertext: packed,
+            verifiedPlaintextCrc32c: req.plaintextCrc32c?.value === crc32c(req.plaintext),
+            verifiedAdditionalAuthenticatedDataCrc32c:
+              req.additionalAuthenticatedDataCrc32c?.value ===
+              crc32c(req.additionalAuthenticatedData ?? Buffer.alloc(0)),
+            ciphertextCrc32c: { value: crc32c(packed) },
+          },
+        ] as const;
       },
       decrypt: async (req: {
         name: string;
         ciphertext: Uint8Array;
         additionalAuthenticatedData?: Uint8Array;
+        ciphertextCrc32c?: { value: number };
+        additionalAuthenticatedDataCrc32c?: { value: number };
       }) => {
         lastDecryptName = req.name;
         lastDecryptAad = Buffer.from(req.additionalAuthenticatedData ?? []).toString("utf8");
+        expect(req.ciphertextCrc32c?.value).toBe(crc32c(req.ciphertext));
+        expect(req.additionalAuthenticatedDataCrc32c?.value).toBe(
+          crc32c(req.additionalAuthenticatedData ?? Buffer.alloc(0)),
+        );
         const buf = Buffer.from(req.ciphertext);
         const iv = buf.subarray(0, 12);
         const tag = buf.subarray(12, 28);
@@ -236,7 +256,8 @@ describe("kms and envelope encryption (ADR-04)", () => {
           decipher.setAAD(Buffer.from(req.additionalAuthenticatedData));
         }
         decipher.setAuthTag(tag);
-        return [{ plaintext: Buffer.concat([decipher.update(ct), decipher.final()]) }] as const;
+        const pt = Buffer.concat([decipher.update(ct), decipher.final()]);
+        return [{ plaintext: pt, plaintextCrc32c: { value: crc32c(pt) } }] as const;
       },
     };
 
@@ -275,9 +296,22 @@ describe("kms and envelope encryption (ADR-04)", () => {
     await expect(gcpKms.wrapKey(Buffer.alloc(16))).rejects.toThrow(/32 bytes/i);
 
     // Base64 string responses + error handling + buffer zeroization
+    const strCt = Buffer.alloc(32, 7);
+    const strPt = Buffer.alloc(32, 9);
     const strClient = {
-      encrypt: async () => [{ ciphertext: Buffer.alloc(32, 7).toString("base64") }] as const,
-      decrypt: async () => [{ plaintext: Buffer.alloc(32, 9).toString("base64") }] as const,
+      encrypt: async () =>
+        [
+          {
+            ciphertext: strCt.toString("base64"),
+            verifiedPlaintextCrc32c: true,
+            verifiedAdditionalAuthenticatedDataCrc32c: true,
+            ciphertextCrc32c: { value: String(crc32c(strCt)) },
+          },
+        ] as const,
+      decrypt: async () =>
+        [
+          { plaintext: strPt.toString("base64"), plaintextCrc32c: { value: crc32c(strPt) } },
+        ] as const,
     };
     const strKms = new GcpKmsProvider({ keyResource, client: strClient });
     const wrapped = await strKms.wrapKey(Buffer.alloc(32, 1));
@@ -287,7 +321,8 @@ describe("kms and envelope encryption (ADR-04)", () => {
     const badBuf = Buffer.alloc(10, 0xab);
     const badClient = {
       encrypt: async () => [{ ciphertext: null }] as const,
-      decrypt: async () => [{ plaintext: badBuf }] as const,
+      decrypt: async () =>
+        [{ plaintext: badBuf, plaintextCrc32c: { value: crc32c(badBuf) } }] as const,
     };
     const badKms = new GcpKmsProvider({ keyResource, client: badClient });
     await expect(badKms.wrapKey(Buffer.alloc(32))).rejects.toThrow(/empty ciphertext/i);

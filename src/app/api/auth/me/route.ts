@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { COOKIE_NAMES } from "@/server/auth/cookies";
+import { getAuthCookieValue } from "@/server/auth/cookies";
 import { getRouteRequestMeta, handleAuthRouteError } from "@/server/auth/route-guard";
 import { requireSessionCore } from "@/server/auth/session";
 
@@ -7,7 +7,7 @@ export async function GET(request: NextRequest) {
   try {
     const reqMeta = getRouteRequestMeta(request);
     const session = await requireSessionCore({
-      accessToken: request.cookies.get(COOKIE_NAMES.access)?.value,
+      accessToken: getAuthCookieValue(request.cookies, "access"),
       currentUaHash: reqMeta.uaHash,
     });
 

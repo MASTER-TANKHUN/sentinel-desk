@@ -1,16 +1,22 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { applySessionCookies, COOKIE_NAMES, clearAllAuthCookies } from "@/server/auth/cookies";
+import {
+  applySessionCookies,
+  clearAllAuthCookies,
+  getAuthCookieValue,
+} from "@/server/auth/cookies";
 import { parseRefreshCookieValue } from "@/server/auth/helpers";
 import { rotateRefreshToken } from "@/server/auth/refresh";
 import {
+  getRouteAuthDeps,
   getRouteRequestMeta,
   handleAuthRouteError,
+  jsonAuthError,
   verifyRouteCsrf,
 } from "@/server/auth/route-guard";
 
 export async function POST(request: NextRequest) {
   try {
-    const rawRefresh = request.cookies.get(COOKIE_NAMES.refresh)?.value;
+    const rawRefresh = getAuthCookieValue(request.cookies, "refresh");
     const parsedRefresh = parseRefreshCookieValue(rawRefresh);
     if (!parsedRefresh) {
       return NextResponse.json({ ok: false, code: "UNAUTHORIZED" }, { status: 401 });
@@ -20,16 +26,10 @@ export async function POST(request: NextRequest) {
     if (csrfError) return csrfError;
 
     const reqMeta = getRouteRequestMeta(request);
-    const result = await rotateRefreshToken(rawRefresh, reqMeta);
+    const result = await rotateRefreshToken(rawRefresh, reqMeta, getRouteAuthDeps());
 
     if (!result.ok) {
-      const headers: HeadersInit = result.retryAfterSeconds
-        ? { "Retry-After": String(result.retryAfterSeconds) }
-        : {};
-      const response = NextResponse.json(
-        { ok: false, code: result.code },
-        { status: result.status, headers },
-      );
+      const response = jsonAuthError(result);
       if (result.status === 401) {
         clearAllAuthCookies(response);
       }

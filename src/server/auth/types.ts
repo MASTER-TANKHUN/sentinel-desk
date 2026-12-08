@@ -1,9 +1,16 @@
 import "server-only";
+import crypto from "node:crypto";
 import type { Firestore } from "firebase-admin/firestore";
-import { getServerEnv } from "@/env";
+import { getServerEnv, isRealProductionRuntime } from "@/env";
+import {
+  type AppendAuditLogInput,
+  drainAuditOutboxEntry,
+  enqueueAuditOutboxInTransaction,
+} from "@/server/audit/log";
 import { getAdminDb } from "@/server/firebase/admin";
 import { HKDF_PURPOSES } from "@/server/security/hkdf";
 import type { KmsProvider } from "@/server/security/kms";
+import { getSecurityLogger } from "@/server/security/logger";
 import type { RateLimiter } from "@/server/security/rate-limit";
 import { deriveServerPurposeKey, getKmsProvider, getRateLimiter } from "@/server/security/runtime";
 
@@ -21,6 +28,7 @@ export interface AuthServiceDeps {
   totpReplayKey?: Buffer;
   backupCodeKey?: Buffer;
   webauthnCookieKey?: Buffer;
+  webauthnSealKey?: Buffer;
   appBaseUrl?: string;
   webauthnRpId?: string;
   webauthnRpName?: string;
@@ -28,6 +36,10 @@ export interface AuthServiceDeps {
   allowLocalTurnstileBypass?: boolean;
   constantTimeFloorMs?: number;
   now?: () => number;
+  /** Optional async drain scheduler (e.g. Next.js `after()`). If omitted, drains best-effort inline without throwing. */
+  scheduleAuditDrain?: (outboxId: string) => void;
+  /** OPUS-24: Test/harness callback receiving raw issued tokens instead of returning them in service results. */
+  onTokenIssued?: (purpose: "verify_email" | "reset_password", token: string) => void;
 }
 
 export interface ResolvedAuthDeps {
@@ -44,6 +56,7 @@ export interface ResolvedAuthDeps {
   getTotpReplayKey: () => Buffer;
   getBackupCodeKey: () => Buffer;
   getWebauthnCookieKey: () => Buffer;
+  getWebauthnSealKey: () => Buffer;
   appBaseUrl: string;
   webauthnRpId: string;
   webauthnRpName: string;
@@ -51,6 +64,8 @@ export interface ResolvedAuthDeps {
   allowLocalTurnstileBypass: boolean;
   constantTimeFloorMs: number;
   now: () => number;
+  scheduleAuditDrain?: (outboxId: string) => void;
+  onTokenIssued?: (purpose: "verify_email" | "reset_password", token: string) => void;
 }
 
 export function resolveAuthDeps(deps: AuthServiceDeps = {}): ResolvedAuthDeps {
@@ -83,6 +98,14 @@ export function resolveAuthDeps(deps: AuthServiceDeps = {}): ResolvedAuthDeps {
       deps.backupCodeKey ?? deriveServerPurposeKey(HKDF_PURPOSES.BACKUP_CODE_HMAC),
     getWebauthnCookieKey: () =>
       deps.webauthnCookieKey ?? deriveServerPurposeKey(HKDF_PURPOSES.WEBAUTHN_CHALLENGE_COOKIE),
+    getWebauthnSealKey: () =>
+      deps.webauthnSealKey ??
+      (deps.webauthnCookieKey
+        ? crypto
+            .createHmac("sha256", deps.webauthnCookieKey)
+            .update(HKDF_PURPOSES.WEBAUTHN_CHALLENGE_SEAL, "utf8")
+            .digest()
+        : deriveServerPurposeKey(HKDF_PURPOSES.WEBAUTHN_CHALLENGE_SEAL)),
     appBaseUrl: (deps.appBaseUrl ?? env?.APP_BASE_URL ?? "http://localhost:3000").replace(
       /\/$/,
       "",
@@ -91,11 +114,55 @@ export function resolveAuthDeps(deps: AuthServiceDeps = {}): ResolvedAuthDeps {
     webauthnRpName: deps.webauthnRpName ?? env?.WEBAUTHN_RP_NAME ?? "SentinelDesk",
     turnstileSecretKey: deps.turnstileSecretKey ?? env?.TURNSTILE_SECRET_KEY,
     allowLocalTurnstileBypass:
-      deps.allowLocalTurnstileBypass ??
-      (env?.LOCAL_PENTEST_MODE === "true" || env?.NODE_ENV !== "production"),
+      deps.allowLocalTurnstileBypass ?? (env ? !isRealProductionRuntime(env) : true),
     constantTimeFloorMs:
-      deps.constantTimeFloorMs ??
-      (env?.NODE_ENV === "production" && env?.LOCAL_PENTEST_MODE !== "true" ? 350 : 120),
+      deps.constantTimeFloorMs ?? (env && isRealProductionRuntime(env) ? 350 : 120),
     now: deps.now ?? (() => Date.now()),
+    scheduleAuditDrain: deps.scheduleAuditDrain,
+    onTokenIssued: deps.onTokenIssued,
   };
+}
+
+/**
+ * OPUS-15 / M9e (D6 = B') & CQ-3: Drains or schedules a transactional `audit_outbox` entry
+ * without ever throwing a 500 back to the caller. If inline drain fails, the row remains
+ * `"pending"` without `ttlAt` for Vercel Cron recovery.
+ */
+export async function drainOrScheduleAuditOutbox(
+  outboxIds: string | readonly string[] | null | undefined,
+  deps: ResolvedAuthDeps,
+): Promise<void> {
+  if (!outboxIds) {
+    return;
+  }
+  const ids = typeof outboxIds === "string" ? [outboxIds] : outboxIds;
+  for (const id of ids) {
+    if (!id) continue;
+    if (deps.scheduleAuditDrain) {
+      deps.scheduleAuditDrain(id);
+      continue;
+    }
+    try {
+      await drainAuditOutboxEntry(id, {
+        db: deps.db,
+        signingPrivateKeyPem: deps.signingPrivateKeyPem,
+        now: () => new Date(deps.now()),
+      });
+    } catch (err) {
+      getSecurityLogger().warn({ err, outboxId: id }, "audit_outbox_inline_drain_deferred");
+    }
+  }
+}
+
+/**
+ * Enqueues a standalone audit event into `audit_outbox` and triggers drain without risking 500s.
+ */
+export async function recordStandaloneAuditEvent(
+  input: AppendAuditLogInput,
+  deps: ResolvedAuthDeps,
+): Promise<void> {
+  const outboxId = await deps.db.runTransaction(async (tx) => {
+    return enqueueAuditOutboxInTransaction(tx, deps.db, input, deps.now());
+  });
+  await drainOrScheduleAuditOutbox(outboxId, deps);
 }
