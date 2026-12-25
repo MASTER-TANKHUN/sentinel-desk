@@ -1,12 +1,23 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { ArchiveAssetButton, CreateAssetForm } from "@/components/domain/AssetForms";
+import { ListPager } from "@/components/domain/ListPager";
 import { SeverityBadge } from "@/components/domain/SeverityBadge";
 import { listAssets } from "@/server/domain/assets";
-import { buildRscReadContext, requireWorkspacePageSession } from "@/server/domain/page-session";
+import {
+  buildRscReadContext,
+  loadListPage,
+  requireWorkspacePageSession,
+} from "@/server/domain/page-session";
 
-export default async function AssetsPage({ params }: { params: Promise<{ locale: string }> }) {
-  const { locale: rawLocale } = await params;
+export default async function AssetsPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ locale: string }>;
+  searchParams: Promise<{ cursor?: string }>;
+}) {
+  const [{ locale: rawLocale }, { cursor }] = await Promise.all([params, searchParams]);
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
   const { locale, session } = await requireWorkspacePageSession(
     rawLocale,
@@ -16,7 +27,9 @@ export default async function AssetsPage({ params }: { params: Promise<{ locale:
   const [t, tWs, result] = await Promise.all([
     getTranslations({ locale, namespace: "assets" }),
     getTranslations({ locale, namespace: "workspace" }),
-    listAssets(buildRscReadContext(session), { archived: false, limit: 50 }),
+    loadListPage(cursor, (c) =>
+      listAssets(buildRscReadContext(session), { archived: false, limit: 50, cursor: c }),
+    ),
   ]);
 
   return (
@@ -128,6 +141,12 @@ export default async function AssetsPage({ params }: { params: Promise<{ locale:
             </table>
           </div>
         )}
+        <ListPager
+          basePath={`/${locale}/app/assets`}
+          nextCursor={result.nextCursor}
+          isFirstPage={!cursor}
+          labels={{ aria: tWs("pagerAria"), first: tWs("pagerFirst"), next: tWs("pagerNext") }}
+        />
       </section>
     </div>
   );

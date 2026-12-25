@@ -1,5 +1,6 @@
 import "server-only";
 import crypto from "node:crypto";
+import type { Firestore } from "firebase-admin/firestore";
 import { getServerEnv } from "@/env";
 import { appendAuditLog, enqueueAuditOutboxInTransaction } from "@/server/audit/log";
 import { getAdminDb } from "@/server/firebase/admin";
@@ -38,7 +39,9 @@ import {
   toPublicFindingView,
 } from "./types";
 
-const MAX_EXPORT_FINDINGS = 500;
+const EXPORT_PAGE_SIZE = 200;
+// Bounds memory of one export; reaching it is reported in the result, never hidden
+export const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
 
 function parseOrThrow<T>(
   parsed:
@@ -494,9 +497,37 @@ export async function revealFindingEvidence(
   };
 }
 
-export type ExportFindingsResult =
-  | { format: "csv"; csv: string; count: number }
-  | { format: "json"; report: SignedFindingReport; count: number };
+export type ExportFindingsResult = { count: number; totalCount: number; complete: boolean } & (
+  | { format: "csv"; csv: string }
+  | { format: "json"; report: SignedFindingReport }
+);
+
+async function collectFindingsForExport(
+  db: Firestore,
+  workspaceId: string,
+): Promise<{ findings: PublicFindingView[]; totalCount: number; complete: boolean }> {
+  const base = db.collection("findings").where("workspaceId", "==", workspaceId);
+  const totalCount = (await base.count().get()).data().count;
+  const ordered = base.orderBy("createdAt", "desc").limit(EXPORT_PAGE_SIZE);
+  const findings: PublicFindingView[] = [];
+  let bytes = 0;
+  let page = await ordered.get();
+  while (true) {
+    for (const doc of page.docs) {
+      const view = toPublicFindingView(doc.data() as FindingDoc);
+      bytes += Buffer.byteLength(JSON.stringify(view), "utf8");
+      if (bytes > MAX_EXPORT_BYTES) {
+        return { findings, totalCount, complete: false };
+      }
+      findings.push(view);
+    }
+    const last = page.docs.at(-1);
+    if (!last || page.docs.length < EXPORT_PAGE_SIZE) {
+      return { findings, totalCount, complete: true };
+    }
+    page = await ordered.startAfter(last).get();
+  }
+}
 
 export async function exportWorkspaceFindings(
   ctx: DomainActionContext,
@@ -505,7 +536,7 @@ export async function exportWorkspaceFindings(
 ): Promise<ExportFindingsResult> {
   assertPatScope(ctx.actor, "findings:read");
 
-  // DG3-B-L1: Rate-limit bulk exports (500 Firestore reads + synchronous audit tx + signing)
+  // DG3-B-L1: Rate-limit bulk exports (one read per finding + synchronous audit tx + signing)
   const rateLimiter = deps.rateLimiter ?? getRateLimiter();
   const limitRes = await rateLimiter.consume(
     "findingsExport",
@@ -522,14 +553,11 @@ export async function exportWorkspaceFindings(
   const nowDate = (deps.now ?? (() => new Date()))();
   const nowIso = nowDate.toISOString();
 
-  const snap = await db
-    .collection("findings")
-    .where("workspaceId", "==", ctx.actor.workspaceId)
-    .orderBy("createdAt", "desc")
-    .limit(MAX_EXPORT_FINDINGS)
-    .get();
-
-  const findings = snap.docs.map((d) => toPublicFindingView(d.data() as FindingDoc));
+  const { findings, totalCount, complete } = await collectFindingsForExport(
+    db,
+    ctx.actor.workspaceId,
+  );
+  const summary = { count: findings.length, totalCount, complete };
 
   await appendAuditLog(
     {
@@ -543,7 +571,7 @@ export async function exportWorkspaceFindings(
       requestId: ctx.reqMeta.requestId,
       metadata: {
         format,
-        count: findings.length,
+        ...summary,
         actorKind: ctx.actor.kind,
       },
     },
@@ -558,7 +586,7 @@ export async function exportWorkspaceFindings(
     return {
       format: "csv",
       csv: formatFindingsCsv(findings),
-      count: findings.length,
+      ...summary,
     };
   }
 
@@ -568,12 +596,14 @@ export async function exportWorkspaceFindings(
     exportedByUid: ctx.actor.uid,
     exportedAt: nowIso,
     findings,
+    totalCount,
+    complete,
     signingPrivateKeyPem: signingKeyPem,
   });
 
   return {
     format: "json",
     report,
-    count: findings.length,
+    ...summary,
   };
 }

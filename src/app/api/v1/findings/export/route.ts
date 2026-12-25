@@ -13,6 +13,13 @@ export async function GET(request: NextRequest) {
     const format = rawFormat === "csv" ? "csv" : "json";
     const exported = await exportWorkspaceFindings(ctx, format, getDomainRouteDeps());
 
+    // CSV has no room for metadata, so both formats state completeness in headers too
+    const completeness = {
+      "X-Export-Count": String(exported.count),
+      "X-Export-Total": String(exported.totalCount),
+      "X-Export-Complete": String(exported.complete),
+    };
+
     if (exported.format === "csv") {
       return new NextResponse(exported.csv, {
         status: 200,
@@ -21,6 +28,7 @@ export async function GET(request: NextRequest) {
           "Content-Disposition": 'attachment; filename="sentineldesk-findings.csv"',
           "X-Content-Type-Options": "nosniff",
           "Cache-Control": "no-store, private",
+          ...completeness,
         },
       });
     }
@@ -33,6 +41,7 @@ export async function GET(request: NextRequest) {
           "Content-Disposition": 'attachment; filename="sentineldesk-findings-signed.json"',
           "X-Content-Type-Options": "nosniff",
           "Cache-Control": "no-store, private",
+          ...completeness,
         },
       },
     );

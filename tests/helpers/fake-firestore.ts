@@ -207,6 +207,14 @@ export class FakeFirestore {
       startAfter(...values: unknown[]) {
         return self.makeQuery(collectionName, filters, orderSpec, limitCount, values);
       },
+      count() {
+        return {
+          get: async () => {
+            const { size } = await this.get();
+            return { data: () => ({ count: size }) };
+          },
+        };
+      },
       async get() {
         const col = self.ensureCollection(collectionName);
         let items: Array<{ id: string; data: DocData }> = [];

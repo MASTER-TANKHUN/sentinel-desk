@@ -284,6 +284,8 @@ describe("Phase 3 Doubt Gate Backend Security Remediation (H1-H3, M1-M6, L1)", (
       exportedByUid: "usr_1",
       exportedAt: "2026-12-25T00:00:00.000Z",
       findings: [],
+      totalCount: 0,
+      complete: true,
       signingPrivateKeyPem: key1.privatePem,
     });
 

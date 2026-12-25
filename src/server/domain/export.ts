@@ -96,6 +96,9 @@ export interface SignedFindingReportPayload {
   exportedByUid: string;
   exportedAt: string;
   count: number;
+  /** Findings in the workspace at export time; `complete` is false when some did not fit. Both are signed. */
+  totalCount: number;
+  complete: boolean;
   findings: PublicFindingView[];
 }
 
@@ -119,6 +122,8 @@ export function buildSignedFindingReport(params: {
   exportedByUid: string;
   exportedAt: string;
   findings: ReadonlyArray<FindingDoc | PublicFindingView>;
+  totalCount: number;
+  complete: boolean;
   signingPrivateKeyPem: string;
 }): SignedFindingReport {
   const sanitizedFindings: PublicFindingView[] = params.findings.map(sanitizeFindingForExport);
@@ -128,6 +133,8 @@ export function buildSignedFindingReport(params: {
     exportedByUid: params.exportedByUid,
     exportedAt: params.exportedAt,
     count: sanitizedFindings.length,
+    totalCount: params.totalCount,
+    complete: params.complete,
     findings: sanitizedFindings,
   };
   const digestSha256 = computeReportDigest(payload);

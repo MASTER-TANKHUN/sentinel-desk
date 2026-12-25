@@ -209,7 +209,10 @@
       "information_disclosure": "ข้อมูลรั่วไหล (Info Disclosure)",
       "denial_of_service": "ทำให้ระบบหยุดชะงัก (DoS)",
       "elevation_of_privilege": "การเลื่อนสิทธิ์เกินขอบเขต (EoP)"
-    }
+    },
+    "pagerAria": "หน้าของรายการ",
+    "pagerFirst": "หน้าแรก",
+    "pagerNext": "หน้าถัดไป"
   },
   "assets": {
     "title": "ทรัพย์สินและเป้าหมาย",
@@ -293,7 +296,8 @@
     "auditDigestLabel": "ค่าแฮช Audit SHA-256",
     "noEvidence": "ไม่มีหลักฐานลับแนบไว้สำหรับช่องโหว่นี้",
     "linkedRemediations": "งานแก้ไขที่เชื่อมโยง",
-    "errorGeneric": "อัปเดตช่องโหว่ไม่สำเร็จ กรุณาตรวจสอบข้อมูลหรือรีเฟรชเพื่อซิงก์เวอร์ชันล่าสุด"
+    "errorGeneric": "อัปเดตช่องโหว่ไม่สำเร็จ กรุณาตรวจสอบข้อมูลหรือรีเฟรชเพื่อซิงก์เวอร์ชันล่าสุด",
+    "exportPartial": "ส่งออกได้ {count} จาก {total} รายการ ไฟล์นี้ยังไม่ครบ ดึงส่วนที่เหลือผ่าน API ด้วย cursor"
   },
   "remediations": {
     "title": "งานแก้ไขช่องโหว่",

@@ -5,7 +5,7 @@ import { cache } from "react";
 import { AuthError, requireSession, type VerifiedSession } from "@/server/auth/session";
 import { canonicalizeRoutePath } from "@/server/security/headers";
 import { domainIdSchema } from "./schemas";
-import type { DomainActionContext } from "./types";
+import { type DomainActionContext, DomainError, type PaginatedResult } from "./types";
 
 const getCachedVerifiedSession = cache(async (): Promise<VerifiedSession> => {
   return requireSession();
@@ -64,6 +64,22 @@ export async function requireWorkspacePageSession(
     if (err instanceof AuthError && err.status === 401) {
       const safeNext = await resolveWorkspaceNextPath(locale, fallbackNextPath);
       redirect(`/${locale}/auth/resume?next=${encodeURIComponent(safeNext)}`);
+    }
+    throw err;
+  }
+}
+
+/** Loads one list page; a stale or hand-edited `?cursor=` falls back to the first page. */
+export async function loadListPage<T>(
+  rawCursor: string | string[] | undefined,
+  load: (cursor: string | undefined) => Promise<PaginatedResult<T>>,
+): Promise<PaginatedResult<T>> {
+  const cursor = typeof rawCursor === "string" && rawCursor.length > 0 ? rawCursor : undefined;
+  try {
+    return await load(cursor);
+  } catch (err) {
+    if (cursor && err instanceof DomainError && err.status === 400) {
+      return load(undefined);
     }
     throw err;
   }

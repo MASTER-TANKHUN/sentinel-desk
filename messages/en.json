@@ -209,7 +209,10 @@
       "information_disclosure": "Information disclosure",
       "denial_of_service": "Denial of service",
       "elevation_of_privilege": "Elevation of privilege"
-    }
+    },
+    "pagerAria": "List pages",
+    "pagerFirst": "First page",
+    "pagerNext": "Next page"
   },
   "assets": {
     "title": "Assets & Targets",
@@ -293,7 +296,8 @@
     "auditDigestLabel": "Audit SHA-256",
     "noEvidence": "No restricted evidence stored for this finding.",
     "linkedRemediations": "Linked remediation tasks",
-    "errorGeneric": "Could not update finding. Verify inputs or reload to sync version."
+    "errorGeneric": "Could not update finding. Verify inputs or reload to sync version.",
+    "exportPartial": "Exported {count} of {total} findings. This file is not complete; use the API with a cursor for the rest."
   },
   "remediations": {
     "title": "Remediation Tasks",

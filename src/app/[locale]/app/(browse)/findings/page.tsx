@@ -2,10 +2,15 @@ import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { ExportFindingsButtons } from "@/components/domain/ExportFindingsButtons";
 import { CreateFindingForm } from "@/components/domain/FindingForms";
+import { ListPager } from "@/components/domain/ListPager";
 import { SeverityBadge, StatusBadge } from "@/components/domain/SeverityBadge";
 import { listAssets } from "@/server/domain/assets";
 import { listFindings } from "@/server/domain/findings";
-import { buildRscReadContext, requireWorkspacePageSession } from "@/server/domain/page-session";
+import {
+  buildRscReadContext,
+  loadListPage,
+  requireWorkspacePageSession,
+} from "@/server/domain/page-session";
 import type { FindingStatus } from "@/server/domain/types";
 
 const STATUS_FILTERS: Array<FindingStatus | "all"> = [
@@ -22,9 +27,10 @@ export default async function FindingsPage({
   searchParams,
 }: {
   params: Promise<{ locale: string }>;
-  searchParams: Promise<{ status?: string }>;
+  searchParams: Promise<{ status?: string; cursor?: string }>;
 }) {
   const [{ locale: rawLocale }, sp] = await Promise.all([params, searchParams]);
+  const { cursor } = sp;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
   const { locale, session } = await requireWorkspacePageSession(
     rawLocale,
@@ -41,7 +47,9 @@ export default async function FindingsPage({
     getTranslations({ locale, namespace: "findings" }),
     getTranslations({ locale, namespace: "workspace" }),
     listAssets(ctx, { archived: false, limit: 50 }),
-    listFindings(ctx, { status: selectedStatus, limit: 50 }),
+    loadListPage(cursor, (c) =>
+      listFindings(ctx, { status: selectedStatus, limit: 50, cursor: c }),
+    ),
   ]);
 
   return (
@@ -57,6 +65,7 @@ export default async function FindingsPage({
             exportSignedJson: t("exportSignedJson"),
             exportFail: t("exportFail"),
             exportRateLimited: t("exportRateLimited"),
+            exportPartial: t.raw("exportPartial") as string,
           }}
         />
       </header>
@@ -175,6 +184,13 @@ export default async function FindingsPage({
             </table>
           </div>
         )}
+        <ListPager
+          basePath={`/${locale}/app/findings`}
+          query={{ status: selectedStatus }}
+          nextCursor={findingsRes.nextCursor}
+          isFirstPage={!cursor}
+          labels={{ aria: tWs("pagerAria"), first: tWs("pagerFirst"), next: tWs("pagerNext") }}
+        />
       </section>
     </div>
   );

@@ -1,20 +1,27 @@
 import { getTranslations } from "next-intl/server";
+import { ListPager } from "@/components/domain/ListPager";
 import {
   CreateRemediationForm,
   RemediationAdvanceButton,
 } from "@/components/domain/RemediationPanel";
 import { StatusBadge } from "@/components/domain/SeverityBadge";
 import { listFindings } from "@/server/domain/findings";
-import { buildRscReadContext, requireWorkspacePageSession } from "@/server/domain/page-session";
+import {
+  buildRscReadContext,
+  loadListPage,
+  requireWorkspacePageSession,
+} from "@/server/domain/page-session";
 import { listRemediations } from "@/server/domain/remediations";
 import type { RemediationStatus } from "@/server/domain/types";
 
 export default async function RemediationsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ locale: string }>;
+  searchParams: Promise<{ cursor?: string }>;
 }) {
-  const { locale: rawLocale } = await params;
+  const [{ locale: rawLocale }, { cursor }] = await Promise.all([params, searchParams]);
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
   const { locale, session } = await requireWorkspacePageSession(
     rawLocale,
@@ -26,7 +33,7 @@ export default async function RemediationsPage({
     getTranslations({ locale, namespace: "remediations" }),
     getTranslations({ locale, namespace: "workspace" }),
     listFindings(ctx, { limit: 50 }),
-    listRemediations(ctx, { limit: 50 }),
+    loadListPage(cursor, (c) => listRemediations(ctx, { limit: 50, cursor: c })),
   ]);
 
   const statusLabels: Record<RemediationStatus, string> = {
@@ -102,6 +109,12 @@ export default async function RemediationsPage({
             ))}
           </ul>
         )}
+        <ListPager
+          basePath={`/${locale}/app/remediations`}
+          nextCursor={remRes.nextCursor}
+          isFirstPage={!cursor}
+          labels={{ aria: tWs("pagerAria"), first: tWs("pagerFirst"), next: tWs("pagerNext") }}
+        />
       </section>
     </div>
   );

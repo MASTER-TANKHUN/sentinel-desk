@@ -3,13 +3,24 @@ import {
   ChecklistItemStatusControl,
   CreateChecklistForm,
 } from "@/components/domain/ChecklistPanel";
+import { ListPager } from "@/components/domain/ListPager";
 import { listAssets } from "@/server/domain/assets";
 import { listChecklists } from "@/server/domain/checklists";
-import { buildRscReadContext, requireWorkspacePageSession } from "@/server/domain/page-session";
+import {
+  buildRscReadContext,
+  loadListPage,
+  requireWorkspacePageSession,
+} from "@/server/domain/page-session";
 import type { ChecklistItemStatus } from "@/server/domain/types";
 
-export default async function ChecklistsPage({ params }: { params: Promise<{ locale: string }> }) {
-  const { locale: rawLocale } = await params;
+export default async function ChecklistsPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ locale: string }>;
+  searchParams: Promise<{ cursor?: string }>;
+}) {
+  const [{ locale: rawLocale }, { cursor }] = await Promise.all([params, searchParams]);
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
   const { locale, session } = await requireWorkspacePageSession(
     rawLocale,
@@ -17,10 +28,11 @@ export default async function ChecklistsPage({ params }: { params: Promise<{ loc
   );
   const ctx = buildRscReadContext(session);
 
-  const [t, assetsRes, checklistsRes] = await Promise.all([
+  const [t, tWs, assetsRes, checklistsRes] = await Promise.all([
     getTranslations({ locale, namespace: "checklists" }),
+    getTranslations({ locale, namespace: "workspace" }),
     listAssets(ctx, { archived: false, limit: 50 }),
-    listChecklists(ctx, { limit: 50 }),
+    loadListPage(cursor, (c) => listChecklists(ctx, { limit: 50, cursor: c })),
   ]);
 
   const itemLabels: Record<ChecklistItemStatus, string> = {
@@ -113,6 +125,12 @@ export default async function ChecklistsPage({ params }: { params: Promise<{ loc
           })}
         </div>
       )}
+      <ListPager
+        basePath={`/${locale}/app/checklists`}
+        nextCursor={checklistsRes.nextCursor}
+        isFirstPage={!cursor}
+        labels={{ aria: tWs("pagerAria"), first: tWs("pagerFirst"), next: tWs("pagerNext") }}
+      />
     </div>
   );
 }

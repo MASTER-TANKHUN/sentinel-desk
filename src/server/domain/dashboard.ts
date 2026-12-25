@@ -1,5 +1,5 @@
 import "server-only";
-import type { Firestore } from "firebase-admin/firestore";
+import type { Firestore, Query } from "firebase-admin/firestore";
 import {
   ADMIN_IDLE_TIMEOUT_MS,
   type SessionFamilyDocument,
@@ -7,13 +7,21 @@ import {
 } from "@/server/auth/session";
 import { getAdminDb } from "@/server/firebase/admin";
 import {
-  type AssetDoc,
   type FindingDoc,
   type FindingSeverity,
+  type FindingStatus,
   type PublicFindingView,
-  type RemediationDoc,
   toPublicFindingView,
 } from "./types";
+
+const SEVERITIES: FindingSeverity[] = ["critical", "high", "medium", "low"];
+const OPEN_FINDING_STATUSES: FindingStatus[] = ["open", "triaged", "in_remediation", "mitigated"];
+const SESSION_ALERT_EVENTS = ["auth.session.ua_changed", "auth.refresh.replay_detected"];
+const ALERT_WINDOW_MS = 30 * 24 * 60 * 60_000;
+
+async function countOf(query: Query): Promise<number> {
+  return (await query.count().get()).data().count;
+}
 
 export interface RecentAuditSummary {
   id: string;
@@ -49,79 +57,63 @@ export async function loadWorkspaceDashboard(
 ): Promise<WorkspaceDashboardData> {
   const db = dbInput ?? getAdminDb();
   const wsId = session.defaultWorkspaceId;
+  const inWorkspace = (collection: string) =>
+    db.collection(collection).where("workspaceId", "==", wsId);
+  const openFindings = () => inWorkspace("findings").where("status", "in", OPEN_FINDING_STATUSES);
+  const activeAssets = () => inWorkspace("assets").where("archived", "==", false);
+  const alertsSince = new Date(Date.now() - ALERT_WINDOW_MS).toISOString();
 
-  const [assetsSnap, findingsSnap, remediationsSnap, passkeysSnap, sessionsSnap, auditSnap] =
-    await Promise.all([
-      db
-        .collection("assets")
-        .where("workspaceId", "==", wsId)
-        .where("archived", "==", false)
-        .orderBy("createdAt", "desc")
-        .limit(100)
-        .get(),
-      db
-        .collection("findings")
-        .where("workspaceId", "==", wsId)
-        .orderBy("createdAt", "desc")
-        .limit(100)
-        .get(),
-      db
-        .collection("remediations")
-        .where("workspaceId", "==", wsId)
-        .orderBy("createdAt", "desc")
-        .limit(100)
-        .get(),
-      db
-        .collection("passkeys")
-        .where("uid", "==", session.uid)
-        .orderBy("createdAt", "desc")
-        .limit(20)
-        .get(),
-      db
-        .collection("session_families")
-        .where("uid", "==", session.uid)
-        .where("revokedAt", "==", null)
-        .limit(50)
-        .get(),
+  // Totals come from count() so they stay true however large the workspace grows (and cost one read per
+  // 1,000 matches). Only lists that are shown row by row are fetched, each by the index that orders it.
+  const [
+    assetCount,
+    criticalAssetCount,
+    severityCounts,
+    verifiedFindingCount,
+    openRemediationCount,
+    slaSnap,
+    recentSnap,
+    passkeyCount,
+    sessionsSnap,
+    uaAlertCount,
+    auditSnap,
+  ] = await Promise.all([
+    countOf(activeAssets()),
+    countOf(activeAssets().where("criticality", "==", "critical")),
+    Promise.all(SEVERITIES.map((sev) => countOf(openFindings().where("severity", "==", sev)))),
+    countOf(inWorkspace("findings").where("status", "==", "verified")),
+    countOf(inWorkspace("remediations").where("status", "in", ["open", "in_progress"])),
+    // Matches firestore.indexes.json: findings(workspaceId, status, dueDate); the range skips null due dates
+    openFindings().where("dueDate", ">", "").orderBy("dueDate", "asc").limit(5).get(),
+    inWorkspace("findings").orderBy("createdAt", "desc").limit(6).get(),
+    countOf(db.collection("passkeys").where("uid", "==", session.uid)),
+    db
+      .collection("session_families")
+      .where("uid", "==", session.uid)
+      .where("revokedAt", "==", null)
+      .limit(50)
+      .get(),
+    // Matches firestore.indexes.json: audit_logs(actorUid, eventType, createdAt)
+    countOf(
       db
         .collection("audit_logs")
         .where("actorUid", "==", session.uid)
-        .orderBy("createdAt", "desc")
-        .limit(8)
-        .get(),
-    ]);
+        .where("eventType", "in", SESSION_ALERT_EVENTS)
+        .where("createdAt", ">=", alertsSince),
+    ),
+    db
+      .collection("audit_logs")
+      .where("actorUid", "==", session.uid)
+      .orderBy("createdAt", "desc")
+      .limit(8)
+      .get(),
+  ]);
 
-  const assets = assetsSnap.docs.map((d) => d.data() as AssetDoc);
-  const findings = findingsSnap.docs.map((d) => toPublicFindingView(d.data() as FindingDoc));
-  const remediations = remediationsSnap.docs.map((d) => d.data() as RemediationDoc);
+  const toView = (d: { data(): unknown }) => toPublicFindingView(d.data() as FindingDoc);
   const families = sessionsSnap.docs.map((d) => d.data() as SessionFamilyDocument);
-
-  const findingCountsBySeverity: Record<FindingSeverity, number> = {
-    critical: 0,
-    high: 0,
-    medium: 0,
-    low: 0,
-  };
-  let openFindingCount = 0;
-  let verifiedFindingCount = 0;
-
-  for (const f of findings) {
-    if (f.status === "verified") {
-      verifiedFindingCount += 1;
-    } else {
-      openFindingCount += 1;
-      findingCountsBySeverity[f.severity] += 1;
-    }
-  }
-
-  const upcomingSlaFindings = findings
-    .filter((f) => f.status !== "verified" && f.dueDate !== null)
-    .sort((a, b) => (a.dueDate ?? "").localeCompare(b.dueDate ?? ""))
-    .slice(0, 5);
-
-  const openRemediationCount = remediations.filter(
-    (r) => r.status === "open" || r.status === "in_progress",
-  ).length;
+  const findingCountsBySeverity = Object.fromEntries(
+    SEVERITIES.map((sev, i) => [sev, severityCounts[i] ?? 0]),
+  ) as Record<FindingSeverity, number>;
 
   // Breaker #3 (M13): Count active device session families (1 doc per login, immune to 15-min rotation churn)
   const nowMs = Date.now();
@@ -154,23 +146,18 @@ export async function loadWorkspaceDashboard(
     };
   });
 
-  const uaAlertCount = recentAuditEvents.filter(
-    (e) =>
-      e.eventType === "auth.session.ua_changed" || e.eventType === "auth.refresh.replay_detected",
-  ).length;
-
   return {
-    assetCount: assets.length,
-    criticalAssetCount: assets.filter((a) => a.criticality === "critical").length,
+    assetCount,
+    criticalAssetCount,
     findingCountsBySeverity,
-    openFindingCount,
+    openFindingCount: severityCounts.reduce((sum, n) => sum + n, 0),
     verifiedFindingCount,
     openRemediationCount,
-    upcomingSlaFindings,
-    recentFindings: findings.slice(0, 6),
+    upcomingSlaFindings: slaSnap.docs.map(toView),
+    recentFindings: recentSnap.docs.map(toView),
     securityPosture: {
       mfaMethod: session.mfaMethod,
-      passkeyCount: passkeysSnap.size,
+      passkeyCount,
       activeSessionCount,
       uaAlertCount,
     },

@@ -274,6 +274,8 @@ describe("Slice 3.0 — Anti-CSV-Formula & ECDSA-Signed Finding Report Export", 
       exportedByUid: "usr_alpha",
       exportedAt: "2026-12-25T10:00:00.000Z",
       findings: [finding],
+      totalCount: 1,
+      complete: true,
       signingPrivateKeyPem: privatePem,
     });
 

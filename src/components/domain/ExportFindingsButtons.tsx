@@ -12,6 +12,7 @@ export function ExportFindingsButtons({
     exportSignedJson: string;
     exportFail: string;
     exportRateLimited: string;
+    exportPartial: string;
   };
 }) {
   const [busyFormat, setBusyFormat] = useState<"csv" | "json" | null>(null);
@@ -57,6 +58,13 @@ export function ExportFindingsButtons({
         a.remove();
       } finally {
         URL.revokeObjectURL(objectUrl);
+      }
+      if (res.headers.get("x-export-complete") === "false") {
+        setError(
+          copy.exportPartial
+            .replace("{count}", res.headers.get("x-export-count") ?? "?")
+            .replace("{total}", res.headers.get("x-export-total") ?? "?"),
+        );
       }
     } catch {
       setError(copy.exportFail);
