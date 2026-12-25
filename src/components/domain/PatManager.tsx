@@ -18,8 +18,10 @@ const SCOPE_OPTIONS: PatScope[] = [
 ];
 
 export function CreatePatForm({
+  locale,
   copy,
 }: {
+  locale: "en" | "th";
   copy: {
     createTitle: string;
     nameLabel: string;
@@ -32,6 +34,8 @@ export function CreatePatForm({
     onceBody: string;
     dismissSecret: string;
     errorGeneric: string;
+    errorStepUp: string;
+    signInAgain: string;
   };
 }) {
   const router = useRouter();
@@ -41,6 +45,7 @@ export function CreatePatForm({
   const [issuedSecret, setIssuedSecret] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsStepUp, setNeedsStepUp] = useState(false);
 
   function toggleScope(scope: PatScope) {
     setScopes((prev) =>
@@ -52,6 +57,7 @@ export function CreatePatForm({
     e.preventDefault();
     setBusy(true);
     setError(null);
+    setNeedsStepUp(false);
     setIssuedSecret(null);
     try {
       const res = await authRequestJson<{ rawToken?: string }>("POST", "/api/app/tokens", {
@@ -60,7 +66,9 @@ export function CreatePatForm({
         expiresInDays: Number(expiresInDays),
       });
       if (!res.ok || !res.data.rawToken) {
-        setError(copy.errorGeneric);
+        const stale = res.data.code === "STEP_UP_REQUIRED";
+        setNeedsStepUp(stale);
+        setError(stale ? copy.errorStepUp : copy.errorGeneric);
         return;
       }
       setIssuedSecret(res.data.rawToken);
@@ -152,7 +160,15 @@ export function CreatePatForm({
 
         {error ? (
           <p role="alert" className="text-xs font-medium text-[var(--sev-critical)]">
-            {error}
+            {error}{" "}
+            {needsStepUp ? (
+              <a
+                href={`/${locale}/auth/login?next=${encodeURIComponent(`/${locale}/app/tokens`)}`}
+                className="underline"
+              >
+                {copy.signInAgain}
+              </a>
+            ) : null}
           </p>
         ) : null}
 

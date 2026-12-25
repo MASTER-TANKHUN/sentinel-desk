@@ -27,6 +27,7 @@ const DAY_MS = 24 * 60 * 60_000;
 interface WorkspacePatQuotaDoc {
   workspaceId: string;
   activeIds: Record<string, string>; // tokenId -> expiresAt ISO
+  ownerSessionVersion: number;
   updatedAt: string;
 }
 
@@ -43,12 +44,17 @@ function parseOrThrow<T>(
   return parsed.data;
 }
 
-function pruneExpiredActiveIds(
-  activeIds: Record<string, string>,
+/** Live token ids: unexpired and minted under the owner's current `sessionVersion`. */
+function liveActiveIds(
+  quota: WorkspacePatQuotaDoc | null,
+  currentSessionVersion: number,
   nowMs: number,
 ): Record<string, string> {
   const next: Record<string, string> = {};
-  for (const [id, expIso] of Object.entries(activeIds)) {
+  if (quota?.ownerSessionVersion !== currentSessionVersion) {
+    return next;
+  }
+  for (const [id, expIso] of Object.entries(quota.activeIds ?? {})) {
     const expMs = Date.parse(expIso);
     if (Number.isFinite(expMs) && expMs > nowMs) {
       next[id] = expIso;
@@ -99,6 +105,7 @@ export async function createApiToken(
     expiresAt,
     revokedAt: null,
     createdAt: nowIso,
+    ownerSessionVersion: sessionActor.sessionVersion,
   };
 
   const quotaRef = db.collection("workspace_pat_quotas").doc(sessionActor.workspaceId);
@@ -108,7 +115,7 @@ export async function createApiToken(
     // DG3-B-H2: Transactional active-token quota enforcement (eliminates TOCTOU & 50-doc hide bypass)
     const quotaSnap = await tx.get(quotaRef);
     const quotaData = quotaSnap.exists ? (quotaSnap.data() as WorkspacePatQuotaDoc) : null;
-    const prunedActive = pruneExpiredActiveIds(quotaData?.activeIds ?? {}, nowMs);
+    const prunedActive = liveActiveIds(quotaData, sessionActor.sessionVersion, nowMs);
 
     if (Object.keys(prunedActive).length >= MAX_ACTIVE_PATS_PER_WORKSPACE) {
       throw new DomainError("MAX_TOKENS_EXCEEDED", 409);
@@ -118,6 +125,7 @@ export async function createApiToken(
     tx.set(quotaRef, {
       workspaceId: sessionActor.workspaceId,
       activeIds: prunedActive,
+      ownerSessionVersion: sessionActor.sessionVersion,
       updatedAt: nowIso,
     } satisfies WorkspacePatQuotaDoc);
 
@@ -151,7 +159,7 @@ export async function createApiToken(
   }
 
   return {
-    token: toPublicApiTokenView(doc),
+    token: toPublicApiTokenView(doc, sessionActor.sessionVersion),
     rawToken,
   };
 }
@@ -195,17 +203,17 @@ export async function listApiTokens(
   // Fetch every currently live, non-expired PAT tracked in the transactional quota registry (<= 25 point reads)
   if (quotaSnap.exists) {
     const quotaData = quotaSnap.data() as WorkspacePatQuotaDoc;
-    const liveActiveIds = Object.keys(pruneExpiredActiveIds(quotaData.activeIds ?? {}, nowMs));
-    if (liveActiveIds.length > 0) {
+    const liveIds = Object.keys(liveActiveIds(quotaData, sessionActor.sessionVersion, nowMs));
+    if (liveIds.length > 0) {
       const liveSnaps = await Promise.all(
-        liveActiveIds.map((id) => db.collection("api_tokens").doc(id).get()),
+        liveIds.map((id) => db.collection("api_tokens").doc(id).get()),
       );
       const liveViews: PublicApiTokenView[] = [];
       for (const snap of liveSnaps) {
         if (!snap.exists) continue;
         const doc = snap.data() as ApiTokenDoc;
         if (doc.workspaceId === sessionActor.workspaceId && doc.revokedAt === null) {
-          liveViews.push(toPublicApiTokenView(doc));
+          liveViews.push(toPublicApiTokenView(doc, sessionActor.sessionVersion));
         }
       }
       liveViews.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -216,13 +224,13 @@ export async function listApiTokens(
   }
 
   for (const d of activeSnap.docs) {
-    const view = toPublicApiTokenView(d.data() as ApiTokenDoc);
+    const view = toPublicApiTokenView(d.data() as ApiTokenDoc, sessionActor.sessionVersion);
     if (!merged.has(view.id)) {
       merged.set(view.id, view);
     }
   }
   for (const d of recentSnap.docs) {
-    const view = toPublicApiTokenView(d.data() as ApiTokenDoc);
+    const view = toPublicApiTokenView(d.data() as ApiTokenDoc, sessionActor.sessionVersion);
     if (!merged.has(view.id)) {
       merged.set(view.id, view);
     }
@@ -265,11 +273,12 @@ export async function revokeApiToken(
     tx.set(ref, next);
     if (quotaSnap.exists) {
       const quotaData = quotaSnap.data() as WorkspacePatQuotaDoc;
-      const prunedActive = pruneExpiredActiveIds(quotaData.activeIds ?? {}, nowMs);
+      const prunedActive = liveActiveIds(quotaData, sessionActor.sessionVersion, nowMs);
       delete prunedActive[existing.id];
       tx.set(quotaRef, {
         workspaceId: sessionActor.workspaceId,
         activeIds: prunedActive,
+        ownerSessionVersion: sessionActor.sessionVersion,
         updatedAt: nowIso,
       } satisfies WorkspacePatQuotaDoc);
     }
@@ -299,7 +308,7 @@ export async function revokeApiToken(
   if (auditOutboxId) {
     deps.scheduleAuditDrain?.(auditOutboxId);
   }
-  return toPublicApiTokenView(revoked);
+  return toPublicApiTokenView(revoked, sessionActor.sessionVersion);
 }
 
 /**
@@ -307,6 +316,7 @@ export async function revokeApiToken(
  * - Enforces IP-scoped `patApiIp` rate limit BEFORE hashing/querying Firestore (prevents bucket pollution & read amplification)
  * - Strict syntactic check before hashing
  * - Checks `!revokedAt`, finite `expiresAt > now`, AND active + verified + MFA-enrolled owner (`users/{ownerId}`)
+ *   whose `sessionVersion` still matches the one the token was minted under (password reset kills tokens)
  * - Enforces per-valid-token `patApi` rate limit (120 req/min) ONLY after lookup succeeds
  * - Throttled best-effort `lastUsedAt` update
  */
@@ -354,7 +364,8 @@ export async function verifyBearerPat(
     user?.status !== "active" ||
     !user.emailVerified ||
     !user.mfaEnabled ||
-    user.defaultWorkspaceId !== tokenDoc.workspaceId
+    user.defaultWorkspaceId !== tokenDoc.workspaceId ||
+    user.sessionVersion !== tokenDoc.ownerSessionVersion
   ) {
     throw new DomainError("INVALID_API_TOKEN", 401);
   }

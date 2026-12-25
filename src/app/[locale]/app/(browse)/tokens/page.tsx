@@ -26,6 +26,7 @@ export default async function ApiTokensPage({ params }: { params: Promise<{ loca
       </header>
 
       <CreatePatForm
+        locale={locale}
         copy={{
           createTitle: t("createTitle"),
           nameLabel: t("nameLabel"),
@@ -38,6 +39,8 @@ export default async function ApiTokensPage({ params }: { params: Promise<{ loca
           onceBody: t("onceBody"),
           dismissSecret: t("dismissSecret"),
           errorGeneric: t("errorGeneric"),
+          errorStepUp: t("errorStepUp"),
+          signInAgain: t("signInAgain"),
         }}
       />
 
@@ -48,8 +51,9 @@ export default async function ApiTokensPage({ params }: { params: Promise<{ loca
           <ul className="divide-y divide-[var(--line)]">
             {tokens.map((tok) => {
               const isExpired = Date.parse(tok.expiresAt) <= nowMs;
-              const isInactive = Boolean(tok.revokedAt) || isExpired;
-              const badgeText = tok.revokedAt
+              const isRevoked = Boolean(tok.revokedAt) || tok.revokedByReset;
+              const isInactive = isRevoked || isExpired;
+              const badgeText = isRevoked
                 ? t("revokedBadge")
                 : isExpired
                   ? t("expiredBadge")
@@ -91,7 +95,7 @@ export default async function ApiTokensPage({ params }: { params: Promise<{ loca
                       )}
                     </p>
                   </div>
-                  {!tok.revokedAt ? (
+                  {!isRevoked ? (
                     <RevokePatButton
                       tokenId={tok.id}
                       tokenName={tok.name}

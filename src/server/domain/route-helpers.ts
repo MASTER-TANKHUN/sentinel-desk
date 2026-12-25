@@ -26,10 +26,11 @@ export async function requireV1Actor(
 
 export async function requireSessionApiActor(
   request: NextRequest,
-  options: { requireJsonContentType?: boolean } = {},
+  options: { requireJsonContentType?: boolean; requireStepUp?: boolean } = {},
 ): Promise<DomainActionContext> {
   return requireDomainActor(request, {
     allowPat: false,
     requireJsonContentType: options.requireJsonContentType,
+    requireStepUp: options.requireStepUp,
   });
 }

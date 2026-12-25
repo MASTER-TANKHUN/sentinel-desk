@@ -2,7 +2,7 @@ import "server-only";
 import { type NextRequest, NextResponse } from "next/server";
 import { getAuthCookieValue } from "@/server/auth/cookies";
 import { getRouteRequestMeta, verifyRouteCsrf } from "@/server/auth/route-guard";
-import { AuthError, requireSessionCore } from "@/server/auth/session";
+import { AuthError, assertStepUpFresh, requireSessionCore } from "@/server/auth/session";
 import { canonicalizeRoutePath } from "@/server/security/headers";
 import { getSecurityLogger } from "@/server/security/logger";
 import { type DomainActionContext, type DomainActor, DomainError, type PatScope } from "./types";
@@ -185,6 +185,8 @@ export interface RequireDomainActorOptions {
   allowPat?: boolean;
   requiredScope?: PatScope;
   requireJsonContentType?: boolean;
+  /** Minting a credential that outlives the session needs the same fresh proof as adding an authenticator. */
+  requireStepUp?: boolean;
   verifyPat?: PatVerifierFn;
 }
 
@@ -258,6 +260,10 @@ export async function requireDomainActor(
       const errBody = (await csrfError.json().catch(() => ({}))) as { code?: string };
       throw new DomainError(errBody.code ?? "CSRF_INVALID", 403);
     }
+  }
+
+  if (options.requireStepUp) {
+    assertStepUpFresh(session);
   }
 
   const actor: DomainActor = {

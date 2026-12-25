@@ -183,13 +183,20 @@ export interface ApiTokenDoc {
   expiresAt: string;
   revokedAt: string | null;
   createdAt: string;
+  /** `users.sessionVersion` at mint time. A password reset bumps it, which kills the token atomically. */
+  ownerSessionVersion: number;
 }
 
-export type PublicApiTokenView = Omit<ApiTokenDoc, "tokenHash">;
+export type PublicApiTokenView = Omit<ApiTokenDoc, "tokenHash" | "ownerSessionVersion"> & {
+  revokedByReset: boolean;
+};
 
-export function toPublicApiTokenView(token: ApiTokenDoc): PublicApiTokenView {
-  const { tokenHash: _hash, ...rest } = token;
-  return rest;
+export function toPublicApiTokenView(
+  token: ApiTokenDoc,
+  currentSessionVersion: number,
+): PublicApiTokenView {
+  const { tokenHash: _hash, ownerSessionVersion, ...rest } = token;
+  return { ...rest, revokedByReset: ownerSessionVersion !== currentSessionVersion };
 }
 
 export interface PaginatedResult<T> {

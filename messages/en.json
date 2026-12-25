@@ -359,7 +359,9 @@
     "lastUsed": "Last used",
     "neverUsed": "Never",
     "empty": "No API tokens issued for this workspace.",
-    "errorGeneric": "Could not update API token."
+    "errorGeneric": "Could not update API token.",
+    "errorStepUp": "For your security, creating a token needs a sign-in from the last 5 minutes.",
+    "signInAgain": "Sign in again"
   },
   "notFound": {
     "workspaceTitle": "Resource not found",
