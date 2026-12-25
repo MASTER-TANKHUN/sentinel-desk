@@ -3,9 +3,9 @@
 > **Last Updated:** 2026-12-25
 > **Current Milestone:** **PHASE 5 (MODULES 10 & 12 + M16 DUAL DOUBT GATE + CRISP MONOCHROME TECH DE-SLOP REDESIGN) COMPLETE ON `feat/phase5-seo-landing` — ALL GATES EXIT 0 (`371/371` UNIT/PBT/DST, `3/3` FIRESTORE RULES, `3/3` REAL EMULATOR, `188.48 KB` BUNDLE, `10/10` PLAYWRIGHT E2E + AXE WCAG 2.2 AA DESKTOP/MOBILE/DARK + THEME TOGGLE + `break-ui` 320–1440px & 200% ZOOM)**
 > **Plan Mutations Recorded:** **M1–M3** (Doubt Gate 1), **M4–M6** (Doubt Gate 2), **M7–M10** (Opus 5.5 + Extra rev 2, Locked Decisions **D1–D7**), **M11** (Phase 4 Ultra-Hardened Super-Admin & Audit Console + Phases 3 & 6 Anti-Outage Resilience), **M12** (Phase 3 Core Domain & Doubt Gate Hardening), **M13** (Phase 3.5 Relentless Breaker Remediation — 13/13 Bugs Fixed), **M14** (Opus 5.6 Principal AppSec Audit + Findings #11–#17 + Locked Decisions **D8–D14** + Doubt Gate #1 & #2 11 Verified Fixes), **M15** (Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate `DG4-01`–`DG4-16` 16 Verified Fixes), **M16** (Phase 5 Modules 10 & 12 Public SEO + Dual Doubt Gate `DG5-01`–`DG5-16` 16 Verified Fixes).
-> **Next Steps:**
-> 1. Await Master T's visual sign-off & approval to merge `feat/phase5-seo-landing` → `main`.
-> 2. Remaining phases on roadmap: **1 phase left** — **Phase 6** (`scripts/seed-local.ts`, `/api/health` + `/api/internal/health` + Fault-Injection Suite, 40+ Red-Team & Concurrency Playwright E2E, `spec-to-code-compliance`, Ops/Pentest Docs, Production Launch / GitHub release `sentinel-desk`).
+> **Next Steps (Resume Here After `/compact`):**
+> 1. **Thai Font Upgrade (Master T's only UI tweak):** Swap `IBM_Plex_Sans_Thai` in `src/app/[locale]/layout.tsx` to Master T's preferred crisp Thai font (`Anuphan`, `Noto_Sans_Thai`, or `Prompt`), re-verify Phase 5 E2E + bundle scan, then merge `feat/phase5-seo-landing` → `main`.
+> 2. **Phase 6 (1 Final Phase Left — full blueprint in [docs/PHASE6-HANDOFF.md](./docs/PHASE6-HANDOFF.md)):** `/api/health` + auth-gated `/api/internal/health` + fault-injection tests, `scripts/seed-local.ts`, 40+ Red-Team & Concurrency Playwright E2E suite, `LOCAL-PENTEST-GUIDE.md` / `VERCEL-PROD-CHECKLIST.md` / `INCIDENT-RUNBOOK.md`, Dual Doubt Gate, then ready for real Firebase/GCP/Upstash/Resend cloud connection & GitHub `sentinel-desk` release.
 
 ---
 
@@ -19,7 +19,8 @@
   - [docs/OPUS-AUDIT-RECONCILIATION.md](./docs/OPUS-AUDIT-RECONCILIATION.md) — Opus 5.5 + Extra (`OPUS-01..24`, `F-03/04`, `X-01..04`, `SD-08/11`, `EX-*`, `CQ-*`) & Doubt Gate 3 (`DG-H1/H2`, `DG-M1..M7`) full remediation table & PoC proof.
   - [docs/PHASE3-AUDIT-RECONCILIATION.md](./docs/PHASE3-AUDIT-RECONCILIATION.md) — Phase 3 Core Domain, Doubt Gate (`DG3-B-H1..L1`, `DG3-F-H1..L4`, **M12**) & Phase 3.5 Relentless Breaker Remediation (`#1`–`#13`, **M13**) full remediation table & gate proof.
   - [docs/PHASE4-AUDIT-RECONCILIATION.md](./docs/PHASE4-AUDIT-RECONCILIATION.md) — Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate Remediation (`DG4-01`–`DG4-16`, **M15**) full remediation table & gate proof.
-  - [docs/PHASE5-AUDIT-RECONCILIATION.md](./docs/PHASE5-AUDIT-RECONCILIATION.md) — Phase 5 Modules 10 & 12 Bilingual Public SEO, Pure-RSC Landing/Credits, `break-ui` + Dual Doubt Gate Remediation (`DG5-01`–`DG5-16`, **M16**) full remediation table & gate proof.
+  - [docs/PHASE5-AUDIT-RECONCILIATION.md](./docs/PHASE5-AUDIT-RECONCILIATION.md) — Phase 5 Modules 10 & 12 Bilingual Public SEO, Crisp Monochrome Tech De-Slop Redesign, `ThemeToggle`, `break-ui` + Dual Doubt Gate Remediation (`DG5-01`–`DG5-16`, **M16**) full remediation table & gate proof.
+  - [docs/PHASE6-HANDOFF.md](./docs/PHASE6-HANDOFF.md) — End-of-day cold-start handoff before `/compact`: Thai font tweak instructions, verified baseline, full Phase 6 blueprint (Health/Resilience, Local Pentest Seeder, 40+ Red-Team E2E, Ops/Pentest Docs), and Drive C/env rules.
   - [docs/VERCEL-PROD-CHECKLIST.md](./docs/VERCEL-PROD-CHECKLIST.md) — Out-of-band Firestore TTL index deploy, 7 distinct secrets (`CRON_SECRET`), Vercel Crons, Cloud KMS CRC-32C, Upstash timeout alerting, key rotation runbook, and `NV-1..3` staging checks.
 - **Reference Security Baseline:** [MASTER-TANKHUN/SecureAuth](https://github.com/MASTER-TANKHUN/SecureAuth).
 
