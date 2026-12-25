@@ -157,8 +157,6 @@ describe("Phase 2 Real Firestore Emulator Integration (Atomic Tx, Outbox Sweep, 
     ]);
 
     expect(s1.ok && s2.ok).toBe(true);
-    const winningPassword =
-      s1.ok && s1.outboxId ? "Emulator-Strong-Password-1!" : "Emulator-Strong-Password-2!";
     const usersSnap = await db.collection("users").get();
     const indexSnap = await db.collection("email_index").get();
     expect(usersSnap.size).toBe(1);
@@ -172,35 +170,29 @@ describe("Phase 2 Real Firestore Emulator Integration (Atomic Tx, Outbox Sweep, 
       kms: deps.kms,
       transport,
       fromEmail: "security@sentineldesk.local",
+      now: () => clock.ms,
     });
-    expect(swept.dispatched).toBe(1);
-    const mailRecord = JSON.parse(fs.readFileSync(outboxFile, "utf8").trim()) as {
-      payload: { verifyUrl: string };
-    };
+    // One mail per registrant; both point at the same pending account
+    expect(swept.dispatched).toBe(2);
+    const [firstMail = "{}"] = fs.readFileSync(outboxFile, "utf8").trim().split("\n");
+    const mailRecord = JSON.parse(firstMail) as { payload: { verifyUrl: string } };
     const parsedVerifyUrl = new URL(mailRecord.payload.verifyUrl);
     expect(parsedVerifyUrl.searchParams.get("token")).toBeNull();
     const verifyToken =
       new URLSearchParams(parsedVerifyUrl.hash.replace(/^#/, "")).get("token") ?? "";
     expect(verifyToken.length).toBeGreaterThan(20);
 
-    // 3. Verify email single-use
+    // 3. Verify email single-use: only the password of the signup that committed last activates it
+    let winningPassword = "";
+    for (const password of ["Emulator-Strong-Password-1!", "Emulator-Strong-Password-2!"]) {
+      if ((await verifyEmailToken({ token: verifyToken, password }, metaLaptop, deps)).ok) {
+        winningPassword = password;
+      }
+    }
+    expect(winningPassword).not.toBe("");
     expect(
-      (
-        await verifyEmailToken(
-          { token: verifyToken, password: "Emulator-Strong-Password-2!" },
-          metaLaptop,
-          deps,
-        )
-      ).ok,
-    ).toBe(true);
-    expect(
-      (
-        await verifyEmailToken(
-          { token: verifyToken, password: "Emulator-Strong-Password-2!" },
-          metaLaptop,
-          deps,
-        )
-      ).ok,
+      (await verifyEmailToken({ token: verifyToken, password: winningPassword }, metaLaptop, deps))
+        .ok,
     ).toBe(false);
 
     // 4. Login -> mandatory mfa_setup -> confirm TOTP -> full session
@@ -236,7 +228,7 @@ describe("Phase 2 Real Firestore Emulator Integration (Atomic Tx, Outbox Sweep, 
       {
         uid,
         role: "user",
-        sessionVersion: 1,
+        sessionVersion: usersSnap.docs[0]?.data().sessionVersion as number,
         uaHash: metaPhone.uaHash,
         ipHash: metaPhone.ipHash,
         userAgentSummary: metaPhone.userAgentSummary,

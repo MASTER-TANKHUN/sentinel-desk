@@ -127,6 +127,7 @@ test.describe("Phase 2 Auth E2E: Signup, Mandatory MFA, FIDO2 Passkey Virtual Au
     expect(verifyRes?.headers()["referrer-policy"]).toBe("no-referrer");
     // D4: Fragment token MUST be scrubbed immediately from URL bar via history.replaceState
     expect(page.url()).not.toContain("#token=");
+    await page.fill("#verify-password", initialPassword);
     await page.click('button:has-text("Verify email")');
     await expect(page.getByText("Email verified")).toBeVisible();
 

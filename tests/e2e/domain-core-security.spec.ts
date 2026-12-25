@@ -98,6 +98,7 @@ async function onboardUserWithPasskey(
   );
   const verifyUrl = (mail.payload as { verifyUrl: string }).verifyUrl;
   await page.goto(verifyUrl, { waitUntil: "networkidle" });
+  await page.fill("#verify-password", password);
   await page.click('button:has-text("Verify email")');
   await expect(page.getByText("Email verified")).toBeVisible();
 
