@@ -20,7 +20,8 @@ const DEK_LENGTH = 32;
 const WRAP_IV_LENGTH = 12;
 const WRAP_TAG_LENGTH = 16;
 const STRICT_BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
-const GCP_CRYPTO_KEY_RE = /^projects\/[^/]+\/locations\/[^/]+\/keyRings\/[^/]+\/cryptoKeys\/[^/]+$/;
+const GCP_CRYPTO_KEY_RE =
+  /^projects\/[^/\s]+\/locations\/[^/\s]+\/keyRings\/[^/\s]+\/cryptoKeys\/[^/\s]+$/;
 const GCP_VERSION_SUFFIX_RE = /^\/cryptoKeyVersions\/[1-9][0-9]*$/;
 
 export function decodeStrictBase64Url(encoded: string, label: string, allowEmpty = false): Buffer {

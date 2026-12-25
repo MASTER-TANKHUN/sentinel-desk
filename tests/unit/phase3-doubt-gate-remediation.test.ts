@@ -135,6 +135,15 @@ describe("Phase 3 Doubt Gate Backend Security Remediation (H1-H3, M1-M6, L1)", (
     };
     void rateLimiter;
 
+    await db.collection("users").doc("usr_alice").set({
+      uid: "usr_alice",
+      status: "active",
+      emailVerified: true,
+      mfaEnabled: true,
+      role: "user",
+      defaultWorkspaceId: "ws_alice",
+      sessionVersion: 1,
+    });
     const alice = { actor: makeSession("usr_alice", "ws_alice"), reqMeta: makeMeta() };
     const first = await createApiToken(
       alice,
@@ -182,6 +191,15 @@ describe("Phase 3 Doubt Gate Backend Security Remediation (H1-H3, M1-M6, L1)", (
       rateLimiter: new LocalSlidingWindowRateLimiter(),
       scheduleAuditDrain: vi.fn(),
     };
+    await db.collection("users").doc("usr_alice").set({
+      uid: "usr_alice",
+      status: "active",
+      emailVerified: true,
+      mfaEnabled: true,
+      role: "user",
+      defaultWorkspaceId: "ws_alice",
+      sessionVersion: 1,
+    });
     const alice = { actor: makeSession("usr_alice", "ws_alice"), reqMeta: makeMeta() };
 
     const asset = await createAsset(

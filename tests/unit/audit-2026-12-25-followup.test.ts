@@ -4,10 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { coordinatedRefreshSession } from "@/lib/auth-client";
 import {
   appendAuditLog,
+  drainAuditOutboxEntry,
   enqueueAuditOutboxInTransaction,
   sweepPendingAuditOutbox,
   verifyAllAuditShards,
 } from "@/server/audit/log";
+import { issueDeviceToken, readDeviceId } from "@/server/auth/device";
+import { loginWithPassword } from "@/server/auth/login";
+import { confirmPasswordReset, requestPasswordReset } from "@/server/auth/password-reset";
 import { rotateRefreshToken } from "@/server/auth/refresh";
 import {
   createSessionRecord,
@@ -15,11 +19,14 @@ import {
   signSessionTokens,
 } from "@/server/auth/session";
 import { signupUser, verifyEmailToken } from "@/server/auth/signup";
+import { resolveAuthDeps } from "@/server/auth/types";
+import { createApiToken } from "@/server/domain/api-tokens";
 import { verifySignedFindingReport } from "@/server/domain/export";
 import { exportWorkspaceFindings } from "@/server/domain/findings";
 import type { DomainActionContext, FindingDoc } from "@/server/domain/types";
+import { dispatchOutboxEntry, enqueueEmailInTransaction } from "@/server/mail/outbox";
 import { buildAuditVerifyKeyRing } from "@/server/security/audit-signer";
-import { LocalKmsProvider } from "@/server/security/kms";
+import { GcpKmsProvider, LocalKmsProvider } from "@/server/security/kms";
 import { LocalSlidingWindowRateLimiter } from "@/server/security/rate-limit";
 import { createTokenCapture, makeTestRequestMeta } from "../helpers/auth-test-meta";
 import { FakeFirestore } from "../helpers/fake-firestore";
@@ -548,5 +555,478 @@ describe("M14 Follow-Up #17 (D10) & D13 — Bounded Undelivered Refresh Recovery
     );
     expect(tokens.deviceToken).toBeDefined();
     expect(tokens.deviceToken?.split(".")[1]).toBe(String(fixedNow));
+  });
+});
+
+describe("M14 Doubt Gate #1 & #2 Remediation Regression Tests", () => {
+  it("DG1-H1: negative clock skew (elapsed < -2000ms) and excess grace hits with neverDelivered revoke family instead of premature re-issue", async () => {
+    const h = makeAuthHarness();
+    await h.deps.db.collection("users").doc("usr_1").set({
+      uid: "usr_1",
+      email: "o@example.com",
+      displayName: "O",
+      defaultWorkspaceId: "ws_1",
+      role: "user",
+      status: "active",
+      emailVerified: true,
+      mfaEnabled: true,
+      sessionVersion: 1,
+    });
+    const owner = h.meta("203.0.113.10", CHROME);
+    const session = await createSessionRecord(
+      {
+        uid: "usr_1",
+        role: "user",
+        sessionVersion: 1,
+        uaHash: owner.uaHash,
+        ipHash: owner.ipHash,
+        userAgentSummary: owner.userAgentSummary,
+        mfaMethod: "totp",
+      },
+      h.deps,
+    );
+    const rot = await rotateRefreshToken(session.refreshCookieValue, owner, h.deps);
+    expect(rot.ok).toBe(true);
+
+    // Negative skew (-2001ms) while successor has activatedAt === null MUST revoke, NOT re-issue!
+    h.clock.ms -= 2_001;
+    const skewed = await rotateRefreshToken(session.refreshCookieValue, owner, h.deps);
+    expect(skewed).toMatchObject({ ok: false, status: 401 });
+    expect(h.fake.store.get("session_families")?.get(session.familyId)?.revokedReason).toBe(
+      "replay",
+    );
+
+    // Excess grace hits inside 5s grace window while neverDelivered === true MUST revoke, NOT re-issue!
+    const h2 = makeAuthHarness();
+    await h2.deps.db.collection("users").doc("usr_1").set({
+      uid: "usr_1",
+      email: "o@example.com",
+      displayName: "O",
+      defaultWorkspaceId: "ws_1",
+      role: "user",
+      status: "active",
+      emailVerified: true,
+      mfaEnabled: true,
+      sessionVersion: 1,
+    });
+    const allowAll = {
+      consume: async () => ({
+        allowed: true,
+        limit: 100,
+        remaining: 99,
+        resetAtMs: h2.clock.ms + 60_000,
+        retryAfterSeconds: 0,
+      }),
+    };
+    const deps2 = { ...h2.deps, rateLimiter: allowAll };
+    const s2 = await createSessionRecord(
+      {
+        uid: "usr_1",
+        role: "user",
+        sessionVersion: 1,
+        uaHash: owner.uaHash,
+        ipHash: owner.ipHash,
+        userAgentSummary: owner.userAgentSummary,
+        mfaMethod: "totp",
+      },
+      deps2,
+    );
+    expect((await rotateRefreshToken(s2.refreshCookieValue, owner, deps2)).ok).toBe(true);
+    for (let i = 0; i < 5; i++) {
+      h2.clock.ms += 200;
+      expect(await rotateRefreshToken(s2.refreshCookieValue, owner, deps2)).toMatchObject({
+        ok: false,
+        status: 409,
+      });
+    }
+    h2.clock.ms += 200; // 6th hit inside 5s grace window -> MUST REVOKE, NOT re-issue!
+    expect(await rotateRefreshToken(s2.refreshCookieValue, owner, deps2)).toMatchObject({
+      ok: false,
+      status: 401,
+    });
+    expect(h2.fake.store.get("session_families")?.get(s2.familyId)?.revokedReason).toBe("replay");
+  });
+
+  it("DG1-M1: concurrent verifyEmailToken attempts atomically enforce the 5-attempt cap before Argon2id", async () => {
+    const h = makeAuthHarness();
+    const pw = "GraniteSignal#7291!Loom";
+    await signupUser(
+      { email: "race@example.com", password: pw, displayName: "Race", locale: "en" },
+      h.meta("203.0.113.1"),
+      h.deps,
+    );
+    const token = h.tokens.consumeVerifyToken() ?? "";
+    // Fire 8 concurrent wrong guesses + 1 right guess from distinct IPs
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        verifyEmailToken(
+          { token, password: `WrongRace-${i}-2026!` },
+          h.meta(`198.51.100.${i + 10}`),
+          h.deps,
+        ),
+      ),
+    );
+    const mismatchCount = results.filter(
+      (r) => !r.ok && r.code === "VERIFY_PASSWORD_MISMATCH",
+    ).length;
+    const invalidCount = results.filter(
+      (r) => !r.ok && r.code === "INVALID_OR_EXPIRED_TOKEN",
+    ).length;
+    expect(mismatchCount).toBeLessThanOrEqual(4);
+    expect(invalidCount).toBeGreaterThanOrEqual(4);
+    // Real password must now be rejected because token is burned
+    expect(
+      await verifyEmailToken({ token, password: pw }, h.meta("203.0.113.1"), h.deps),
+    ).toMatchObject({ ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" });
+  });
+
+  it("DG1-M2: __Host-sd_device tokens are invalidated atomically on password reset (sessionVersion bound)", async () => {
+    const h = makeAuthHarness();
+    const email = "device-reset@example.com";
+    const pw1 = "QuartzHarbor#5182!Loom";
+    const pw2 = "VelvetSpruce#9371!Cinder";
+    await signupUser(
+      { email, password: pw1, displayName: "Dev", locale: "en" },
+      h.meta("203.0.113.1"),
+      h.deps,
+    );
+    const ver = await verifyEmailToken(
+      { token: h.tokens.consumeVerifyToken() ?? "", password: pw1 },
+      h.meta("203.0.113.1"),
+      h.deps,
+    );
+    if (!ver.ok) throw new Error("verify failed");
+    const deviceKey = resolveAuthDeps(h.deps).deviceKey;
+    const preResetDevice = issueDeviceToken(ver.uid, deviceKey, h.clock.ms, 1);
+    expect(readDeviceId(preResetDevice, ver.uid, deviceKey, h.clock.ms, 1)).toBeTruthy();
+
+    await requestPasswordReset({ email, locale: "en" }, h.meta("203.0.113.1"), h.deps);
+    const reset = await confirmPasswordReset(
+      { token: h.tokens.consumeResetToken() ?? "", newPassword: pw2 },
+      h.meta("203.0.113.1"),
+      h.deps,
+    );
+    if (!reset.ok) throw new Error("reset failed");
+
+    // Exhaust shared loginEmail (20 guesses across 4 IPs)
+    for (let net = 1; net <= 4; net++) {
+      for (let i = 0; i < 5; i++) {
+        await loginWithPassword({ email, password: "wrong" }, h.meta(`198.51.100.${net}`), h.deps);
+      }
+    }
+    // Pre-reset device cookie MUST NO LONGER bypass loginEmail (gets 429)
+    expect(
+      await loginWithPassword(
+        { email, password: pw2, deviceToken: preResetDevice },
+        h.meta("203.0.113.77"),
+        h.deps,
+      ),
+    ).toMatchObject({ ok: false, status: 429 });
+    // Post-reset device cookie (sessionVersion=2) STILL lets owner sign in immediately
+    expect(
+      await loginWithPassword(
+        { email, password: pw2, deviceToken: reset.deviceToken },
+        h.meta("203.0.113.77"),
+        h.deps,
+      ),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("DG1-L1: expired pending account in status=deleting is never reclaimed or mutated", async () => {
+    const h = makeAuthHarness();
+    await signupUser(
+      {
+        email: "deleting@example.com",
+        password: "HarborFlint#4812!Spruce",
+        displayName: "Del",
+        locale: "en",
+      },
+      h.meta("203.0.113.1"),
+      h.deps,
+    );
+    const [uid, user] = [...(h.fake.store.get("users")?.entries() ?? [])][0] ?? [];
+    h.fake.store.get("users")?.set(String(uid), { ...user, status: "deleting", updatedAt: "OLD" });
+    h.clock.ms += 25 * 60 * 60_000;
+
+    const res = await signupUser(
+      {
+        email: "deleting@example.com",
+        password: "CedarBasalt#6291!Amber",
+        displayName: "New",
+        locale: "en",
+      },
+      h.meta("203.0.113.2"),
+      h.deps,
+    );
+    expect(res).toMatchObject({ ok: true, outboxId: null });
+    expect(h.fake.store.get("users")?.size).toBe(1);
+    expect(h.fake.store.get("users")?.get(String(uid))?.updatedAt).toBe("OLD");
+  });
+
+  it("DG2-H1: verifyAllAuditShards detects planted high-seq row even after a newer honest append", async () => {
+    const fake = new FakeFirestore();
+    const ec = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const now = () => new Date(Date.UTC(2026, 11, 25, 10));
+    const deps = {
+      db: fake.asFirestore(),
+      signingPrivateKeyPem: ec.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      now,
+    };
+    const keyRing = buildAuditVerifyKeyRing(
+      ec.publicKey.export({ type: "spki", format: "pem" }).toString(),
+    );
+    const append = () =>
+      appendAuditLog(
+        {
+          eventType: "asset.created",
+          actorUid: "usr_tail",
+          targetType: "asset",
+          targetId: "a",
+          outcome: "success",
+          ipHash: "0".repeat(64),
+          userAgentSummary: "x",
+          requestId: crypto.randomUUID(),
+        },
+        deps,
+      );
+    const first = await append();
+    const shard = first.shard;
+    // Plant a rogue row far above head (seq=999), plus simulate an honest append (seq=2) happening mid-verify
+    await deps.db
+      .collection("audit_logs")
+      .doc(`s${shard}_999`)
+      .set({
+        ...first,
+        seq: 999,
+      });
+    // Honest append writes seq=2 and advances head to 2, while planted seq=999 still sits above freshHead
+    await append();
+    // Simulate verifier starting at headSeq=1 while seq=2 and seq=999 exist -> beyondSnap must check max seq (999), not min (2)!
+    const headId = `shard_${shard}`;
+    const savedHead = fake.store.get("audit_heads")?.get(headId);
+    // Temporarily put head at 1 for initial read, then restore to 2 before beyondSnap check
+    fake.store
+      .get("audit_heads")
+      ?.set(headId, { ...savedHead, lastSeq: 1, lastHash: first.entryHash });
+    let headReads = 0;
+    const realDb = deps.db;
+    const dbProxy = new Proxy(realDb, {
+      get(target, prop) {
+        if (prop === "collection") {
+          return (name: string) => {
+            const col = target.collection(name);
+            if (name !== "audit_heads") return col;
+            return new Proxy(col, {
+              get(cTarget, cProp) {
+                if (cProp === "doc") {
+                  return (id: string) => {
+                    const docRef = cTarget.doc(id);
+                    if (id !== headId) return docRef;
+                    return new Proxy(docRef, {
+                      get(dTarget, dProp) {
+                        if (dProp === "get") {
+                          return async () => {
+                            headReads += 1;
+                            if (headReads === 2 && savedHead) {
+                              fake.store.get("audit_heads")?.set(headId, savedHead);
+                            }
+                            return dTarget.get();
+                          };
+                        }
+                        const v = Reflect.get(dTarget, dProp);
+                        return typeof v === "function" ? v.bind(dTarget) : v;
+                      },
+                    });
+                  };
+                }
+                const v = Reflect.get(cTarget, cProp);
+                return typeof v === "function" ? v.bind(cTarget) : v;
+              },
+            });
+          };
+        }
+        const v = Reflect.get(target, prop);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }) as Firestore;
+
+    const result = await verifyAllAuditShards({ db: dbProxy, keyRing, now });
+    expect(result.valid).toBe(false);
+    expect(result.failedShards).toContainEqual(
+      expect.objectContaining({ shard, reason: "HEAD_TAIL_MISMATCH" }),
+    );
+  });
+
+  it("DG2-M2 & M3: drainAuditOutboxEntry reports dead_letter (not already_committed) and sweepPendingAuditOutbox preserves failed count across multi-round sweeps", async () => {
+    const fake = new FakeFirestore();
+    const ec = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const now = () => new Date(Date.UTC(2026, 11, 25, 10));
+    const deps = {
+      db: fake.asFirestore(),
+      signingPrivateKeyPem: ec.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      now,
+    };
+    const [poisonId] = await deps.db.runTransaction(async (tx) => [
+      enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "asset.created",
+          actorUid: "usr_dl",
+          targetType: "asset",
+          targetId: "p",
+          outcome: "success",
+          ipHash: "0".repeat(64),
+          userAgentSummary: "x",
+          requestId: "r1",
+          metadata: { broken: Number.NaN },
+        },
+        now().getTime(),
+      ),
+      enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType: "asset.created",
+          actorUid: "usr_dl",
+          targetType: "asset",
+          targetId: "ok",
+          outcome: "success",
+          ipHash: "0".repeat(64),
+          userAgentSummary: "x",
+          requestId: "r2",
+          metadata: { ok: 1 },
+        },
+        now().getTime() + 1,
+      ),
+    ]);
+    await sweepPendingAuditOutbox({ ...deps, batchSize: 1 });
+    await sweepPendingAuditOutbox({ ...deps, batchSize: 1 });
+    // 3rd sweep quarantines poisonId (batchSize=1 full batch!) AND commits ok in round 2 -> MUST report failed >= 1!
+    const third = await sweepPendingAuditOutbox({ ...deps, batchSize: 1 });
+    expect(third).toEqual({ committed: 1, failed: 1 });
+
+    // Direct drain on dead_letter row must return dead_letter, NOT already_committed!
+    expect(await drainAuditOutboxEntry(String(poisonId), deps)).toEqual({ status: "dead_letter" });
+  });
+
+  it("DG2-M4: stale-sessionVersion createApiToken cannot overwrite post-reset workspace_pat_quotas", async () => {
+    const fake = new FakeFirestore();
+    const db = fake.asFirestore();
+    await db.collection("users").doc("usr_1").set({
+      uid: "usr_1",
+      status: "active",
+      emailVerified: true,
+      mfaEnabled: true,
+      role: "user",
+      defaultWorkspaceId: "ws_1",
+      sessionVersion: 2,
+    });
+    const deps = {
+      db,
+      rateLimiter: {
+        consume: async () => ({
+          allowed: true,
+          limit: 100,
+          remaining: 99,
+          resetAtMs: 0,
+          retryAfterSeconds: 0,
+        }),
+      },
+    };
+    const makeCtx = (sv: number): DomainActionContext => ({
+      actor: {
+        kind: "session",
+        uid: "usr_1",
+        sid: "sid_1",
+        workspaceId: "ws_1",
+        role: "user",
+        email: "o@example.com",
+        displayName: "O",
+        sessionVersion: sv,
+      },
+      reqMeta: makeTestRequestMeta({ ipHmacSecretHex: IP_SECRET, uaKey: UA_KEY }),
+    });
+    // Live v2 token created first
+    const v2 = await createApiToken(
+      makeCtx(2),
+      { name: "v2", scopes: ["findings:read"], expiresInDays: 30 },
+      deps,
+    );
+    // Stalled v1 request tries to mint -> MUST reject 401 and leave v2 quota intact!
+    await expect(
+      createApiToken(
+        makeCtx(1),
+        { name: "stale", scopes: ["findings:read"], expiresInDays: 30 },
+        deps,
+      ),
+    ).rejects.toMatchObject({ status: 401 });
+    const quota = fake.store.get("workspace_pat_quotas")?.get("ws_1") as {
+      ownerSessionVersion: number;
+      activeIds: Record<string, string>;
+    };
+    expect(quota.ownerSessionVersion).toBe(2);
+    expect(Object.keys(quota.activeIds)).toEqual([v2.token.id]);
+  });
+
+  it("DG2-L5: late-worker failure tx in dispatchOutboxEntry does not clobber a newer worker's active lease", async () => {
+    const fake = new FakeFirestore();
+    const db = fake.asFirestore();
+    const kms = new LocalKmsProvider({
+      masterKeyHex: "a".repeat(64),
+      hkdfSaltHex: "b".repeat(64),
+      env: { NODE_ENV: "test" },
+    });
+    const t0 = Date.UTC(2026, 11, 25, 10, 0, 0);
+    const outboxId = await db.runTransaction((tx) =>
+      enqueueEmailInTransaction(
+        tx,
+        db,
+        kms,
+        {
+          toEmail: "a@example.com",
+          template: "reset_password",
+          locale: "en",
+          payload: { resetUrl: "https://sentineldesk.example/en/auth/reset-password#token=abc" },
+        },
+        t0,
+      ),
+    );
+    // Worker A claims (attempts=1), then stalls while Worker B takes over after lease expiry (attempts=2)
+    await dispatchOutboxEntry(outboxId, {
+      db,
+      kms,
+      fromEmail: "security@sentineldesk.example",
+      now: () => t0,
+      transport: {
+        send: async () => {
+          // Simulate Worker B taking over the expired lease while Worker A is still in-flight
+          await db
+            .collection("email_outbox")
+            .doc(outboxId)
+            .update({
+              status: "sending",
+              attempts: 2,
+              leaseUntil: new Date(t0 + 121_000).toISOString(),
+              nextAttemptAt: new Date(t0 + 121_000).toISOString(),
+            });
+          throw new Error("worker A timed out");
+        },
+      },
+    });
+    const doc = fake.store.get("email_outbox")?.get(outboxId);
+    expect(doc?.status).toBe("sending");
+    expect(doc?.attempts).toBe(2);
+    expect(doc?.leaseUntil).toBe(new Date(t0 + 121_000).toISOString());
+    expect(doc?.payloadEnc).toBeTruthy();
+  });
+
+  it("DG2-L7: GcpKmsProvider rejects whitespace inside or trailing GCP_KMS_KEY_RESOURCE", () => {
+    expect(
+      () =>
+        new GcpKmsProvider({
+          keyResource: "projects/p/locations/l/keyRings/r/cryptoKeys/k \n",
+        }),
+    ).toThrow(/Invalid GCP KMS key resource/);
   });
 });

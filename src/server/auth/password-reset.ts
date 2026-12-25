@@ -388,13 +388,14 @@ export async function confirmPasswordReset(
       new Set([newPasswordHash, freshUser.passwordHash, ...(freshUser.passwordHistory ?? [])]),
     ).slice(0, PASSWORD_HISTORY_LIMIT);
 
+    const nextSessionVersion = (freshUser.sessionVersion ?? 1) + 1;
     tx.update(tokenRef, { usedAt: commitIso });
     // X-03 / M10b: Completing password reset proves mailbox control -> mark account emailVerified
     tx.update(userRef, {
       passwordHash: newPasswordHash,
       passwordHistory: nextHistory,
       emailVerified: true,
-      sessionVersion: (freshUser.sessionVersion ?? 1) + 1,
+      sessionVersion: nextSessionVersion,
       activeResetTokenHash: null,
       updatedAt: commitIso,
     });
@@ -404,6 +405,7 @@ export async function confirmPasswordReset(
     ) {
       tx.update(emailIndexRef, {
         status: "active",
+        sessionVersion: nextSessionVersion,
         pendingExpiresAt: null,
         updatedAt: commitIso,
       });
@@ -433,7 +435,12 @@ export async function confirmPasswordReset(
       commitMs,
     );
 
-    return { uid: freshUser.uid, alertOutboxId, auditOutboxId };
+    return {
+      uid: freshUser.uid,
+      sessionVersion: nextSessionVersion,
+      alertOutboxId,
+      auditOutboxId,
+    };
   });
 
   if (!txResult) {
@@ -461,6 +468,11 @@ export async function confirmPasswordReset(
     uid: txResult.uid,
     alertOutboxId: txResult.alertOutboxId,
     // The mailbox was just proven, so a locked-out owner on a new device can sign in right away
-    deviceToken: issueDeviceToken(txResult.uid, deps.deviceKey, deps.now()),
+    deviceToken: issueDeviceToken(
+      txResult.uid,
+      deps.deviceKey,
+      deps.now(),
+      txResult.sessionVersion,
+    ),
   };
 }

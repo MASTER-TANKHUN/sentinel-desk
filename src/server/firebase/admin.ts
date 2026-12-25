@@ -53,7 +53,10 @@ export function getAdminApp(): App {
     state.app = initializeApp(
       {
         projectId: env.FIREBASE_PROJECT_ID,
-        credential: cert(serviceAccount as ServiceAccount),
+        credential: cert({
+          ...serviceAccount,
+          project_id: serviceAccount.project_id ?? env.FIREBASE_PROJECT_ID,
+        } as ServiceAccount),
       },
       APP_NAME,
     );

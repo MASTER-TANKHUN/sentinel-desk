@@ -161,6 +161,15 @@ describe("Phase 3.5 Relentless Breaker Remediation — Backend, Crypto, Markdown
       scheduleAuditDrain: vi.fn(),
     };
 
+    await db.collection("users").doc("usr_alice").set({
+      uid: "usr_alice",
+      status: "active",
+      emailVerified: true,
+      mfaEnabled: true,
+      role: "user",
+      defaultWorkspaceId: "ws_alice",
+      sessionVersion: 1,
+    });
     const alice = { actor: makeSession("usr_alice", "ws_alice"), reqMeta: makeMeta() };
     const longLived = await createApiToken(
       alice,

@@ -121,12 +121,18 @@ export async function loginWithPassword(
   }
 
   // A browser that already signed in to this account is its own source: strangers behind other networks,
-  // or behind the same NAT, cannot spend its attempts.
-  const knownUid = input.deviceToken
-    ? ((await emailIndexRef.get()).data() as { uid?: string } | undefined)?.uid
+  // or behind the same NAT, cannot spend its attempts. Bound to sessionVersion (DG1-M2).
+  const knownIndex = input.deviceToken
+    ? ((await emailIndexRef.get()).data() as { uid?: string; sessionVersion?: number } | undefined)
     : undefined;
-  const deviceId = knownUid
-    ? readDeviceId(input.deviceToken, knownUid, deps.deviceKey, deps.now())
+  const deviceId = knownIndex?.uid
+    ? readDeviceId(
+        input.deviceToken,
+        knownIndex.uid,
+        deps.deviceKey,
+        deps.now(),
+        knownIndex.sessionVersion ?? 1,
+      )
     : null;
   const sourceKeyHash = computeSourceThrottleKey(
     email,

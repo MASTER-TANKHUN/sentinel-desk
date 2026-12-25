@@ -518,7 +518,8 @@ async function collectFindingsForExport(
       const view = toPublicFindingView(doc.data() as FindingDoc);
       bytes += Buffer.byteLength(JSON.stringify(view), "utf8");
       if (bytes > MAX_EXPORT_BYTES) {
-        return { findings, totalCount: Math.max(totalCount, findings.length), complete: false };
+        // DG2-L6: At least one more finding (`view`) did not fit, so totalCount is at least findings.length + 1
+        return { findings, totalCount: Math.max(totalCount, findings.length + 1), complete: false };
       }
       findings.push(view);
     }

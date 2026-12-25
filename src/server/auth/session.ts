@@ -282,7 +282,14 @@ export async function signSessionTokens(
     refreshCookieValue: formatRefreshCookieValue(secrets.sid, secrets.refreshSecret),
     csrfToken,
     ...(keys.deviceKey
-      ? { deviceToken: issueDeviceToken(claims.uid, keys.deviceKey, keys.nowMs ?? Date.now()) }
+      ? {
+          deviceToken: issueDeviceToken(
+            claims.uid,
+            keys.deviceKey,
+            keys.nowMs ?? Date.now(),
+            claims.sessionVersion,
+          ),
+        }
       : {}),
   };
 }

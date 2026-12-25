@@ -188,25 +188,27 @@ export async function signupUser(
             if (oldUser?.emailVerified) {
               return { created: false as const, outboxId: null, auditOutboxId: null };
             }
-            // M14 #11: An admin-suspended pending account must never be reclaimed even after 24h expiry
-            if (oldUser && oldUser.status === "suspended") {
-              return { created: false as const, outboxId: null, auditOutboxId: null };
-            }
-            if (!isExpired && oldUser && oldUser.status !== "active") {
+            // M14 #11 + DG1-L1: Never touch or reclaim any non-active (suspended/deleting) pending account
+            if (oldUser && oldUser.status !== "active") {
               return { created: false as const, outboxId: null, auditOutboxId: null };
             }
             if (!isExpired && oldUser) {
               // Nobody has proven this mailbox yet: the newest registration replaces the pending one and
               // always gets its own mail. verifyEmailToken() still demands the matching password.
+              const nextSessionVersion = oldUser.sessionVersion + 1;
               tx.update(oldUserRef, {
                 passwordHash,
                 passwordHistory: [passwordHash],
                 displayName,
                 locale: input.locale,
-                sessionVersion: oldUser.sessionVersion + 1,
+                sessionVersion: nextSessionVersion,
                 updatedAt: nowIso,
               });
-              tx.update(emailIndexRef, { pendingExpiresAt, updatedAt: nowIso });
+              tx.update(emailIndexRef, {
+                pendingExpiresAt,
+                sessionVersion: nextSessionVersion,
+                updatedAt: nowIso,
+              });
               return issueVerification(tx, oldUser.uid, "auth.signup.reissued");
             }
             if (oldUser) {
@@ -217,6 +219,7 @@ export async function signupUser(
           tx.set(emailIndexRef, {
             uid,
             status: "pending",
+            sessionVersion: 1,
             pendingExpiresAt,
             updatedAt: nowIso,
           });
@@ -225,6 +228,7 @@ export async function signupUser(
           tx.create(emailIndexRef, {
             uid,
             status: "pending",
+            sessionVersion: 1,
             pendingExpiresAt,
             updatedAt: nowIso,
           });
@@ -360,45 +364,54 @@ export async function verifyEmailToken(
   const nowIso = new Date(nowMs).toISOString();
 
   const tokenRef = deps.db.collection("auth_tokens").doc(tokenHash);
-  const preToken = (await tokenRef.get()).data() as VerifyEmailTokenDoc | undefined;
-  if (!isUsableVerifyToken(preToken, nowMs)) {
+  // M14 #12 + DG1-M1: Atomically reserve an attempt slot BEFORE Argon2id verifyPassword so concurrent bursts
+  // can never bypass the 5-attempt cap or amplify Argon2id CPU/memory.
+  const reserved = await deps.db.runTransaction(async (tx) => {
+    const tokenSnap = await tx.get(tokenRef);
+    const tokenData = tokenSnap.exists ? (tokenSnap.data() as VerifyEmailTokenDoc) : undefined;
+    if (!isUsableVerifyToken(tokenData, nowMs)) {
+      return null;
+    }
+    const userRef = deps.db.collection("users").doc(tokenData.uid);
+    const emailIndexRef = deps.db.collection("email_index").doc(tokenData.emailHash);
+    const [userSnap, indexSnap] = await Promise.all([tx.get(userRef), tx.get(emailIndexRef)]);
+    const user = userSnap.exists ? (userSnap.data() as UserDocument) : undefined;
+    if (
+      user?.status !== "active" ||
+      user.emailVerified ||
+      (indexSnap.data() as { uid?: string } | undefined)?.uid !== tokenData.uid
+    ) {
+      return null;
+    }
+    const nextAttempts = (tokenData.attempts ?? 0) + 1;
+    tx.update(tokenRef, { attempts: nextAttempts });
+    return {
+      passwordHash: user.passwordHash,
+      nextAttempts,
+    };
+  });
+  if (!reserved) {
     return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
   }
-  const [preUserSnap, preIndexSnap] = await Promise.all([
-    deps.db.collection("users").doc(preToken.uid).get(),
-    deps.db.collection("email_index").doc(preToken.emailHash).get(),
-  ]);
-  const preUser = preUserSnap.data() as UserDocument | undefined;
-  if (
-    preUser?.status !== "active" ||
-    preUser.emailVerified ||
-    preIndexSnap.data()?.uid !== preToken.uid
-  ) {
-    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
-  }
-  if (!(await verifyPassword(preUser.passwordHash, input.password))) {
-    // M14 #12: Cap per-token wrong password attempts (5 -> burn token) to stop distributed password oracles
-    const burned = await deps.db.runTransaction(async (tx) => {
-      const snap = await tx.get(tokenRef);
-      if (!snap.exists) {
-        return true;
-      }
-      const data = snap.data() as VerifyEmailTokenDoc;
-      if (!isUsableVerifyToken(data, nowMs)) {
-        return true;
-      }
-      const nextAttempts = (data.attempts ?? 0) + 1;
-      const exhausted = nextAttempts >= VERIFY_EMAIL_MAX_ATTEMPTS;
-      tx.update(tokenRef, {
-        attempts: nextAttempts,
-        ...(exhausted ? { invalidatedAt: nowIso } : {}),
+
+  if (!(await verifyPassword(reserved.passwordHash, input.password))) {
+    const exhausted = reserved.nextAttempts >= VERIFY_EMAIL_MAX_ATTEMPTS;
+    if (exhausted) {
+      await deps.db.runTransaction(async (tx) => {
+        const snap = await tx.get(tokenRef);
+        if (!snap.exists) {
+          return;
+        }
+        const data = snap.data() as VerifyEmailTokenDoc;
+        if (data.usedAt === null && data.invalidatedAt === null) {
+          tx.update(tokenRef, { invalidatedAt: nowIso });
+        }
       });
-      return exhausted;
-    });
+    }
     return {
       ok: false,
       status: 400,
-      code: burned ? "INVALID_OR_EXPIRED_TOKEN" : "VERIFY_PASSWORD_MISMATCH",
+      code: exhausted ? "INVALID_OR_EXPIRED_TOKEN" : "VERIFY_PASSWORD_MISMATCH",
     };
   }
 
@@ -408,7 +421,15 @@ export async function verifyEmailToken(
       return null;
     }
     const tokenData = tokenSnap.data() as VerifyEmailTokenDoc;
-    if (!isUsableVerifyToken(tokenData, nowMs)) {
+    const expiresMs = Date.parse(tokenData.expiresAt);
+    if (
+      tokenData.purpose !== "verify_email" ||
+      tokenData.usedAt !== null ||
+      tokenData.invalidatedAt !== null ||
+      (tokenData.attempts ?? 0) > VERIFY_EMAIL_MAX_ATTEMPTS ||
+      !Number.isFinite(expiresMs) ||
+      expiresMs <= nowMs
+    ) {
       return null;
     }
 
@@ -424,7 +445,7 @@ export async function verifyEmailToken(
       user.status !== "active" ||
       user.emailVerified ||
       idx.uid !== tokenData.uid ||
-      user.passwordHash !== preUser.passwordHash
+      user.passwordHash !== reserved.passwordHash
     ) {
       return null;
     }

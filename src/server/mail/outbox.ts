@@ -408,6 +408,13 @@ export async function dispatchOutboxEntry(
         if (curr.status === "sent") {
           return "sent";
         }
+        if (curr.status === "dead_letter") {
+          return "dead_letter";
+        }
+        // DG2-L5: If another worker already took over after our lease expired, never clobber its active lease
+        if (curr.attempts !== claim.attemptNumber) {
+          return "failed";
+        }
         const nextStatus = isTerminal ? "dead_letter" : "failed";
         tx.update(docRef, {
           status: nextStatus,

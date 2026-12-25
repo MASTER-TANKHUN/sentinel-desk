@@ -109,12 +109,22 @@ export async function createApiToken(
   };
 
   const quotaRef = db.collection("workspace_pat_quotas").doc(sessionActor.workspaceId);
+  const userRef = db.collection("users").doc(sessionActor.uid);
   let auditOutboxId: string | null = null;
 
   await db.runTransaction(async (tx) => {
-    // DG3-B-H2: Transactional active-token quota enforcement (eliminates TOCTOU & 50-doc hide bypass)
-    const quotaSnap = await tx.get(quotaRef);
+    // DG3-B-H2 + DG2-M4: Re-verify user status & sessionVersion inside tx so a stalled pre-reset request
+    // can never mint a PAT or regress workspace_pat_quotas.ownerSessionVersion.
+    const [userSnap, quotaSnap] = await Promise.all([tx.get(userRef), tx.get(quotaRef)]);
+    const freshUser = userSnap.exists ? (userSnap.data() as UserDocument) : null;
     const quotaData = quotaSnap.exists ? (quotaSnap.data() as WorkspacePatQuotaDoc) : null;
+    if (
+      freshUser?.status !== "active" ||
+      freshUser.sessionVersion !== sessionActor.sessionVersion ||
+      (quotaData !== null && quotaData.ownerSessionVersion > sessionActor.sessionVersion)
+    ) {
+      throw new DomainError("UNAUTHORIZED", 401);
+    }
     const prunedActive = liveActiveIds(quotaData, sessionActor.sessionVersion, nowMs);
 
     if (Object.keys(prunedActive).length >= MAX_ACTIVE_PATS_PER_WORKSPACE) {
@@ -253,13 +263,27 @@ export async function revokeApiToken(
   const db = deps.db ?? getAdminDb();
   const ref = db.collection("api_tokens").doc(idParsed.data);
   const quotaRef = db.collection("workspace_pat_quotas").doc(sessionActor.workspaceId);
+  const userRef = db.collection("users").doc(sessionActor.uid);
   const nowDate = (deps.now ?? (() => new Date()))();
   const nowIso = nowDate.toISOString();
   const nowMs = nowDate.getTime();
   let auditOutboxId: string | null = null;
 
   const revoked = await db.runTransaction(async (tx) => {
-    const [snap, quotaSnap] = await Promise.all([tx.get(ref), tx.get(quotaRef)]);
+    const [userSnap, snap, quotaSnap] = await Promise.all([
+      tx.get(userRef),
+      tx.get(ref),
+      tx.get(quotaRef),
+    ]);
+    const freshUser = userSnap.exists ? (userSnap.data() as UserDocument) : null;
+    const quotaData = quotaSnap.exists ? (quotaSnap.data() as WorkspacePatQuotaDoc) : null;
+    if (
+      freshUser?.status !== "active" ||
+      freshUser.sessionVersion !== sessionActor.sessionVersion ||
+      (quotaData !== null && quotaData.ownerSessionVersion > sessionActor.sessionVersion)
+    ) {
+      throw new DomainError("UNAUTHORIZED", 401);
+    }
     const existing = assertWorkspaceOwnership(
       snap.exists ? (snap.data() as ApiTokenDoc) : null,
       sessionActor.workspaceId,
@@ -271,8 +295,7 @@ export async function revokeApiToken(
     };
 
     tx.set(ref, next);
-    if (quotaSnap.exists) {
-      const quotaData = quotaSnap.data() as WorkspacePatQuotaDoc;
+    if (quotaData) {
       const prunedActive = liveActiveIds(quotaData, sessionActor.sessionVersion, nowMs);
       delete prunedActive[existing.id];
       tx.set(quotaRef, {

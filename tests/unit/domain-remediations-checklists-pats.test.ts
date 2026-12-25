@@ -236,6 +236,16 @@ describe("Slice 3.3 — Remediations, Checklists & Scoped PATs DAL", () => {
       defaultWorkspaceId: "ws_alice",
       sessionVersion: 1,
     });
+    await db.collection("users").doc("usr_bob").set({
+      uid: "usr_bob",
+      email: "bob@example.com",
+      emailVerified: true,
+      role: "user",
+      status: "active",
+      mfaEnabled: true,
+      defaultWorkspaceId: "ws_bob",
+      sessionVersion: 1,
+    });
 
     const alice = { actor: makeSession("usr_alice", "ws_alice"), reqMeta: makeMeta() };
     const bob = { actor: makeSession("usr_bob", "ws_bob"), reqMeta: makeMeta() };

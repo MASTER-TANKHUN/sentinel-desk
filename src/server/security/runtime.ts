@@ -23,7 +23,7 @@ export function getKmsProvider(): KmsProvider {
       throw new Error("FATAL: GCP_KMS_KEY_RESOURCE is required when KMS_PROVIDER=gcp-kms.");
     }
     cachedKms = new GcpKmsProvider({
-      keyResource: env.GCP_KMS_KEY_RESOURCE,
+      keyResource: env.GCP_KMS_KEY_RESOURCE.trim(),
       credentials: parseGcpServiceAccount(env.GCP_SERVICE_ACCOUNT_JSON),
     });
     return cachedKms;

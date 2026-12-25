@@ -235,7 +235,10 @@ export async function rotateRefreshToken(
         successor.rotatedAt === null;
       const canReissueUndelivered =
         neverDelivered &&
+        Number.isFinite(rotatedMs) &&
         Number.isFinite(firstRotatedMs) &&
+        elapsed > REFRESH_GRACE_WINDOW_MS &&
+        elapsedSinceFirst >= 0 &&
         elapsedSinceFirst <= REFRESH_UNDELIVERED_REISSUE_WINDOW_MS &&
         reissueCount < REFRESH_MAX_REISSUES;
 

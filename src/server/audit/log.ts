@@ -271,7 +271,9 @@ export function enqueueAuditOutboxInTransaction(
 }
 
 function isValidShard(shard: unknown): shard is number {
-  return typeof shard === "number" && shard >= 0 && shard < AUDIT_SHARD_COUNT;
+  return (
+    typeof shard === "number" && Number.isInteger(shard) && shard >= 0 && shard < AUDIT_SHARD_COUNT
+  );
 }
 
 interface ShardBatchResult {
@@ -419,7 +421,10 @@ async function commitShardBatch(
 export async function drainAuditOutboxEntry(
   outboxId: string,
   deps: AuditLogDeps = {},
-): Promise<{ status: "committed" | "already_committed" | "not_found"; entry?: SignedAuditEntry }> {
+): Promise<{
+  status: "committed" | "already_committed" | "dead_letter" | "not_found";
+  entry?: SignedAuditEntry;
+}> {
   const db = deps.db ?? getAdminDb();
   const signingKeyPem = deps.signingPrivateKeyPem ?? getServerEnv().AUDIT_SIGNING_PRIVATE_KEY_PEM;
   const now = deps.now ?? (() => new Date());
@@ -431,6 +436,9 @@ export async function drainAuditOutboxEntry(
   }
   if (row.status === "committed") {
     return { status: "already_committed" };
+  }
+  if (row.status === "dead_letter") {
+    return { status: "dead_letter" };
   }
   let shard = row.shard;
   if (!isValidShard(shard)) {
@@ -447,7 +455,15 @@ export async function drainAuditOutboxEntry(
       // The previous holder of this shard usually committed this row already
       const current = (await outboxRef.get()).data() as AuditOutboxDoc | undefined;
       if (current?.status !== "pending") {
-        return { status: current ? ("already_committed" as const) : ("not_found" as const) };
+        if (!current) {
+          return { status: "not_found" as const };
+        }
+        return {
+          status:
+            current.status === "dead_letter"
+              ? ("dead_letter" as const)
+              : ("already_committed" as const),
+        };
       }
       const batch = await commitShardBatch(db, shard, signingKeyPem, now, AUDIT_DRAIN_BATCH_SIZE);
       const entry = batch.committed.get(outboxId);
@@ -479,24 +495,29 @@ export async function sweepPendingAuditOutbox(
   let failed = 0;
 
   const sweepShard = async (shard: number): Promise<void> => {
+    const seenFailed = new Set<string>();
     try {
       while (performance.now() < deadline) {
         const batch = await runOnShard(db, shard, () =>
           commitShardBatch(db, shard, signingKeyPem, now, batchSize),
         );
         committed += batch.committed.size;
-        const progress = batch.committed.size + batch.skipped + batch.deadLettered;
-        if (progress + batch.failures.size - batch.deadLettered < batchSize || progress === 0) {
-          failed += batch.failures.size;
-          for (const [outboxId, err] of batch.failures) {
+        for (const [outboxId, err] of batch.failures) {
+          if (!seenFailed.has(outboxId)) {
+            seenFailed.add(outboxId);
             getSecurityLogger().error({ err, outboxId }, "audit_outbox_drain_failed");
           }
+        }
+        const progress = batch.committed.size + batch.skipped + batch.deadLettered;
+        if (progress + batch.failures.size - batch.deadLettered < batchSize || progress === 0) {
           return;
         }
       }
     } catch (err) {
       failed += 1;
       getSecurityLogger().error({ err, shard }, "audit_outbox_drain_failed");
+    } finally {
+      failed += seenFailed.size;
     }
   };
   await Promise.all(Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) => sweepShard(shard)));
@@ -514,7 +535,11 @@ export async function sweepPendingAuditOutbox(
     }
     try {
       const res = await drainAuditOutboxEntry(doc.id, deps);
-      committed += res.status === "committed" ? 1 : 0;
+      if (res.status === "committed") {
+        committed += 1;
+      } else if (res.status === "dead_letter") {
+        failed += 1;
+      }
     } catch (err) {
       failed += 1;
       getSecurityLogger().error({ err, outboxId: doc.id }, "audit_outbox_drain_failed");
@@ -1003,13 +1028,13 @@ export async function verifyAllAuditShards(
       }
     }
 
-    // Rows above the head we started from are fine only if the head has moved past them since;
-    // otherwise the head was rewound or the rows were planted.
+    // Rows above the head we started from are fine only if the head has moved past the HIGHEST seq since;
+    // DG2-H1: orderBy("seq", "desc") checks the max seq > headSeq so an honest append never hides planted rows.
     const beyondSnap = await db
       .collection("audit_logs")
       .where("shard", "==", shard)
       .where("seq", ">", headSeq)
-      .orderBy("seq", "asc")
+      .orderBy("seq", "desc")
       .limit(1)
       .get();
     const beyond = beyondSnap.docs[0]?.data() as SignedAuditEntry | undefined;
