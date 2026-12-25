@@ -27,9 +27,9 @@
 - **Theme Switching:** Automatic OS `prefers-color-scheme: dark` paired with an explicit header Light/Dark toggle persisted in an allowlisted `sd_theme` cookie (`light` | `dark`) read during SSR for zero-FOUC, zero-inline-script Strict CSP compliance.
 
 ## 4. Bilingual Three-Role Typography (`th` / `en`)
-1. **Display:** `Archivo` (700–800) for English; `IBM Plex Sans Thai` (700) for Thai. Zero italic serif accents. **Never italicize, uppercase, or apply positive `letter-spacing` to Thai text.**
-2. **Reading / UI:** `IBM Plex Sans Thai` first for Thai (`line-height: 1.65` enforced via Tailwind v4 `--text-*--line-height` tokens), `Manrope` for English.
-3. **Mono Metadata (Data Only):** `IBM Plex Mono` (`font-variant-numeric: tabular-nums`, with `var(--font-thai)` fallback on `html[lang="th"]`) exclusively for Finding IDs, CVSS scores, SHA-256 digests, timestamps, TOTP codes, and source paths.
+1. **Display:** `Archivo` (700–800) for English; `Anuphan` (700) for Thai (modern neo-grotesque Thai without loops, built for high-clarity technical UI). Zero italic serif accents. **Never italicize, uppercase, or apply positive `letter-spacing` to Thai text.**
+2. **Reading / UI:** `Anuphan` first for Thai (`line-height: 1.65` enforced via Tailwind v4 `--text-*--line-height` tokens), `Manrope` for English.
+3. **Mono Metadata (Data Only):** `IBM Plex Mono` (`font-variant-numeric: tabular-nums`, with `var(--font-thai)` / `Anuphan` fallback on `html[lang="th"]`) exclusively for Finding IDs, CVSS scores, SHA-256 digests, timestamps, TOTP codes, and source paths.
 
 ## 5. Motion & Interaction Rules (`emil-design-eng` + `animation-performance`)
 - Actions performed 100+ times/day (keyboard navigation, filter toggles, table row focus): **0ms (no animation)**.

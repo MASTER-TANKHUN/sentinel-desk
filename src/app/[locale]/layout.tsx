@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Archivo, IBM_Plex_Mono, IBM_Plex_Sans_Thai, Manrope } from "next/font/google";
+import { Anuphan, Archivo, IBM_Plex_Mono, Manrope } from "next/font/google";
 import { cookies, headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { hasLocale } from "next-intl";
@@ -20,7 +20,7 @@ const fontSans = Manrope({
   display: "swap",
 });
 
-const fontThai = IBM_Plex_Sans_Thai({
+const fontThai = Anuphan({
   subsets: ["thai", "latin"],
   weight: ["400", "500", "600", "700"],
   variable: "--font-thai",

@@ -188,7 +188,7 @@ test.describe("Phase 5: Bilingual Public SEO, Static Demo Ledger, Attack Trace, 
     expect(["normal", "0px"]).toContain(thTypo.h1LetterSpacing);
     expect(thTypo.leadLineRatio).toBeGreaterThanOrEqual(1.6);
     expect(thTypo.tableCellLineRatio).toBeGreaterThanOrEqual(1.6);
-    expect(thTypo.monoFontFamily.toLowerCase()).toContain("thai");
+    expect(thTypo.monoFontFamily.toLowerCase()).toContain("anuphan");
 
     // Credits page + locale switch /th/credits -> /en/credits
     await page.goto("/th/credits", { waitUntil: "networkidle" });
