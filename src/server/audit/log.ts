@@ -24,6 +24,11 @@ export const AUDIT_RETENTION_DAYS = 180;
 export const AUDIT_OUTBOX_COMMITTED_TTL_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const AUDIT_VERIFY_PAGE_SIZE = 500;
+// 2 writes per row + 1 head write: far below the 500-write transaction cap
+const AUDIT_DRAIN_BATCH_SIZE = 100;
+const AUDIT_DRAIN_MAX_ROUNDS = 50;
+const AUDIT_SWEEP_BUDGET_MS = 45_000;
+const SHARD_QUEUE_MAX_WAIT_MS = 10_000;
 const CHECKPOINT_PAGE_SIZE = 100;
 
 export interface AppendAuditLogInput {
@@ -86,6 +91,28 @@ export class LocalFileAuditAnchorSink implements AuditAnchorSink {
   }
 }
 
+const shardQueues = new WeakMap<Firestore, Map<number, Promise<unknown>>>();
+
+/**
+ * Runs head-document transactions of one shard one after another inside this process. All events of an
+ * actor share a head, so parallel requests would otherwise abort each other until every retry is spent.
+ * Other instances are still arbitrated by Firestore; a stuck predecessor delays the queue 10 s at most.
+ */
+function runOnShard<T>(db: Firestore, shard: number, work: () => Promise<T>): Promise<T> {
+  let queues = shardQueues.get(db);
+  if (!queues) {
+    queues = new Map();
+    shardQueues.set(db, queues);
+  }
+  const previous = queues.get(shard) ?? Promise.resolve();
+  const maxWait = new Promise<void>((resolve) => {
+    setTimeout(resolve, SHARD_QUEUE_MAX_WAIT_MS).unref();
+  });
+  const turn = Promise.race([previous.catch(() => undefined), maxWait]).then(work);
+  queues.set(shard, turn);
+  return turn;
+}
+
 function buildSignedAuditEntry(params: {
   shard: number;
   seq: number;
@@ -142,46 +169,48 @@ export async function appendAuditLog(
 
   const headRef = db.collection("audit_heads").doc(`shard_${shard}`);
 
-  return db.runTransaction(async (tx) => {
-    const headSnap = await tx.get(headRef);
-    const headData = headSnap.exists
-      ? (headSnap.data() as { lastSeq?: number; lastHash?: string; lastCreatedAt?: string })
-      : undefined;
+  return runOnShard(db, shard, () =>
+    db.runTransaction(async (tx) => {
+      const headSnap = await tx.get(headRef);
+      const headData = headSnap.exists
+        ? (headSnap.data() as { lastSeq?: number; lastHash?: string; lastCreatedAt?: string })
+        : undefined;
 
-    // Breaker #1 (M13): Enforce monotonic per-shard timestamps across sync/outbox races & clock skew
-    const prevCreatedMs = headData?.lastCreatedAt ? Date.parse(headData.lastCreatedAt) : 0;
-    const effectiveMs = Math.max(desiredMs, Number.isFinite(prevCreatedMs) ? prevCreatedMs : 0);
-    const createdAt = new Date(effectiveMs).toISOString();
-    const expiresAtMs = effectiveMs + AUDIT_RETENTION_DAYS * DAY_MS;
-    const expiresAt = new Date(expiresAtMs).toISOString();
+      // Breaker #1 (M13): Enforce monotonic per-shard timestamps across sync/outbox races & clock skew
+      const prevCreatedMs = headData?.lastCreatedAt ? Date.parse(headData.lastCreatedAt) : 0;
+      const effectiveMs = Math.max(desiredMs, Number.isFinite(prevCreatedMs) ? prevCreatedMs : 0);
+      const createdAt = new Date(effectiveMs).toISOString();
+      const expiresAtMs = effectiveMs + AUDIT_RETENTION_DAYS * DAY_MS;
+      const expiresAt = new Date(expiresAtMs).toISOString();
 
-    const seq = (headData?.lastSeq ?? 0) + 1;
-    const prevHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
-    const entry = buildSignedAuditEntry({
-      shard,
-      seq,
-      prevHash,
-      input,
-      createdAt,
-      signingKeyPem,
-    });
+      const seq = (headData?.lastSeq ?? 0) + 1;
+      const prevHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
+      const entry = buildSignedAuditEntry({
+        shard,
+        seq,
+        prevHash,
+        input,
+        createdAt,
+        signingKeyPem,
+      });
 
-    const logRef = db.collection("audit_logs").doc(`s${shard}_${seq}`);
-    tx.create(logRef, {
-      ...entry,
-      expiresAt,
-      ttlAt: ttlAtFromMs(expiresAtMs),
-    });
-    tx.set(headRef, {
-      shard,
-      lastSeq: seq,
-      lastHash: entry.entryHash,
-      lastCreatedAt: createdAt,
-      updatedAt: createdAt,
-    });
+      const logRef = db.collection("audit_logs").doc(`s${shard}_${seq}`);
+      tx.create(logRef, {
+        ...entry,
+        expiresAt,
+        ttlAt: ttlAtFromMs(expiresAtMs),
+      });
+      tx.set(headRef, {
+        shard,
+        lastSeq: seq,
+        lastHash: entry.entryHash,
+        lastCreatedAt: createdAt,
+        updatedAt: createdAt,
+      });
 
-    return entry;
-  });
+      return entry;
+    }),
+  );
 }
 
 /**
@@ -216,11 +245,116 @@ export function enqueueAuditOutboxInTransaction(
   return outboxId;
 }
 
+function isValidShard(shard: unknown): shard is number {
+  return typeof shard === "number" && shard >= 0 && shard < AUDIT_SHARD_COUNT;
+}
+
+interface ShardBatchResult {
+  committed: Map<string, SignedAuditEntry>;
+  failures: Map<string, unknown>;
+}
+
 /**
- * OPUS-15 / M9e (D6 = B'): Atomic 3-document drain transaction.
- * Reads `[audit_outbox/{id}, audit_heads/shard_{k}]`, then atomically commits
- * `[audit_logs/s{k}_{seq}, audit_heads/shard_{k}, audit_outbox/{id}.status="committed"]`
- * with a 7-day committed `ttlAt`. Idempotent under concurrent `after()` + Cron races.
+ * Commits the oldest pending rows of one shard in a single transaction: `audit_logs/s{k}_{seq}` and
+ * `audit_outbox/{id}.status="committed"` per row, `audit_heads/shard_{k}` once. A burst therefore costs
+ * one head update per batch instead of one per event. Rows that cannot be built stay pending and never
+ * block the rows behind them.
+ */
+async function commitShardBatch(
+  db: Firestore,
+  shard: number,
+  signingKeyPem: string,
+  now: () => Date,
+  batchSize: number,
+): Promise<ShardBatchResult> {
+  const headRef = db.collection("audit_heads").doc(`shard_${shard}`);
+  // Matches firestore.indexes.json: audit_outbox(status ASC, shard ASC, createdAt ASC)
+  const pendingQuery = db
+    .collection("audit_outbox")
+    .where("status", "==", "pending")
+    .where("shard", "==", shard)
+    .orderBy("createdAt", "asc")
+    .limit(batchSize);
+
+  return db.runTransaction(async (tx) => {
+    const result: ShardBatchResult = { committed: new Map(), failures: new Map() };
+    const headSnap = await tx.get(headRef);
+    const pendingSnap = await tx.get(pendingQuery);
+    const headData = headSnap.exists
+      ? (headSnap.data() as { lastSeq?: number; lastHash?: string; lastCreatedAt?: string })
+      : undefined;
+
+    let seq = headData?.lastSeq ?? 0;
+    let lastHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
+    const headCreatedMs = headData?.lastCreatedAt ? Date.parse(headData.lastCreatedAt) : 0;
+    let lastCreatedMs = Number.isFinite(headCreatedMs) ? headCreatedMs : 0;
+    const nowDate = now();
+    const nowMs = nowDate.getTime();
+    const nowIso = nowDate.toISOString();
+
+    for (const doc of pendingSnap.docs) {
+      const outbox = doc.data() as AuditOutboxDoc;
+      const eventMs = Date.parse(outbox.createdAt);
+      const desiredMs = Number.isFinite(eventMs) ? eventMs : nowMs;
+      const clampedMs = Math.max(desiredMs, lastCreatedMs);
+      const createdAt = new Date(clampedMs).toISOString();
+
+      let entry: SignedAuditEntry;
+      try {
+        entry = buildSignedAuditEntry({
+          shard,
+          seq: seq + 1,
+          prevHash: lastHash,
+          input:
+            clampedMs > desiredMs
+              ? {
+                  ...outbox.payload,
+                  metadata: { ...(outbox.payload.metadata ?? {}), queuedAt: outbox.createdAt },
+                }
+              : outbox.payload,
+          createdAt,
+          signingKeyPem,
+        });
+      } catch (err) {
+        result.failures.set(doc.id, err);
+        continue;
+      }
+
+      seq = entry.seq;
+      lastHash = entry.entryHash;
+      lastCreatedMs = clampedMs;
+      const expiresAtMs = clampedMs + AUDIT_RETENTION_DAYS * DAY_MS;
+      tx.create(db.collection("audit_logs").doc(`s${shard}_${seq}`), {
+        ...entry,
+        expiresAt: new Date(expiresAtMs).toISOString(),
+        ttlAt: ttlAtFromMs(expiresAtMs),
+      });
+      tx.update(doc.ref, {
+        status: "committed",
+        committedShard: shard,
+        committedSeq: seq,
+        committedAt: nowIso,
+        ttlAt: ttlAtFromMs(nowMs + AUDIT_OUTBOX_COMMITTED_TTL_DAYS * DAY_MS),
+      });
+      result.committed.set(doc.id, entry);
+    }
+
+    if (result.committed.size > 0) {
+      tx.set(headRef, {
+        shard,
+        lastSeq: seq,
+        lastHash,
+        lastCreatedAt: new Date(lastCreatedMs).toISOString(),
+        updatedAt: nowIso,
+      });
+    }
+    return result;
+  });
+}
+
+/**
+ * OPUS-15 / M9e (D6 = B'): Commits one `audit_outbox` row, together with everything queued before it on
+ * the same shard. Idempotent under concurrent `after()` + Cron races.
  */
 export async function drainAuditOutboxEntry(
   outboxId: string,
@@ -228,111 +362,98 @@ export async function drainAuditOutboxEntry(
 ): Promise<{ status: "committed" | "already_committed" | "not_found"; entry?: SignedAuditEntry }> {
   const db = deps.db ?? getAdminDb();
   const signingKeyPem = deps.signingPrivateKeyPem ?? getServerEnv().AUDIT_SIGNING_PRIVATE_KEY_PEM;
+  const now = deps.now ?? (() => new Date());
   const outboxRef = db.collection("audit_outbox").doc(outboxId);
 
-  return db.runTransaction(async (tx) => {
-    const outboxSnap = await tx.get(outboxRef);
-    if (!outboxSnap.exists) {
-      return { status: "not_found" as const };
+  const row = (await outboxRef.get()).data() as AuditOutboxDoc | undefined;
+  if (!row) {
+    return { status: "not_found" };
+  }
+  if (row.status === "committed") {
+    return { status: "already_committed" };
+  }
+  let shard = row.shard;
+  if (!isValidShard(shard)) {
+    shard = selectAuditShard({
+      actorUid: row.payload.actorUid,
+      ipHash: row.payload.ipHash,
+      requestId: row.payload.requestId,
+    });
+    await outboxRef.update({ shard });
+  }
+
+  return runOnShard(db, shard, async () => {
+    for (let round = 0; round < AUDIT_DRAIN_MAX_ROUNDS; round++) {
+      // The previous holder of this shard usually committed this row already
+      const current = (await outboxRef.get()).data() as AuditOutboxDoc | undefined;
+      if (current?.status !== "pending") {
+        return { status: current ? ("already_committed" as const) : ("not_found" as const) };
+      }
+      const batch = await commitShardBatch(db, shard, signingKeyPem, now, AUDIT_DRAIN_BATCH_SIZE);
+      const entry = batch.committed.get(outboxId);
+      if (entry) {
+        return { status: "committed" as const, entry };
+      }
+      if (batch.failures.has(outboxId)) {
+        throw batch.failures.get(outboxId);
+      }
+      if (batch.committed.size === 0) {
+        break;
+      }
     }
-    const outbox = outboxSnap.data() as AuditOutboxDoc;
-    if (outbox.status === "committed") {
-      return { status: "already_committed" as const };
-    }
-
-    const shard =
-      typeof outbox.shard === "number" && outbox.shard >= 0 && outbox.shard < AUDIT_SHARD_COUNT
-        ? outbox.shard
-        : selectAuditShard({
-            actorUid: outbox.payload.actorUid,
-            ipHash: outbox.payload.ipHash,
-            requestId: outbox.payload.requestId,
-          });
-    const headRef = db.collection("audit_heads").doc(`shard_${shard}`);
-    const headSnap = await tx.get(headRef);
-    const headData = headSnap.exists
-      ? (headSnap.data() as { lastSeq?: number; lastHash?: string; lastCreatedAt?: string })
-      : undefined;
-
-    const nowDate = (deps.now ?? (() => new Date()))();
-    const nowMs = nowDate.getTime();
-    const nowIso = nowDate.toISOString();
-    const eventMs = Date.parse(outbox.createdAt);
-    const desiredMs = Number.isFinite(eventMs) ? eventMs : nowMs;
-    const prevCreatedMs = headData?.lastCreatedAt ? Date.parse(headData.lastCreatedAt) : 0;
-    const clampedMs = Math.max(desiredMs, Number.isFinite(prevCreatedMs) ? prevCreatedMs : 0);
-    const effectiveCreatedAt = new Date(clampedMs).toISOString();
-    const expiresAtMs = clampedMs + AUDIT_RETENTION_DAYS * DAY_MS;
-    const expiresAt = new Date(expiresAtMs).toISOString();
-
-    const effectiveInput: AppendAuditLogInput =
-      clampedMs > desiredMs
-        ? {
-            ...outbox.payload,
-            metadata: {
-              ...(outbox.payload.metadata ?? {}),
-              queuedAt: outbox.createdAt,
-            },
-          }
-        : outbox.payload;
-
-    const seq = (headData?.lastSeq ?? 0) + 1;
-    const prevHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
-    const entry = buildSignedAuditEntry({
-      shard,
-      seq,
-      prevHash,
-      input: effectiveInput,
-      createdAt: effectiveCreatedAt,
-      signingKeyPem,
-    });
-
-    tx.create(db.collection("audit_logs").doc(`s${shard}_${seq}`), {
-      ...entry,
-      expiresAt,
-      ttlAt: ttlAtFromMs(expiresAtMs),
-    });
-    tx.set(headRef, {
-      shard,
-      lastSeq: seq,
-      lastHash: entry.entryHash,
-      lastCreatedAt: effectiveCreatedAt,
-      updatedAt: nowIso,
-    });
-    tx.update(outboxRef, {
-      status: "committed",
-      committedShard: shard,
-      committedSeq: seq,
-      committedAt: nowIso,
-      ttlAt: ttlAtFromMs(nowMs + AUDIT_OUTBOX_COMMITTED_TTL_DAYS * DAY_MS),
-    });
-
-    return { status: "committed" as const, entry };
+    throw new Error("Audit outbox row is still queued behind its shard backlog.");
   });
 }
 
+/** Cron fallback: empties every shard, 16 lanes in parallel, instead of a fixed number of rows per run. */
 export async function sweepPendingAuditOutbox(
   deps: AuditLogDeps & { batchSize?: number } = {},
 ): Promise<{ committed: number; failed: number }> {
   const db = deps.db ?? getAdminDb();
-  const batchSize = deps.batchSize ?? 50;
+  const batchSize = deps.batchSize ?? AUDIT_DRAIN_BATCH_SIZE;
+  const signingKeyPem = deps.signingPrivateKeyPem ?? getServerEnv().AUDIT_SIGNING_PRIVATE_KEY_PEM;
+  const now = deps.now ?? (() => new Date());
+  const deadline = performance.now() + AUDIT_SWEEP_BUDGET_MS;
 
-  const snap = await db
+  let committed = 0;
+  let failed = 0;
+
+  const sweepShard = async (shard: number): Promise<void> => {
+    try {
+      while (performance.now() < deadline) {
+        const batch = await runOnShard(db, shard, () =>
+          commitShardBatch(db, shard, signingKeyPem, now, batchSize),
+        );
+        committed += batch.committed.size;
+        if (batch.committed.size + batch.failures.size < batchSize || batch.committed.size === 0) {
+          failed += batch.failures.size;
+          for (const [outboxId, err] of batch.failures) {
+            getSecurityLogger().error({ err, outboxId }, "audit_outbox_drain_failed");
+          }
+          return;
+        }
+      }
+    } catch (err) {
+      failed += 1;
+      getSecurityLogger().error({ err, shard }, "audit_outbox_drain_failed");
+    }
+  };
+  await Promise.all(Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) => sweepShard(shard)));
+
+  // Rows whose stored shard is unusable are invisible to the per-shard queries: repair and commit them
+  const leftovers = await db
     .collection("audit_outbox")
     .where("status", "==", "pending")
     .orderBy("createdAt", "asc")
     .limit(batchSize)
     .get();
-
-  let committed = 0;
-  let failed = 0;
-
-  for (const doc of snap.docs) {
+  for (const doc of leftovers.docs) {
+    if (isValidShard((doc.data() as AuditOutboxDoc).shard)) {
+      continue;
+    }
     try {
       const res = await drainAuditOutboxEntry(doc.id, deps);
-      if (res.status === "committed") {
-        committed += 1;
-      }
+      committed += res.status === "committed" ? 1 : 0;
     } catch (err) {
       failed += 1;
       getSecurityLogger().error({ err, outboxId: doc.id }, "audit_outbox_drain_failed");

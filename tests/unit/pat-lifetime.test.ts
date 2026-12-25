@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VerifiedSession } from "@/server/auth/session";
 import {
   createApiToken,
@@ -9,6 +9,7 @@ import {
 } from "@/server/domain/api-tokens";
 import { requireDomainActor } from "@/server/domain/authz";
 import type { DomainActionContext } from "@/server/domain/types";
+import { LocalSlidingWindowRateLimiter } from "@/server/security/rate-limit";
 import { makeTestRequestMeta } from "../helpers/auth-test-meta";
 import { FakeFirestore } from "../helpers/fake-firestore";
 
@@ -105,6 +106,13 @@ describe("API tokens end with the authority that minted them", () => {
 });
 
 describe("Minting needs a fresh sign-in", () => {
+  beforeEach(() => {
+    Object.assign(globalThis, { __sentinelDeskRateLimiter: new LocalSlidingWindowRateLimiter() });
+  });
+  afterAll(() => {
+    Object.assign(globalThis, { __sentinelDeskRateLimiter: undefined });
+  });
+
   const request = () =>
     new NextRequest("http://localhost:3000/api/app/tokens", {
       method: "POST",
@@ -139,5 +147,39 @@ describe("Minting needs a fresh sign-in", () => {
     const res = await POST(request());
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ ok: false, code: "STEP_UP_REQUIRED" });
+  });
+});
+
+describe("One API budget per user", () => {
+  it("cuts off cookie traffic at the write budget and shares it with that user's tokens", async () => {
+    const limiter = new LocalSlidingWindowRateLimiter();
+    Object.assign(globalThis, { __sentinelDeskRateLimiter: limiter });
+    session.current = { uid: "usr_1", sid: "sid_1", defaultWorkspaceId: "ws_1" };
+    const viaCookie = (method: string) =>
+      requireDomainActor(
+        new NextRequest("http://localhost:3000/api/v1/findings", {
+          method,
+          headers: { cookie: "__Host-sd_access=x; sd_access=x" },
+        }),
+        { allowPat: true, requireJsonContentType: false },
+      );
+    const viaToken = () =>
+      requireDomainActor(
+        new NextRequest("http://localhost:3000/api/v1/findings", {
+          method: "POST",
+          headers: { authorization: "Bearer sd_live_x", "content-type": "application/json" },
+        }),
+        { allowPat: true, verifyPat: async () => ({ uid: "usr_1", scopes: new Set() }) as never },
+      );
+
+    for (let i = 0; i < 60; i++) {
+      await viaCookie("POST");
+      await viaToken();
+    }
+    for (const attempt of [viaCookie("POST"), viaToken()]) {
+      await expect(attempt).rejects.toMatchObject({ code: "RATE_LIMITED", status: 429 });
+    }
+    expect((await viaCookie("GET")).actor.uid).toBe("usr_1"); // reads have their own budget
+    Object.assign(globalThis, { __sentinelDeskRateLimiter: undefined });
   });
 });

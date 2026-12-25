@@ -45,6 +45,8 @@ export const ROUTE_RATE_LIMITS = {
   refreshIp: { limit: 600, windowMs: 15 * 60_000 },
   patApi: { limit: 120, windowMs: 60_000 },
   patApiIp: { limit: 120, windowMs: 60_000 },
+  domainReadUser: { limit: 300, windowMs: 60_000 },
+  domainWriteUser: { limit: 120, windowMs: 60_000 },
   patCreateUser: { limit: 20, windowMs: 15 * 60_000 },
   evidenceReveal: { limit: 20, windowMs: 15 * 60_000 },
   findingsExport: { limit: 15, windowMs: 15 * 60_000 },

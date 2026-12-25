@@ -5,6 +5,8 @@ import { getRouteRequestMeta, verifyRouteCsrf } from "@/server/auth/route-guard"
 import { AuthError, assertStepUpFresh, requireSessionCore } from "@/server/auth/session";
 import { canonicalizeRoutePath } from "@/server/security/headers";
 import { getSecurityLogger } from "@/server/security/logger";
+import { ROUTE_RATE_LIMITS } from "@/server/security/rate-limit";
+import { getRateLimiter } from "@/server/security/runtime";
 import { type DomainActionContext, type DomainActor, DomainError, type PatScope } from "./types";
 
 export const SMALL_JSON_BODY_MAX_BYTES = 10 * 1024; // 10 KB (ASVS V2.1)
@@ -176,6 +178,15 @@ export async function readBoundedJsonBody(
   }
 }
 
+/** One budget per user, whichever credential carries the request: switching from PAT to cookie buys nothing. */
+async function consumeUserBudget(uid: string, isMutating: boolean): Promise<void> {
+  const bucket = isMutating ? "domainWriteUser" : "domainReadUser";
+  const rl = await getRateLimiter().consume(bucket, uid, ROUTE_RATE_LIMITS[bucket]);
+  if (!rl.allowed) {
+    throw new DomainError("RATE_LIMITED", 429, { retryAfterSeconds: rl.retryAfterSeconds });
+  }
+}
+
 export type PatVerifierFn = (
   rawBearerToken: string,
   reqMeta: DomainActionContext["reqMeta"],
@@ -239,6 +250,7 @@ export async function requireDomainActor(
     if (options.requiredScope) {
       assertPatScope(patActor, options.requiredScope);
     }
+    await consumeUserBudget(patActor.uid, isMutating);
     return { actor: patActor, reqMeta };
   }
 
@@ -265,6 +277,7 @@ export async function requireDomainActor(
   if (options.requireStepUp) {
     assertStepUpFresh(session);
   }
+  await consumeUserBudget(session.uid, isMutating);
 
   const actor: DomainActor = {
     kind: "session",
