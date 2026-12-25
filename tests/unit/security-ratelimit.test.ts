@@ -210,7 +210,8 @@ describe("LocalSlidingWindowRateLimiter isolation & fail-closed saturation (F05a
       expect(res.resetAtMs).toBe(70_000);
     }
     const elapsedMs = performance.now() - t0;
-    const budgetMs = process.cwd().includes(".stryker-tmp") ? 200 : 15;
+    const budgetMs =
+      process.cwd().includes(".stryker-tmp") || "__stryker__" in globalThis ? 400 : 15;
     expect(elapsedMs).toBeLessThan(budgetMs);
   });
 });

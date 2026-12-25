@@ -60,8 +60,9 @@ describe("safe-markdown security module (ASVS 5.0 V1.2 / V1.5 + anti-tracking-pi
     expect(html3).toContain("<p>");
     expect(html4).toContain("<p>");
     expect(html5).toContain("<p>");
-    // Uninstrumented Node budget is < 50ms; Stryker per-statement instrumentation adds ~10x loop overhead
-    const budgetMs = process.cwd().includes(".stryker-tmp") ? 800 : 50;
+    // Uninstrumented Node budget is < 50ms; Stryker per-statement instrumentation adds ~10-20x loop overhead under parallel workers
+    const budgetMs =
+      process.cwd().includes(".stryker-tmp") || "__stryker__" in globalThis ? 1500 : 50;
     expect(elapsedMs).toBeLessThan(budgetMs);
   });
 

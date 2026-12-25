@@ -254,7 +254,19 @@ describe("B6/B7: env predicates, route-guard, types, and proxy security invarian
         },
         cookies: { [cookieNames.csrf]: token },
       });
-      expect(verifyRouteCsrf(validReq, "anon")).toBeNull();
+      // Default sessionBinding ("anon") & requireJsonContentType (true)
+      expect(verifyRouteCsrf(validReq)).toBeNull();
+      const nonJsonReq = makeNextRequest("http://localhost:3000/api/auth/login", {
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "text/plain",
+          "x-csrf-token": token,
+          "sec-fetch-site": "same-origin",
+        },
+        cookies: { [cookieNames.csrf]: token },
+      });
+      expect(verifyRouteCsrf(nonJsonReq)?.status).toBe(403);
+      expect(verifyRouteCsrf(nonJsonReq, "anon", false)).toBeNull();
 
       const badReq = makeNextRequest("http://localhost:3000/api/auth/login", {
         headers: {
@@ -284,6 +296,30 @@ describe("B6/B7: env predicates, route-guard, types, and proxy security invarian
         });
       };
 
+      // Valid anon CSRF passes verifyPreAuthRouteCsrf immediately without touching session/refresh mocks
+      expect(await verifyPreAuthRouteCsrf(makeBoundReq("anon", {}))).toBeNull();
+      expect(rgMocks.requireSessionCore).not.toHaveBeenCalled();
+
+      // Active access session whose CSRF binding does NOT match falls through cleanly to 403
+      rgMocks.requireSessionCore.mockResolvedValueOnce({ sid: "sid_other_1" });
+      expect(
+        (
+          await verifyPreAuthRouteCsrf(
+            makeBoundReq("sid_wrong_1", { [cookieNames.access]: "jwt_1" }),
+          )
+        )?.status,
+      ).toBe(403);
+
+      // Refresh cookie returning verifiedRefresh with mismatched CSRF falls through to 403
+      rgMocks.verifyRefreshCookieForSessionBinding.mockResolvedValueOnce({ sid: "sid_other_ref" });
+      expect(
+        (
+          await verifyPreAuthRouteCsrf(
+            makeBoundReq("sid_wrong_ref", { [cookieNames.refresh]: "sid_ref.secret" }),
+          )
+        )?.status,
+      ).toBe(403);
+
       // Active access session binding
       rgMocks.requireSessionCore.mockResolvedValueOnce({ sid: "sid_active_1" });
       expect(
@@ -291,6 +327,9 @@ describe("B6/B7: env predicates, route-guard, types, and proxy security invarian
           makeBoundReq("sid_active_1", { [cookieNames.access]: "jwt_1" }),
         ),
       ).toBeNull();
+      expect(rgMocks.requireSessionCore).toHaveBeenLastCalledWith(
+        expect.objectContaining({ accessToken: "jwt_1" }),
+      );
 
       // Access fails -> refresh fallback binding
       rgMocks.requireSessionCore.mockRejectedValueOnce(new AuthError("UNAUTHORIZED", 401));
@@ -389,11 +428,17 @@ describe("B6/B7: env predicates, route-guard, types, and proxy security invarian
       expect(getRouteRequestMeta(localReq).ip64).toBe("127.0.0.1");
 
       rgMocks.env.TRUST_PROXY_MODE = "whitelist";
-      rgMocks.env.TRUST_PROXY_IPS = "10.0.0.1, 10.0.0.2";
+      rgMocks.env.TRUST_PROXY_IPS = " , 10.0.0.1 , 10.0.0.2";
       const wlReq = makeNextRequest("http://localhost:3000/api/auth/login", {
         headers: { "x-forwarded-for": "198.51.100.25, 10.0.0.1" },
       });
       expect(getRouteRequestMeta(wlReq).ip64).toBe("198.51.100.25");
+
+      // Real production with TRUST_PROXY_MODE=none must NOT synthesize 127.0.0.1
+      rgMocks.env.NODE_ENV = "production";
+      rgMocks.env.VERCEL = "1";
+      rgMocks.env.TRUST_PROXY_MODE = "none";
+      expect(getRouteRequestMeta(localReq).ip64).toBe("unknown");
     });
 
     it("jsonAuthError, handleAuthRouteError, and after() dispatch schedulers work cleanly", async () => {

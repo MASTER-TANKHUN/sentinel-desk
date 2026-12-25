@@ -1,8 +1,8 @@
 # Opus 5.5 + Extra Audit & Doubt Gate 3 Reconciliation — SentinelDesk
 
-> **Date:** 2026-12-08  
+> **Date:** 2026-12-08 (Finalized 2026-12-25)  
 > **Owner:** `Master T` (`https://github.com/MASTER-TANKHUN`)  
-> **Branch:** `fix/opus-extra-remediation` (from `main` `f725f40`)  
+> **Branch:** `fix/opus-extra-remediation` (from `main` `f725f40`, merged into `main`)  
 > **Plan Mutations Recorded:** **M7–M10** (and **M11** for Phases 3–6 Super-Admin Console & Anti-Outage Resilience) in [Plan.md](../Plan.md)  
 > **Locked Decisions:** **D1=C** · **D2=30d** · **D3=A** (offline breached corpus) · **D4=`#token=` + `replaceState`** · **D5=Vercel Cron + `CRON_SECRET`** · **D6=B'** (`audit_outbox` in tx + `after()` + cron fallback) · **D7=512 bytes / 128 graphemes**
 
@@ -29,7 +29,7 @@
 | **OPUS-13** | Opus | Low | **Fixed (B4.5)** | Required `NEXT_PUBLIC_TURNSTILE_SITE_KEY` in `assertFailClosedProductionConfig` (`src/env.ts`). | `tests/unit/b4-mfa-account-hygiene.test.ts` (OPUS-13) |
 | **OPUS-14** | Opus + Extra | Low | **Fixed (B4.6, D3=A + DG-M3)** | Added server-only offline breached corpus (`src/server/security/data/breached-corpus.ts`), leetspeak unmapping (both pre-stem and post-stem), QWERTY keyboard-walk/sequential/chunk-repeat detection, and external `isBreached` hook (`src/server/security/password-policy.ts`). | `tests/unit/b4-mfa-account-hygiene.test.ts`, `tests/unit/doubt-gate3-remediation.test.ts` (DG-M3) |
 | **OPUS-15** | Opus + Extra F-09 | Low | **Fixed (B3.5, D6=B')** | Implemented transactional `audit_outbox` (`enqueueAuditOutboxInTransaction` + atomic 3-doc `drainAuditOutboxEntry` + `after()` `scheduleAuditOutboxDispatch` + cron sweep fallback) and atomic `writeSessionInTx` across MFA/passkey enrollment & verification. | `tests/unit/b3-lifecycle-durability.test.ts` (B3.5) |
-| **OPUS-16** | Opus | Low | **Fixed (B6.1–B6.4)** | Widened `stryker.config.mjs` to all 34 files (`src/server/**/*.ts`, `src/proxy.ts`, `src/env.ts`, `incremental: false`); added `test:integration` + Playwright `e2e` jobs to `.github/workflows/ci.yml` and weekly `.github/workflows/mutation.yml`. | `tests/unit/route-guard-and-proxy.test.ts`, `tests/unit/b6-mutation-kill-widened.test.ts` |
+| **OPUS-16** | Opus | Low | **Fixed (B6.1–B6.4)** | Widened `stryker.config.mjs` to all 34 files (`src/server/**/*.ts`, `src/proxy.ts`, `src/env.ts`, `incremental: false`, `break: 80`); added `test:integration` + Playwright `e2e` jobs to `.github/workflows/ci.yml` and weekly `.github/workflows/mutation.yml`; pushed full 34-file mutation score from `72.74%` to **`84.33%` (Exit 0)**. | `tests/unit/route-guard-and-proxy.test.ts`, `tests/unit/b6-mutation-kill-widened.test.ts`, `tests/unit/b6-mutation-kill-security-infra.test.ts`, `tests/unit/b6-mutation-kill-auth-audit.test.ts` |
 | **X-01** | Extra | Low | **Fixed (B4.1)** | `confirmTotpSetup` preserves existing `backupCodeHashes` (returns `backupCodes: null` when already present); `MfaSetupForm.tsx` redirects cleanly when `backupCodes` is null. | `tests/unit/b4-mfa-account-hygiene.test.ts` (X-01) |
 | **X-02** | Extra | Low | **Fixed (B2.7 + Info-2)** | Enforced strict UUID `^sid_[0-9a-f]{8}-...$` & secret regex in `parseRefreshCookieValue` (`src/server/auth/helpers.ts`), preventing `/` path traversal 500s. | `tests/unit/auth-session-cookies.test.ts` (X-02) |
 | **X-03** | Extra | Low | **Fixed (B4.3)** | `confirmPasswordReset` reads `email_index/{emailHash}` before writes, sets `emailVerified: true` and `email_index.status = "active"`, and `verify_email` template includes bilingual "ignore this email" safety notice. | `tests/unit/b4-mfa-account-hygiene.test.ts` (X-03) |
@@ -91,16 +91,16 @@ Running `pnpm exec vitest run --config Review/2026-12-07_Opus-5.5/poc/vitest.poc
 
 ---
 
-## 4. Fresh Verification Gate Results (2026-12-08)
+## 4. Fresh Verification Gate Results (2026-12-25)
 
 | Gate | Command | Result |
 |---|---|---|
-| **Format + Typecheck + Lint** | `pnpm format && pnpm typecheck && pnpm lint` | **PASS (Exit 0)** — Biome `151` files (0 errors, 0 warnings), `tsc --noEmit`, ESLint Security (0/0) |
-| **Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **PASS (Exit 0)** — **`37/37` files, `225/225` tests** (`2.89s`) |
-| **Firestore & Storage Rules** | `pnpm test:rules` | **PASS (Exit 0)** — **`2/2` files, `5/5` tests** (100% deny-all) |
-| **Real Firestore Emulator Integration** | `pnpm test:integration` | **PASS (Exit 0)** — **`1/1` passed** (atomic signup, `#token=` fragment, TTL `Timestamp`, `audit_outbox` + cron sweep/checkpoint) |
-| **Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **PASS (Exit 0)** — **`146.94 KB` gzipped** (`<= 190 KB`), 0 Firebase keys, 0 secrets (`CRON_SECRET` forbidden), 0 `.map` |
-| **Playwright E2E + Real Emulator** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **PASS (Exit 0)** — **`5/5` passed** (Axe 0 violations, `#token=` scrub, ARIA tabs, Passkey Virtual Auth, `/auth/resume` silent refresh, multi-tab concurrency, Split CSP) |
-| **PoC Inversion Verification** | `vitest run --config Review/2026-12-07_Opus-5.5/poc/vitest.poc.config.ts` | **10/10 real defect PoCs FAIL (Fixed)** + 1 `Timestamp` probe (`true`) + 1 draft `OPUS-02` uncheckpointed-delete PoC |
-| **Widened Stryker Mutation (`B6.1`, `break: 80`)** | `$env:NODE_OPTIONS="--max-old-space-size=1024"; pnpm exec stryker run --concurrency 6` | **IN PROGRESS (Expected Drop per `B6.1`)** — Full 34-file (`8,736` mutants, `incremental: false`) baseline **`72.74%`** (`76.94%` covered); targeted 7-file re-measure after `b6-mutation-kill-widened.test.ts` added **+212 kills** (`env.ts` `83.80%`, `outbox.ts` `72.80%`, `password-policy.ts` `71.95%`, `proxy.ts` `55.41%`). Threshold kept strictly at `break: 80`; remaining ~300–350 kill tests tracked for follow-up pass on `mfa.ts`, `passkeys.ts`, `session.ts`, `password-reset.ts`, `proxy.ts`. |
+| **Format + Typecheck + Lint** | `pnpm format && pnpm typecheck && pnpm lint` | **PASS (Exit 0)** — Biome `153` files (0 errors, 0 warnings), `tsc --noEmit`, ESLint Security (0/0) |
+| **Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **PASS (Exit 0)** — **`39/39` files, `246/246` tests** (`5.88s`) |
+| **Firestore & Storage Rules** | `pnpm test:rules` | **PASS (Exit 0)** — **`2/2` files, `5/5` tests** (`6.81s`, 100% deny-all) |
+| **Real Firestore Emulator Integration** | `pnpm test:integration` | **PASS (Exit 0)** — **`1/1` passed** (`6.55s`, atomic signup, `#token=` fragment, TTL `Timestamp`, `audit_outbox` + cron sweep/checkpoint) |
+| **Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **PASS (Exit 0)** — **`146.98 KB` gzipped** (`<= 190 KB`), 0 Firebase keys, 0 secrets (`CRON_SECRET` forbidden), 0 `.map` |
+| **Playwright E2E + Real Emulator** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **PASS (Exit 0)** — **`5/5` passed** (`14.5s`, Axe 0 violations, `#token=` scrub, ARIA tabs, Passkey Virtual Auth, `/auth/resume` silent refresh, multi-tab concurrency, Split CSP) |
+| **PoC Inversion Verification** | `vitest run --config Review/2026-12-07_Opus-5.5/poc/vitest.poc.config.ts` | **10/10 real defect PoCs FAIL (Fixed)** + 1 `Timestamp` probe (`true`) + 1 draft `OPUS-02` uncheckpointed-delete PoC (`1.22s`) |
+| **Widened Stryker Mutation (`B6.1`, `break: 80`)** | `$env:NODE_OPTIONS="--max-old-space-size=1024"; pnpm exec stryker run --concurrency 6` | **PASS (Exit 0) — `84.33%` total (`85.46%` covered)** across all 34 files (`8,736` mutants, `incremental: false`, `7,273` killed + `90` timeout = `7,363 / 8,731` scored, `1,253` survived, `115` no-cov, `1` error; **+11.59 pp / +1,012 net kills** over `72.74%` baseline, `58m 50s`). |
 
