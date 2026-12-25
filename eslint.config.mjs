@@ -25,6 +25,7 @@ export default [
       "reports/**",
       "playwright-report/**",
       "test-results/**",
+      "Review/**",
     ],
   },
   {

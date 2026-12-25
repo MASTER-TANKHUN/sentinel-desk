@@ -102,6 +102,10 @@ export interface SessionDocument {
   revokedAt: string | null;
   revokedReason?: SessionRevokeReason | null;
   rotatedAt: string | null;
+  /** Immutable timestamp of the first rotation of this session; bounds undelivered re-issue recovery (D10). */
+  firstRotatedAt?: string | null;
+  /** Count of undelivered rotation re-issues performed from this session (capped at 2 per D10). */
+  reissueCount?: number;
   replacedBySessionId: string | null;
   graceHitCount: number;
   /** Set on rotation successors only: null until their first use proves the browser received them. */
@@ -256,7 +260,7 @@ export async function signSessionTokens(
     sessionVersion: number;
     uaHash: string;
   },
-  keys: { jwtSecretHex: string; csrfSecretHex: string; deviceKey?: Buffer },
+  keys: { jwtSecretHex: string; csrfSecretHex: string; deviceKey?: Buffer; nowMs?: number },
 ): Promise<IssuedSessionTokens> {
   const accessToken = await signAccessToken(
     {
@@ -278,7 +282,7 @@ export async function signSessionTokens(
     refreshCookieValue: formatRefreshCookieValue(secrets.sid, secrets.refreshSecret),
     csrfToken,
     ...(keys.deviceKey
-      ? { deviceToken: issueDeviceToken(claims.uid, keys.deviceKey, Date.now()) }
+      ? { deviceToken: issueDeviceToken(claims.uid, keys.deviceKey, keys.nowMs ?? Date.now()) }
       : {}),
   };
 }

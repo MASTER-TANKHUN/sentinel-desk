@@ -441,6 +441,7 @@ export async function finishPasskeyRegistration(
         jwtSecretHex: deps.jwtSecretHex,
         csrfSecretHex: deps.csrfSecretHex,
         deviceKey: deps.deviceKey,
+        nowMs: deps.now(),
       },
     );
   }
@@ -978,6 +979,7 @@ export async function finishPasskeyAuthentication(
       jwtSecretHex: deps.jwtSecretHex,
       csrfSecretHex: deps.csrfSecretHex,
       deviceKey: deps.deviceKey,
+      nowMs: deps.now(),
     },
   );
 

@@ -100,11 +100,11 @@ describe("Refresh rotation whose response never reached the browser", () => {
     await expect(h.use(lost.accessToken)).rejects.toThrow("UNAUTHORIZED");
   });
 
-  it("recovers again when the re-issued answer is lost too", async () => {
+  it("recovers again when the re-issued answer is lost too (within D10 60s / max-2 bound)", async () => {
     const h = await setup();
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
       await h.mustRefresh(h.session.refreshCookieValue);
-      h.clock.ms += 61_000;
+      h.clock.ms += 10_000;
     }
     const healed = await h.mustRefresh(h.session.refreshCookieValue);
     expect((await h.use(healed.accessToken)).uid).toBe("usr_1");
@@ -133,7 +133,7 @@ describe("Refresh rotation whose response never reached the browser", () => {
   it("cuts off a thief who sits on an unused successor, and raises the alert when they come back", async () => {
     const h = await setup();
     const thief = await h.mustRefresh(h.session.refreshCookieValue); // stolen cookie, same UA family
-    h.clock.ms += 61_000;
+    h.clock.ms += 10_000;
     const owner = await h.mustRefresh(h.session.refreshCookieValue);
     await h.use(owner.accessToken);
 
@@ -147,7 +147,7 @@ describe("Refresh rotation whose response never reached the browser", () => {
     const loggedOut = await setup();
     await loggedOut.mustRefresh(loggedOut.session.refreshCookieValue);
     await revokeTokenFamily(loggedOut.session.familyId, { ...loggedOut.deps, reason: "logout" });
-    loggedOut.clock.ms += 61_000;
+    loggedOut.clock.ms += 10_000;
     expect(await loggedOut.refresh(loggedOut.session.refreshCookieValue)).toMatchObject({
       status: 401,
     });
@@ -188,10 +188,10 @@ describe("Browser side of a 409", () => {
   });
 
   it("asks once more after the window when nothing arrived, then gives up honestly", async () => {
-    const stuck = await run({ refresh: [409, 409], me: [401, 401] });
+    const stuck = await run({ refresh: [409, 409], me: [401, 401, 401] });
     expect(stuck.result).toEqual({ ok: false, status: 409 });
-    const recovered = await run({ refresh: [409, 200], me: [401] });
+    const recovered = await run({ refresh: [409, 200], me: [401, 401] });
     expect(recovered.result.ok).toBe(true);
-    expect(recovered.calls).toEqual(["refresh", "me", "refresh"]);
+    expect(recovered.calls).toEqual(["refresh", "me", "me", "refresh"]);
   });
 });

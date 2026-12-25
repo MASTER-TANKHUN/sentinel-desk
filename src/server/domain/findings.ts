@@ -518,13 +518,14 @@ async function collectFindingsForExport(
       const view = toPublicFindingView(doc.data() as FindingDoc);
       bytes += Buffer.byteLength(JSON.stringify(view), "utf8");
       if (bytes > MAX_EXPORT_BYTES) {
-        return { findings, totalCount, complete: false };
+        return { findings, totalCount: Math.max(totalCount, findings.length), complete: false };
       }
       findings.push(view);
     }
     const last = page.docs.at(-1);
     if (!last || page.docs.length < EXPORT_PAGE_SIZE) {
-      return { findings, totalCount, complete: true };
+      // M14 #16: When we scanned through the final page, findings.length is the exact complete count
+      return { findings, totalCount: findings.length, complete: true };
     }
     page = await ordered.startAfter(last).get();
   }

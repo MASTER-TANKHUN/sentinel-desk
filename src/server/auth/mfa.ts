@@ -350,6 +350,7 @@ export async function confirmTotpSetup(
         jwtSecretHex: deps.jwtSecretHex,
         csrfSecretHex: deps.csrfSecretHex,
         deviceKey: deps.deviceKey,
+        nowMs: deps.now(),
       },
     );
   }
@@ -802,6 +803,7 @@ export async function verifyMfaChallenge(
       jwtSecretHex: deps.jwtSecretHex,
       csrfSecretHex: deps.csrfSecretHex,
       deviceKey: deps.deviceKey,
+      nowMs: deps.now(),
     },
   );
 

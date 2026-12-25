@@ -27,6 +27,7 @@ import type { UserDocument } from "./session";
 import { type AuthServiceDeps, drainOrScheduleAuditOutbox, resolveAuthDeps } from "./types";
 
 const VERIFY_EMAIL_TTL_MS = 24 * 60 * 60_000;
+const VERIFY_EMAIL_MAX_ATTEMPTS = 5;
 
 export interface SignupInput {
   email: string;
@@ -135,6 +136,7 @@ export async function signupUser(
         uid: targetUid,
         emailHash,
         purpose: "verify_email",
+        attempts: 0,
         expiresAt: pendingExpiresAt,
         ttlAt: ttlAtFromMs(pendingExpiresMs),
         usedAt: null,
@@ -184,6 +186,10 @@ export async function signupUser(
             const oldUserSnap = await tx.get(oldUserRef);
             const oldUser = oldUserSnap.exists ? (oldUserSnap.data() as UserDocument) : null;
             if (oldUser?.emailVerified) {
+              return { created: false as const, outboxId: null, auditOutboxId: null };
+            }
+            // M14 #11: An admin-suspended pending account must never be reclaimed even after 24h expiry
+            if (oldUser && oldUser.status === "suspended") {
               return { created: false as const, outboxId: null, auditOutboxId: null };
             }
             if (!isExpired && oldUser && oldUser.status !== "active") {
@@ -289,6 +295,7 @@ interface VerifyEmailTokenDoc {
   uid: string;
   emailHash: string;
   purpose: string;
+  attempts?: number;
   expiresAt: string;
   usedAt: string | null;
   invalidatedAt: string | null;
@@ -303,6 +310,7 @@ function isUsableVerifyToken(
     token?.purpose === "verify_email" &&
     token.usedAt === null &&
     token.invalidatedAt === null &&
+    (token.attempts ?? 0) < VERIFY_EMAIL_MAX_ATTEMPTS &&
     Number.isFinite(expiresMs) &&
     expiresMs > nowMs
   );
@@ -361,11 +369,37 @@ export async function verifyEmailToken(
     deps.db.collection("email_index").doc(preToken.emailHash).get(),
   ]);
   const preUser = preUserSnap.data() as UserDocument | undefined;
-  if (preUser?.status !== "active" || preIndexSnap.data()?.uid !== preToken.uid) {
+  if (
+    preUser?.status !== "active" ||
+    preUser.emailVerified ||
+    preIndexSnap.data()?.uid !== preToken.uid
+  ) {
     return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
   }
   if (!(await verifyPassword(preUser.passwordHash, input.password))) {
-    return { ok: false, status: 400, code: "VERIFY_PASSWORD_MISMATCH" };
+    // M14 #12: Cap per-token wrong password attempts (5 -> burn token) to stop distributed password oracles
+    const burned = await deps.db.runTransaction(async (tx) => {
+      const snap = await tx.get(tokenRef);
+      if (!snap.exists) {
+        return true;
+      }
+      const data = snap.data() as VerifyEmailTokenDoc;
+      if (!isUsableVerifyToken(data, nowMs)) {
+        return true;
+      }
+      const nextAttempts = (data.attempts ?? 0) + 1;
+      const exhausted = nextAttempts >= VERIFY_EMAIL_MAX_ATTEMPTS;
+      tx.update(tokenRef, {
+        attempts: nextAttempts,
+        ...(exhausted ? { invalidatedAt: nowIso } : {}),
+      });
+      return exhausted;
+    });
+    return {
+      ok: false,
+      status: 400,
+      code: burned ? "INVALID_OR_EXPIRED_TOKEN" : "VERIFY_PASSWORD_MISMATCH",
+    };
   }
 
   const txVerified = await deps.db.runTransaction(async (tx) => {
@@ -388,6 +422,7 @@ export async function verifyEmailToken(
     const idx = emailIndexSnap.data() as { uid?: string };
     if (
       user.status !== "active" ||
+      user.emailVerified ||
       idx.uid !== tokenData.uid ||
       user.passwordHash !== preUser.passwordHash
     ) {

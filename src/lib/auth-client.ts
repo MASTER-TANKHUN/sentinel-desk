@@ -176,8 +176,10 @@ interface RefreshBroadcastMsg {
 
 let lastCrossTabRefreshAt = 0;
 
-// Just past the server's 5 s concurrency window, after which an undelivered rotation can be re-issued
-const UNDELIVERED_REFRESH_RETRY_MS = 5_500;
+// First check handles fast sibling tabs (350ms); second handles cold-start sibling tabs (+850ms);
+// remaining wait clears the server's 5s grace window so an undelivered rotation can be re-issued.
+const SIBLING_TAB_RECHECK_MS = 850;
+const UNDELIVERED_REFRESH_RETRY_MS = 4_300;
 
 const pause = (ms: number) =>
   new Promise<void>((resolve) => {
@@ -219,6 +221,10 @@ async function performSingleRefresh(
     }
     if (!retryOnConflict) {
       return { ok: false, status: 409 };
+    }
+    await pause(SIBLING_TAB_RECHECK_MS);
+    if (await hasLiveSession()) {
+      return { ok: true, status: 200 };
     }
     await pause(UNDELIVERED_REFRESH_RETRY_MS);
     return performSingleRefresh(true, false);

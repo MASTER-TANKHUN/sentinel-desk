@@ -32,6 +32,10 @@ import { type AuthServiceDeps, drainOrScheduleAuditOutbox, resolveAuthDeps } fro
 export const REFRESH_GRACE_WINDOW_MS = 5_000;
 export const REFRESH_CLOCK_SKEW_MS = 2_000;
 export const REFRESH_GRACE_MAX_HITS = 2;
+/** M14 / D10: Hard upper bound (2m, comfortably above the 60s refresh rate-limit window) for re-issuing an undelivered rotation. */
+export const REFRESH_UNDELIVERED_REISSUE_WINDOW_MS = 120_000;
+export const REFRESH_MAX_REISSUES = 2;
+const REFRESH_NEVER_DELIVERED_GRACE_MAX_HITS = 5;
 
 export type RotateRefreshResult =
   | { ok: true; tokens: IssuedSessionTokens }
@@ -214,6 +218,10 @@ export async function rotateRefreshToken(
       const sameUa = timingSafeEqualHex(session.uaHash, reqMeta.uaHash);
       const hits = session.graceHitCount ?? 0;
 
+      const firstRotatedMs = Date.parse(session.firstRotatedAt ?? session.rotatedAt);
+      const elapsedSinceFirst = txNowMs - firstRotatedMs;
+      const reissueCount = session.reissueCount ?? 0;
+
       const successorRef = session.replacedBySessionId
         ? deps.db.collection("sessions").doc(session.replacedBySessionId)
         : null;
@@ -225,19 +233,26 @@ export async function rotateRefreshToken(
         successor?.activatedAt === null &&
         successor.revokedAt === null &&
         successor.rotatedAt === null;
+      const canReissueUndelivered =
+        neverDelivered &&
+        Number.isFinite(firstRotatedMs) &&
+        elapsedSinceFirst <= REFRESH_UNDELIVERED_REISSUE_WINDOW_MS &&
+        reissueCount < REFRESH_MAX_REISSUES;
 
-      // An unused successor may still be on its way to a sibling tab, so nothing is re-issued this early
+      // An unused successor may still be on its way to a sibling tab, so nothing is re-issued this early;
+      // preserve negative clock-skew guard and a bounded grace hit cap even for undelivered successors (D10)
       if (
         sameUa &&
         Number.isFinite(rotatedMs) &&
+        elapsed >= -REFRESH_CLOCK_SKEW_MS &&
         elapsed <= REFRESH_GRACE_WINDOW_MS &&
-        (neverDelivered || (elapsed >= -REFRESH_CLOCK_SKEW_MS && hits < REFRESH_GRACE_MAX_HITS))
+        hits < (neverDelivered ? REFRESH_NEVER_DELIVERED_GRACE_MAX_HITS : REFRESH_GRACE_MAX_HITS)
       ) {
         tx.update(sessionRef, { graceHitCount: hits + 1 });
         return { kind: "grace_in_progress" };
       }
 
-      if (!neverDelivered || !Number.isFinite(rotatedMs)) {
+      if (!canReissueUndelivered || !Number.isFinite(rotatedMs)) {
         const reason = sameUa ? "reused_after_grace" : "ua_mismatch_replay";
         const auditOutboxIds = markFamilyRevokedInTx(reason);
         return {
@@ -364,6 +379,8 @@ export async function rotateRefreshToken(
     }
     tx.update(sessionRef, {
       rotatedAt: txNowIso,
+      firstRotatedAt: session.firstRotatedAt ?? session.rotatedAt ?? txNowIso,
+      reissueCount: undeliveredRef ? (session.reissueCount ?? 0) + 1 : (session.reissueCount ?? 0),
       replacedBySessionId: newSid,
       graceHitCount: 0,
     });

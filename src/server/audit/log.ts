@@ -22,6 +22,7 @@ import { getAuditKeyRing } from "@/server/security/runtime";
 
 export const AUDIT_RETENTION_DAYS = 180;
 export const AUDIT_OUTBOX_COMMITTED_TTL_DAYS = 7;
+export const AUDIT_OUTBOX_MAX_ATTEMPTS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const AUDIT_VERIFY_PAGE_SIZE = 500;
 // 2 writes per row + 1 head write: far below the 500-write transaction cap
@@ -54,7 +55,9 @@ export interface AuditOutboxDoc {
   shard: number;
   payload: AppendAuditLogInput;
   createdAt: string;
-  status: "pending" | "committed";
+  status: "pending" | "committed" | "dead_letter";
+  attempts?: number;
+  deadLetteredAt?: string;
   committedShard?: number;
   committedSeq?: number;
   committedAt?: string;
@@ -107,10 +110,18 @@ function runOnShard<T>(db: Firestore, shard: number, work: () => Promise<T>): Pr
   const previous = queues.get(shard);
   let turn: Promise<T>;
   if (previous) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const maxWait = new Promise<void>((resolve) => {
-      setTimeout(resolve, SHARD_QUEUE_MAX_WAIT_MS).unref();
+      timer = setTimeout(resolve, SHARD_QUEUE_MAX_WAIT_MS);
+      timer.unref();
     });
-    turn = Promise.race([previous, maxWait]).then(work);
+    const clearTimer = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    turn = Promise.race([previous, maxWait]).finally(clearTimer).then(work);
   } else {
     turn = work();
   }
@@ -268,6 +279,8 @@ interface ShardBatchResult {
   failures: Map<string, unknown>;
   /** Rows another instance committed between our query and our transaction. */
   skipped: number;
+  /** Poison rows quarantined to dead_letter in this transaction after hitting max attempts. */
+  deadLettered: number;
 }
 
 /**
@@ -295,11 +308,16 @@ async function commitShardBatch(
     .limit(batchSize)
     .get();
   if (candidates.empty) {
-    return { committed: new Map(), failures: new Map(), skipped: 0 };
+    return { committed: new Map(), failures: new Map(), skipped: 0, deadLettered: 0 };
   }
 
   return db.runTransaction(async (tx) => {
-    const result: ShardBatchResult = { committed: new Map(), failures: new Map(), skipped: 0 };
+    const result: ShardBatchResult = {
+      committed: new Map(),
+      failures: new Map(),
+      skipped: 0,
+      deadLettered: 0,
+    };
     const [headSnap, ...rowSnaps] = await tx.getAll(headRef, ...candidates.docs.map((d) => d.ref));
     const headData = headSnap?.data() as
       | { lastSeq?: number; lastHash?: string; lastCreatedAt?: string }
@@ -341,6 +359,23 @@ async function commitShardBatch(
           signingKeyPem,
         });
       } catch (err) {
+        // M14 #14: Quarantine poison rows after AUDIT_OUTBOX_MAX_ATTEMPTS so they never starve a shard forever
+        const nextAttempts = (outbox.attempts ?? 0) + 1;
+        if (nextAttempts >= AUDIT_OUTBOX_MAX_ATTEMPTS) {
+          tx.update(doc.ref, {
+            status: "dead_letter",
+            attempts: nextAttempts,
+            deadLetteredAt: nowIso,
+            ttlAt: ttlAtFromMs(nowMs + AUDIT_OUTBOX_COMMITTED_TTL_DAYS * DAY_MS),
+          });
+          result.deadLettered += 1;
+          getSecurityLogger().error(
+            { err, outboxId: doc.id, shard, attempts: nextAttempts },
+            "audit_outbox_dead_letter",
+          );
+        } else {
+          tx.update(doc.ref, { attempts: nextAttempts });
+        }
         result.failures.set(doc.id, err);
         continue;
       }
@@ -422,7 +457,7 @@ export async function drainAuditOutboxEntry(
       if (batch.failures.has(outboxId)) {
         throw batch.failures.get(outboxId);
       }
-      if (batch.committed.size + batch.skipped === 0) {
+      if (batch.committed.size + batch.skipped + batch.deadLettered === 0) {
         break;
       }
     }
@@ -450,8 +485,8 @@ export async function sweepPendingAuditOutbox(
           commitShardBatch(db, shard, signingKeyPem, now, batchSize),
         );
         committed += batch.committed.size;
-        const progress = batch.committed.size + batch.skipped;
-        if (progress + batch.failures.size < batchSize || progress === 0) {
+        const progress = batch.committed.size + batch.skipped + batch.deadLettered;
+        if (progress + batch.failures.size - batch.deadLettered < batchSize || progress === 0) {
           failed += batch.failures.size;
           for (const [outboxId, err] of batch.failures) {
             getSecurityLogger().error({ err, outboxId }, "audit_outbox_drain_failed");
