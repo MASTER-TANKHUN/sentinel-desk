@@ -1,5 +1,6 @@
 import "server-only";
 import crypto from "node:crypto";
+import type { DocumentReference } from "firebase-admin/firestore";
 import { enqueueAuditOutboxInTransaction } from "@/server/audit/log";
 import { ttlAtFromMs } from "@/server/firebase/admin";
 import { generateCsrfToken } from "@/server/security/csrf";
@@ -50,6 +51,7 @@ type TxDecision =
       sid: string;
       familyId: string;
       refreshSecret: string;
+      auditOutboxId: string | null;
     }
   | { kind: "grace_in_progress" }
   | { kind: "ua_changed"; familyId: string; sid: string; uid: string; auditOutboxId: string }
@@ -202,6 +204,9 @@ export async function rotateRefreshToken(
       };
     }
 
+    // Successor that no browser ever used: its response was lost on the way
+    let undeliveredRef: DocumentReference | null = null;
+
     // Already-rotated token -> Concurrency Grace Window [-2s..+5s] (same UA, max 2 hits) vs Stolen Replay
     if (session.rotatedAt !== null) {
       const rotatedMs = Date.parse(session.rotatedAt);
@@ -209,26 +214,44 @@ export async function rotateRefreshToken(
       const sameUa = timingSafeEqualHex(session.uaHash, reqMeta.uaHash);
       const hits = session.graceHitCount ?? 0;
 
+      const successorRef = session.replacedBySessionId
+        ? deps.db.collection("sessions").doc(session.replacedBySessionId)
+        : null;
+      const successor = successorRef
+        ? ((await tx.get(successorRef)).data() as SessionDocument | undefined)
+        : undefined;
+      const neverDelivered =
+        sameUa &&
+        successor?.activatedAt === null &&
+        successor.revokedAt === null &&
+        successor.rotatedAt === null;
+
+      // An unused successor may still be on its way to a sibling tab, so nothing is re-issued this early
       if (
         sameUa &&
         Number.isFinite(rotatedMs) &&
-        elapsed >= -REFRESH_CLOCK_SKEW_MS &&
         elapsed <= REFRESH_GRACE_WINDOW_MS &&
-        hits < REFRESH_GRACE_MAX_HITS
+        (neverDelivered || (elapsed >= -REFRESH_CLOCK_SKEW_MS && hits < REFRESH_GRACE_MAX_HITS))
       ) {
         tx.update(sessionRef, { graceHitCount: hits + 1 });
         return { kind: "grace_in_progress" };
       }
 
-      const reason = sameUa ? "reused_after_grace" : "ua_mismatch_replay";
-      const auditOutboxIds = markFamilyRevokedInTx(reason);
-      return {
-        kind: "revoke_family",
-        familyId: session.familyId,
-        uid: session.uid,
-        reason,
-        auditOutboxIds,
-      };
+      if (!neverDelivered || !Number.isFinite(rotatedMs)) {
+        const reason = sameUa ? "reused_after_grace" : "ua_mismatch_replay";
+        const auditOutboxIds = markFamilyRevokedInTx(reason);
+        return {
+          kind: "revoke_family",
+          familyId: session.familyId,
+          uid: session.uid,
+          reason,
+          auditOutboxIds,
+        };
+      }
+
+      // Rotate again from the token the browser still holds and retire the unused successor. If somebody
+      // else does hold that successor, presenting it later is a replay and still kills the family.
+      undeliveredRef = successorRef;
     }
 
     // F-04 / M8 (D1=C): Active-session UA mismatch soft-fails ONLY that sid (no family kill, non-critical audit)
@@ -333,8 +356,12 @@ export async function rotateRefreshToken(
       rotatedAt: null,
       replacedBySessionId: null,
       graceHitCount: 0,
+      activatedAt: null,
     };
 
+    if (undeliveredRef) {
+      tx.update(undeliveredRef, { revokedAt: txNowIso, revokedReason: "superseded" });
+    }
     tx.update(sessionRef, {
       rotatedAt: txNowIso,
       replacedBySessionId: newSid,
@@ -364,6 +391,24 @@ export async function rotateRefreshToken(
       sid: newSid,
       familyId: session.familyId,
       refreshSecret: newSecret,
+      auditOutboxId: undeliveredRef
+        ? enqueueAuditOutboxInTransaction(
+            tx,
+            deps.db,
+            {
+              eventType: "auth.refresh.reissued",
+              actorUid: user.uid,
+              targetType: "session_family",
+              targetId: session.familyId,
+              outcome: "success",
+              ipHash: reqMeta.ipHash,
+              userAgentSummary: reqMeta.userAgentSummary,
+              requestId: reqMeta.requestId,
+              metadata: { supersededSid: undeliveredRef.id },
+            },
+            txNowMs,
+          )
+        : null,
     };
   });
 
@@ -396,6 +441,8 @@ export async function rotateRefreshToken(
   if (decision.kind === "unauthorized") {
     return { ok: false, status: 401, code: "UNAUTHORIZED" };
   }
+
+  await drainOrScheduleAuditOutbox(decision.auditOutboxId, deps);
 
   const accessToken = await signAccessToken(
     {

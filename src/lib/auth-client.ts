@@ -176,7 +176,23 @@ interface RefreshBroadcastMsg {
 
 let lastCrossTabRefreshAt = 0;
 
-async function performSingleRefresh(retryOnCsrf = true): Promise<{ ok: boolean; status: number }> {
+// Just past the server's 5 s concurrency window, after which an undelivered rotation can be re-issued
+const UNDELIVERED_REFRESH_RETRY_MS = 5_500;
+
+const pause = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+async function hasLiveSession(): Promise<boolean> {
+  const res = await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" });
+  return res.ok;
+}
+
+async function performSingleRefresh(
+  retryOnCsrf = true,
+  retryOnConflict = true,
+): Promise<{ ok: boolean; status: number }> {
   // If another tab just finished refreshing within 2s, reuse the rotated cookies immediately
   if (Date.now() - lastCrossTabRefreshAt < 2_000) {
     return { ok: true, status: 200 };
@@ -192,15 +208,20 @@ async function performSingleRefresh(retryOnCsrf = true): Promise<{ ok: boolean; 
   });
 
   if (res.status === 403 && retryOnCsrf) {
-    return performSingleRefresh(false);
+    return performSingleRefresh(false, retryOnConflict);
   }
 
   if (res.status === 409) {
-    // Server concurrency grace window <=5s: sibling tab is rotating right now -> wait briefly and consider refreshed
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 350);
-    });
-    return { ok: true, status: 200 };
+    // Either a sibling tab is rotating right now, or its answer never reached this browser
+    await pause(350);
+    if (await hasLiveSession()) {
+      return { ok: true, status: 200 };
+    }
+    if (!retryOnConflict) {
+      return { ok: false, status: 409 };
+    }
+    await pause(UNDELIVERED_REFRESH_RETRY_MS);
+    return performSingleRefresh(true, false);
   }
 
   const ok = res.ok;

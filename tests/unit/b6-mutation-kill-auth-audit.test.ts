@@ -1892,7 +1892,12 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
           now: ctx.now,
         },
       );
-      await rotateRefreshToken(s2.refreshCookieValue, meta, ctx.deps);
+      const rot2 = await rotateRefreshToken(s2.refreshCookieValue, meta, ctx.deps);
+      if (!rot2.ok) throw new Error("rotation failed");
+      await requireSessionCore(
+        { accessToken: rot2.tokens.accessToken, currentUaHash: meta.uaHash },
+        { db: ctx.db, jwtSecretHex: "33".repeat(32), now: ctx.now },
+      );
       ctx.setNow(ctx.now() - 2_001);
       expect(await rotateRefreshToken(s2.refreshCookieValue, meta, ctx.deps)).toEqual({
         ok: false,

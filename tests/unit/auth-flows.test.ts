@@ -355,21 +355,24 @@ describe("per-device refresh rotation, concurrency grace window <=5s, and stolen
 
     // Also test post-grace-window replay (> 5s even from same UA) revokes that family
     const phoneRot = await rotateRefreshToken(phoneSession.refreshCookieValue, phone, deps);
-    expect(phoneRot.ok).toBe(true);
+    if (!phoneRot.ok) throw new Error("phone rotation failed");
+    // The owner received and used the new token, so whoever still sends the old one is a second party
+    await requireSessionCore(
+      { accessToken: phoneRot.tokens.accessToken, currentUaHash: phone.uaHash },
+      deps,
+    );
     clock.ms += REFRESH_GRACE_WINDOW_MS + 100;
     const lateReplay = await rotateRefreshToken(phoneSession.refreshCookieValue, phone, deps);
     expect(lateReplay.ok).toBe(false);
     if (!lateReplay.ok) {
       expect(lateReplay.status).toBe(401);
     }
-    if (phoneRot.ok) {
-      await expect(
-        requireSessionCore(
-          { accessToken: phoneRot.tokens.accessToken, currentUaHash: phone.uaHash },
-          deps,
-        ),
-      ).rejects.toThrow(/UNAUTHORIZED/);
-    }
+    await expect(
+      requireSessionCore(
+        { accessToken: phoneRot.tokens.accessToken, currentUaHash: phone.uaHash },
+        deps,
+      ),
+    ).rejects.toThrow(/UNAUTHORIZED/);
   });
 });
 

@@ -389,7 +389,12 @@ describe("session & refresh exhaustive boundary and rejection paths", () => {
       deps,
     );
     const r1 = await rotateRefreshToken(s1.refreshCookieValue, meta, deps);
-    expect(r1.ok).toBe(true);
+    if (!r1.ok) throw new Error("rotation failed");
+    // Successor in use -> the cap applies (an unused successor keeps answering 409)
+    await requireSessionCore(
+      { accessToken: r1.tokens.accessToken, currentUaHash: meta.uaHash },
+      deps,
+    );
     clock.ms += 500;
     expect(await rotateRefreshToken(s1.refreshCookieValue, meta, deps)).toEqual({
       ok: false,

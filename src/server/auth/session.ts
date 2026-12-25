@@ -37,7 +37,13 @@ export const MAX_FIRESTORE_BATCH_WRITES = 400;
 
 export type MfaMethod = "totp" | "passkey" | "backup";
 export type UserStatus = "active" | "suspended" | "deleting";
-export type SessionRevokeReason = "logout" | "password_reset" | "admin" | "ua_changed" | "replay";
+export type SessionRevokeReason =
+  | "logout"
+  | "password_reset"
+  | "admin"
+  | "ua_changed"
+  | "replay"
+  | "superseded";
 
 export interface UserDocument {
   uid: string;
@@ -98,6 +104,8 @@ export interface SessionDocument {
   rotatedAt: string | null;
   replacedBySessionId: string | null;
   graceHitCount: number;
+  /** Set on rotation successors only: null until their first use proves the browser received them. */
+  activatedAt?: string | null;
 }
 
 export class AuthError extends Error {
@@ -436,12 +444,14 @@ export async function requireSessionCore(
 
   const throttleMs =
     user.role === "admin" ? ADMIN_LAST_SEEN_THROTTLE_MS : USER_LAST_SEEN_THROTTLE_MS;
-  if (!Number.isFinite(lastSeenMs) || nowMs - lastSeenMs >= throttleMs) {
+  const isFirstUse = session.activatedAt === null;
+  if (isFirstUse || !Number.isFinite(lastSeenMs) || nowMs - lastSeenMs >= throttleMs) {
+    const seenAt = new Date(nowMs).toISOString();
     try {
       await db
         .collection("sessions")
         .doc(claims.sid)
-        .update({ lastSeenAt: new Date(nowMs).toISOString() });
+        .update({ lastSeenAt: seenAt, ...(isFirstUse ? { activatedAt: seenAt } : {}) });
     } catch (err) {
       // EX-H: Admin idle tracking stays strict; non-admin read paths tolerate transient lastSeenAt update errors
       if (user.role === "admin") {
