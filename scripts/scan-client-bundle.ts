@@ -15,10 +15,18 @@ const FORBIDDEN_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   { label: "Identity Toolkit endpoint", regex: /identitytoolkit\.googleapis\.com/g },
   { label: "Secure Token endpoint", regex: /securetoken\.googleapis\.com/g },
   { label: "Firestore REST endpoint", regex: /firestore\.googleapis\.com/g },
+  { label: "Cloud KMS server package", regex: /@google-cloud\/kms/g },
+  { label: "Cloud KMS API endpoint", regex: /cloudkms\.googleapis\.com/g },
+  { label: "Resend API key literal", regex: /\bre_[A-Za-z0-9_]{20,}\b/g },
+  { label: "Personal Access Token literal (sd_live_*)", regex: /\bsd_live_[A-Za-z0-9_-]{32,}\b/g },
+  {
+    label: "GCP Service Account JSON marker",
+    regex: /"type"\s*:\s*"service_account"|"private_key_id"\s*:/g,
+  },
   {
     label: "Server env secret identifier",
     regex:
-      /\b(?:APP_MASTER_KEY|HKDF_SALT|JWT_ACCESS_SECRET|CSRF_SECRET|IP_HMAC_SECRET|EMAIL_HMAC_SECRET|CRON_SECRET|AUDIT_SIGNING_PRIVATE_KEY_PEM|GCP_SERVICE_ACCOUNT_JSON|RESEND_API_KEY|UPSTASH_REDIS_REST_TOKEN|TURNSTILE_SECRET_KEY)\b/g,
+      /\b(?:APP_MASTER_KEY|HKDF_SALT|JWT_ACCESS_SECRET|CSRF_SECRET|IP_HMAC_SECRET|EMAIL_HMAC_SECRET|CRON_SECRET|HEALTH_CHECK_SECRET|GCP_KMS_KEY_RESOURCE|AUDIT_SIGNING_PRIVATE_KEY_PEM|GCP_SERVICE_ACCOUNT_JSON|RESEND_API_KEY|UPSTASH_REDIS_REST_TOKEN|TURNSTILE_SECRET_KEY)\b/g,
   },
 ];
 

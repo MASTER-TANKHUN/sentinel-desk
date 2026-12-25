@@ -214,6 +214,7 @@ const requestEmailChangeSchema = z
 interface ChangeEmailTokenDoc {
   uid: string;
   purpose: "change_email";
+  sessionVersion?: number;
   oldEmailHash: string;
   newEmail: string;
   newEmailHash: string;
@@ -360,6 +361,7 @@ export async function requestEmailChange(
         tx.create(deps.db.collection("auth_tokens").doc(tokenHash), {
           uid: u.uid,
           purpose: "change_email",
+          sessionVersion: u.sessionVersion,
           oldEmailHash,
           newEmail,
           newEmailHash,
@@ -477,7 +479,11 @@ export async function confirmEmailChange(
     }
     const uSnap = await tx.get(deps.db.collection("users").doc(tData.uid));
     const u = uSnap.exists ? (uSnap.data() as UserDocument) : undefined;
-    if (u?.status !== "active" || u.activeChangeEmailTokenHash !== tokenHash) {
+    if (
+      u?.status !== "active" ||
+      u.activeChangeEmailTokenHash !== tokenHash ||
+      (tData.sessionVersion !== undefined && tData.sessionVersion !== u.sessionVersion)
+    ) {
       return null;
     }
     const nextAttempts = (tData.attempts ?? 0) + 1;
@@ -564,7 +570,8 @@ export async function confirmEmailChange(
     if (
       user.status !== "active" ||
       user.activeChangeEmailTokenHash !== tokenHash ||
-      user.passwordHash !== reserved.passwordHash
+      user.passwordHash !== reserved.passwordHash ||
+      (tData.sessionVersion !== undefined && tData.sessionVersion !== user.sessionVersion)
     ) {
       return null;
     }

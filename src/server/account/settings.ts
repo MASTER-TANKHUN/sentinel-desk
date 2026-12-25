@@ -16,8 +16,10 @@ import {
   AuthError,
   assertStepUpFresh,
   type IssuedSessionTokens,
+  invalidateActiveAuthTokensInTx,
   MAX_FIRESTORE_BATCH_WRITES,
   prepareSessionSecrets,
+  readActiveAuthTokensInTx,
   revokeAllUserSessions,
   revokeTokenFamily,
   type SessionDocument,
@@ -182,30 +184,15 @@ export async function changeUserPassword(
       throw new AuthError("UNAUTHORIZED", 401);
     }
 
-    // DG4-01: Read & atomically invalidate any outstanding reset / email-change / MFA-disable tokens
-    const staleRefs = [
-      freshUser.activeResetTokenHash,
-      freshUser.activeChangeEmailTokenHash,
-      freshUser.activeMfaDisableTokenHash,
-    ]
-      .filter((h): h is string => typeof h === "string" && h.length > 0)
-      .map((h) => deps.db.collection("auth_tokens").doc(h));
-    const staleSnaps = await Promise.all(staleRefs.map((ref) => tx.get(ref)));
+    // DG4-01 / RT1-01: Read & atomically invalidate any outstanding reset / email-change / MFA-disable tokens
+    const staleTokens = await readActiveAuthTokensInTx(tx, deps.db, freshUser);
 
     const nextSessionVersion = (freshUser.sessionVersion ?? 1) + 1;
     const nextHistory = Array.from(
       new Set([newPasswordHash, freshUser.passwordHash, ...(freshUser.passwordHistory ?? [])]),
     ).slice(0, PASSWORD_HISTORY_LIMIT);
 
-    for (let i = 0; i < staleRefs.length; i++) {
-      const ref = staleRefs[i];
-      const snap = staleSnaps[i];
-      if (!ref || !snap?.exists) continue;
-      const d = snap.data() as { usedAt?: string | null; invalidatedAt?: string | null };
-      if (d.usedAt === null && d.invalidatedAt === null) {
-        tx.update(ref, { invalidatedAt: commitIso });
-      }
-    }
+    invalidateActiveAuthTokensInTx(tx, staleTokens, commitIso);
 
     tx.update(userRef, {
       passwordHash: newPasswordHash,
@@ -482,6 +469,7 @@ export async function deleteUserPasskey(
 interface MfaDisableTokenDoc {
   uid: string;
   purpose: "mfa_disable";
+  sessionVersion?: number;
   expiresAt: string;
   usedAt: string | null;
   invalidatedAt: string | null;
@@ -574,6 +562,7 @@ export async function requestTotpDisable(
     tx.create(deps.db.collection("auth_tokens").doc(tokenHash), {
       uid: u.uid,
       purpose: "mfa_disable",
+      sessionVersion: u.sessionVersion,
       expiresAt: new Date(expMs).toISOString(),
       ttlAt: ttlAtFromMs(expMs),
       usedAt: null,
@@ -659,7 +648,8 @@ export async function confirmTotpDisable(
     preToken.invalidatedAt !== null ||
     !Number.isFinite(preExpMs) ||
     preExpMs <= nowMs ||
-    preUser.activeMfaDisableTokenHash !== tokenHash
+    preUser.activeMfaDisableTokenHash !== tokenHash ||
+    (preToken.sessionVersion !== undefined && preToken.sessionVersion !== preUser.sessionVersion)
   ) {
     throw new AuthError("INVALID_OR_EXPIRED_TOKEN", 400);
   }
@@ -693,7 +683,8 @@ export async function confirmTotpDisable(
       expMs <= nowMs ||
       user.status !== "active" ||
       user.sessionVersion !== session.sessionVersion ||
-      user.activeMfaDisableTokenHash !== tokenHash
+      user.activeMfaDisableTokenHash !== tokenHash ||
+      (tokenDoc.sessionVersion !== undefined && tokenDoc.sessionVersion !== user.sessionVersion)
     ) {
       throw new AuthError("INVALID_OR_EXPIRED_TOKEN", 400);
     }
@@ -1055,12 +1046,19 @@ const deleteAccountSchema = z
   })
   .strict();
 
-async function deleteQueryInBatches(db: Firestore, baseQuery: Query): Promise<number> {
+async function deleteQueryInBatches(
+  db: Firestore,
+  baseQuery: Query,
+  deadlineMs?: number,
+): Promise<{ totalDeleted: number; exhausted: boolean }> {
   let totalDeleted = 0;
   while (true) {
+    if (deadlineMs !== undefined && performance.now() >= deadlineMs) {
+      return { totalDeleted, exhausted: false };
+    }
     const snap = await baseQuery.limit(MAX_FIRESTORE_BATCH_WRITES).get();
     if (snap.empty) {
-      break;
+      return { totalDeleted, exhausted: true };
     }
     const batch = db.batch();
     for (const doc of snap.docs) {
@@ -1069,10 +1067,9 @@ async function deleteQueryInBatches(db: Firestore, baseQuery: Query): Promise<nu
     await batch.commit();
     totalDeleted += snap.docs.length;
     if (snap.docs.length < MAX_FIRESTORE_BATCH_WRITES) {
-      break;
+      return { totalDeleted, exhausted: true };
     }
   }
-  return totalDeleted;
 }
 
 /**
@@ -1225,42 +1222,38 @@ export async function completeAccountDeletion(
   deps: Pick<
     ReturnType<typeof resolveAuthDeps>,
     "db" | "signingPrivateKeyPem" | "now" | "scheduleAuditDrain"
-  >,
-): Promise<{ alertOutboxId: string | null }> {
+  > & { deadlineMs?: number },
+): Promise<{ alertOutboxId: string | null; incomplete?: boolean }> {
   const { uid, workspaceId: wsId, emailHash, reqMeta, preparedAlert } = input;
   const userRef = deps.db.collection("users").doc(uid);
   const emailIndexRef = deps.db.collection("email_index").doc(emailHash);
+  const deadlineMs = deps.deadlineMs;
 
+  const queriesToWipe: Query[] = [];
   if (wsId) {
-    await deleteQueryInBatches(
-      deps.db,
+    queriesToWipe.push(
       deps.db.collection("findings").where("workspaceId", "==", wsId),
-    );
-    await deleteQueryInBatches(
-      deps.db,
       deps.db.collection("remediations").where("workspaceId", "==", wsId),
-    );
-    await deleteQueryInBatches(
-      deps.db,
       deps.db.collection("checklists").where("workspaceId", "==", wsId),
-    );
-    await deleteQueryInBatches(
-      deps.db,
       deps.db.collection("assets").where("workspaceId", "==", wsId),
-    );
-    await deleteQueryInBatches(
-      deps.db,
       deps.db.collection("api_tokens").where("workspaceId", "==", wsId),
     );
   }
-  await deleteQueryInBatches(deps.db, deps.db.collection("passkeys").where("uid", "==", uid));
-  await deleteQueryInBatches(deps.db, deps.db.collection("sessions").where("uid", "==", uid));
-  await deleteQueryInBatches(
-    deps.db,
+  queriesToWipe.push(
+    deps.db.collection("passkeys").where("uid", "==", uid),
+    deps.db.collection("sessions").where("uid", "==", uid),
     deps.db.collection("session_families").where("uid", "==", uid),
+    deps.db.collection("auth_tokens").where("uid", "==", uid),
+    deps.db.collection("mfa_challenges").where("uid", "==", uid),
   );
-  await deleteQueryInBatches(deps.db, deps.db.collection("auth_tokens").where("uid", "==", uid));
-  await deleteQueryInBatches(deps.db, deps.db.collection("mfa_challenges").where("uid", "==", uid));
+
+  for (const query of queriesToWipe) {
+    const res = await deleteQueryInBatches(deps.db, query, deadlineMs);
+    if (!res.exhausted) {
+      // RT3-04: Pause gracefully before serverless timeout; next cron tick resumes idempotently
+      return { alertOutboxId: null, incomplete: true };
+    }
+  }
 
   // Final point deletes + completion email alert + signed user.delete.completed
   const doneMs = deps.now();
@@ -1312,7 +1305,7 @@ export async function sweepStrandedAccountDeletions(
   rawDeps: Pick<
     AuthServiceDeps,
     "db" | "kms" | "emailHmacSecretHex" | "signingPrivateKeyPem" | "now"
-  > = {},
+  > & { deadlineMs?: number } = {},
 ): Promise<{ reaped: number; failed: number }> {
   const needsEnv = !rawDeps.emailHmacSecretHex || !rawDeps.signingPrivateKeyPem;
   const env = needsEnv ? getServerEnv() : null;
@@ -1322,6 +1315,7 @@ export async function sweepStrandedAccountDeletions(
   const signingPrivateKeyPem =
     rawDeps.signingPrivateKeyPem ?? env?.AUDIT_SIGNING_PRIVATE_KEY_PEM ?? "";
   const now = rawDeps.now ?? (() => Date.now());
+  const deadlineMs = rawDeps.deadlineMs;
 
   const nowMs = now();
   const snap = await db.collection("users").where("status", "==", "deleting").limit(20).get();
@@ -1329,6 +1323,9 @@ export async function sweepStrandedAccountDeletions(
   let failed = 0;
 
   for (const doc of snap.docs) {
+    if (deadlineMs !== undefined && performance.now() >= deadlineMs) {
+      break;
+    }
     const u = doc.data() as UserDocument;
     const updatedMs = Date.parse(u.updatedAt ?? u.createdAt ?? "");
     if (Number.isFinite(updatedMs) && nowMs - updatedMs < STRANDED_DELETION_GRACE_MS) {
@@ -1344,7 +1341,7 @@ export async function sweepStrandedAccountDeletions(
             payload: { displayName: u.displayName },
           })
         : null;
-      await completeAccountDeletion(
+      const done = await completeAccountDeletion(
         {
           uid: u.uid,
           workspaceId: u.defaultWorkspaceId,
@@ -1356,8 +1353,11 @@ export async function sweepStrandedAccountDeletions(
           },
           preparedAlert,
         },
-        { db, signingPrivateKeyPem, now },
+        { db, signingPrivateKeyPem, now, deadlineMs },
       );
+      if (done.incomplete) {
+        break;
+      }
       reaped++;
     } catch (err) {
       failed++;

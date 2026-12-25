@@ -2,9 +2,14 @@
 
 import { EyeOff, KeyRound, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, lazy, Suspense, useState } from "react";
+import type { StepUpBoxCopy } from "@/components/account/StepUpBox";
 import { authRequestJson } from "@/lib/auth-client";
 import type { PatScope } from "@/server/domain/types";
+
+const LazyStepUpBox = lazy(() =>
+  import("@/components/account/StepUpBox").then((m) => ({ default: m.StepUpBox })),
+);
 
 const SCOPE_OPTIONS: PatScope[] = [
   "assets:read",
@@ -19,9 +24,15 @@ const SCOPE_OPTIONS: PatScope[] = [
 
 export function CreatePatForm({
   locale,
+  hasTotp = true,
+  hasPasskey = true,
+  stepUpCopy,
   copy,
 }: {
   locale: "en" | "th";
+  hasTotp?: boolean;
+  hasPasskey?: boolean;
+  stepUpCopy?: StepUpBoxCopy;
   copy: {
     createTitle: string;
     nameLabel: string;
@@ -161,7 +172,7 @@ export function CreatePatForm({
         {error ? (
           <p role="alert" className="text-xs font-medium text-[var(--sev-critical)]">
             {error}{" "}
-            {needsStepUp ? (
+            {needsStepUp && !stepUpCopy ? (
               <a
                 href={`/${locale}/auth/login?next=${encodeURIComponent(`/${locale}/app/tokens`)}`}
                 className="underline"
@@ -181,6 +192,20 @@ export function CreatePatForm({
           <span>{busy ? copy.saving : copy.submit}</span>
         </button>
       </form>
+
+      {needsStepUp && stepUpCopy ? (
+        <Suspense fallback={null}>
+          <LazyStepUpBox
+            hasTotp={hasTotp}
+            hasPasskey={hasPasskey}
+            onVerified={() => {
+              setNeedsStepUp(false);
+              setError(null);
+            }}
+            copy={stepUpCopy}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

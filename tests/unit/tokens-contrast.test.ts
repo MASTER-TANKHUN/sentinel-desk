@@ -64,7 +64,7 @@ function parseLineStrongAlpha(css: string, selectorRegex: RegExp): number {
   if (!match?.[1]) {
     throw new Error(`Selector block not found: ${selectorRegex}`);
   }
-  const prop = match[1].match(/--line-strong:\s*color-mix\(in srgb,\s*var\(--ink\)\s*(\d+)%,/);
+  const prop = match[1].match(/--line-strong:\s*color-mix\(\s*in srgb,\s*var\(--ink\)\s*(\d+)%,/);
   if (!prop?.[1]) {
     throw new Error("color-mix token --line-strong not found");
   }

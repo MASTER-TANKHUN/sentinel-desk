@@ -10,7 +10,11 @@
   --ink: #0f172a;
   --muted: #475569; /* 7.58:1 on --paper | 7.11:1 on --surface | 6.40:1 on --paper-2 */
   --line: color-mix(in srgb, var(--ink) 12%, transparent);
-  --line-strong: color-mix(in srgb, var(--ink) 48%, transparent); /* >= 3.11:1 on all light surfaces */
+  --line-strong: color-mix(
+    in srgb,
+    var(--ink) 48%,
+    transparent
+  ); /* >= 3.11:1 on all light surfaces */
 
   /* Primary Monochrome CTA + Cool Cobalt Technical Signal (keeps Red/Amber/Green exclusive to severity) */
   --accent: #0969da; /* focus rings & crisp technical marks (>= 4.5:1) */
@@ -52,7 +56,11 @@
   --ink: #f1f5f9;
   --muted: #94a3b8; /* 7.72:1 on --paper | 7.19:1 on --surface | 6.32:1 on --paper-2 */
   --line: color-mix(in srgb, var(--ink) 12%, transparent);
-  --line-strong: color-mix(in srgb, var(--ink) 40%, transparent); /* >= 3.66:1 on all dark surfaces */
+  --line-strong: color-mix(
+    in srgb,
+    var(--ink) 40%,
+    transparent
+  ); /* >= 3.66:1 on all dark surfaces */
 
   --accent: #58a6ff;
   --accent-fill: #f1f5f9; /* high-contrast crisp white primary CTA on dark (17.9:1 with #0b0d11) */

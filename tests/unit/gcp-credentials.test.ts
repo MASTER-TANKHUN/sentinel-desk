@@ -25,6 +25,7 @@ function prodEnv(): Record<string, string> {
     ALLOW_INSECURE_LOCAL_COOKIES: "false",
     APP_BASE_URL: "https://sentineldesk.example",
     WEBAUTHN_RP_ID: "sentineldesk.example",
+    FIREBASE_PROJECT_ID: "prod",
     GCP_SERVICE_ACCOUNT_JSON: JSON.stringify(SERVICE_ACCOUNT),
     APP_MASTER_KEY: "11".repeat(32),
     HKDF_SALT: "22".repeat(32),

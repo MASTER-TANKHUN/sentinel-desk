@@ -291,7 +291,7 @@ describe("UpstashRateLimiter identifier encoding, bounds & retryAfter clamping (
 });
 
 describe("ROUTE_RATE_LIMITS definition", () => {
-  it("defines all 32 required route, NAT-safe IP, PAT, export, Phase 4 account/admin, and per-email rate limiters with exact windows", () => {
+  it("defines all 33 required route, NAT-safe IP, PAT, export, Phase 4 account/admin, per-token, and per-email rate limiters with exact windows", () => {
     expect(Object.keys(ROUTE_RATE_LIMITS).sort()).toEqual([
       "accountDeleteUser",
       "adminAuditExport",
@@ -321,6 +321,7 @@ describe("ROUTE_RATE_LIMITS definition", () => {
       "refresh",
       "refreshIp",
       "resetPasswordIp",
+      "resetPasswordToken",
       "signupEmail",
       "signupIp",
       "stepUpUser",
@@ -337,6 +338,7 @@ describe("ROUTE_RATE_LIMITS definition", () => {
     expect(ROUTE_RATE_LIMITS.forgotPasswordEmail).toEqual({ limit: 5, windowMs: 3_600_000 });
     expect(ROUTE_RATE_LIMITS.verifyEmailIp).toEqual({ limit: 15, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.resetPasswordIp).toEqual({ limit: 10, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.resetPasswordToken).toEqual({ limit: 10, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.passkeyOptionsIp).toEqual({ limit: 60, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.passkeyVerifyIp).toEqual({ limit: 120, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.mfaVerify).toEqual({ limit: 10, windowMs: 900_000 });

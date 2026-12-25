@@ -164,23 +164,34 @@ export async function confirmTotpSetup(
 
   const tokenHash = hashTokenSha256(trimmedToken);
   const tokenRef = deps.db.collection("auth_tokens").doc(tokenHash);
-  const tokenSnap = await tokenRef.get();
-  if (!tokenSnap.exists) {
-    return { ok: false, status: 400, code: "INVALID_SETUP_TOKEN" };
-  }
-  const tokenDoc = tokenSnap.data() as TotpSetupTokenDoc;
   const nowMs = deps.now();
-  const expMs = Date.parse(tokenDoc.expiresAt);
-  if (
-    tokenDoc.purpose !== "totp_setup" ||
-    tokenDoc.uid !== input.uid ||
-    tokenDoc.usedAt !== null ||
-    (tokenDoc.attempts ?? 0) >= TOTP_SETUP_MAX_ATTEMPTS ||
-    !Number.isFinite(expMs) ||
-    expMs <= nowMs
-  ) {
+
+  // RT1-02: Atomically reserve an attempt slot BEFORE calling Cloud KMS decryptEnvelope
+  const reservedToken = await deps.db.runTransaction(async (tx) => {
+    const tokenSnap = await tx.get(tokenRef);
+    if (!tokenSnap.exists) {
+      return null;
+    }
+    const tokenDoc = tokenSnap.data() as TotpSetupTokenDoc;
+    const expMs = Date.parse(tokenDoc.expiresAt);
+    if (
+      tokenDoc.purpose !== "totp_setup" ||
+      tokenDoc.uid !== input.uid ||
+      tokenDoc.usedAt !== null ||
+      (tokenDoc.attempts ?? 0) >= TOTP_SETUP_MAX_ATTEMPTS ||
+      !Number.isFinite(expMs) ||
+      expMs <= nowMs
+    ) {
+      return null;
+    }
+    tx.update(tokenRef, { attempts: (tokenDoc.attempts ?? 0) + 1 });
+    return tokenDoc;
+  });
+
+  if (!reservedToken) {
     return { ok: false, status: 400, code: "INVALID_SETUP_TOKEN" };
   }
+  const tokenDoc = reservedToken;
 
   const secretBase32 = await decryptEnvelope(
     tokenDoc.pendingTotpEnc,
@@ -198,21 +209,10 @@ export async function confirmTotpSetup(
   });
 
   if (!check.valid || check.matchedStep === undefined) {
-    const exhausted = await deps.db.runTransaction(async (tx) => {
-      const freshSnap = await tx.get(tokenRef);
-      if (!freshSnap.exists) return true;
-      const fresh = freshSnap.data() as TotpSetupTokenDoc;
-      if (fresh.usedAt !== null || (fresh.attempts ?? 0) >= TOTP_SETUP_MAX_ATTEMPTS) {
-        return true;
-      }
-      const nextAttempts = (fresh.attempts ?? 0) + 1;
-      tx.update(tokenRef, { attempts: nextAttempts });
-      return false;
-    });
     return {
       ok: false,
       status: 400,
-      code: exhausted ? "INVALID_SETUP_TOKEN" : "INVALID_TOTP_CODE",
+      code: "INVALID_TOTP_CODE",
     };
   }
 
@@ -254,7 +254,7 @@ export async function confirmTotpSetup(
       return { ok: false as const, status: 400 as const, code: "INVALID_SETUP_TOKEN" as const };
     }
     const freshToken = freshTokenSnap.data() as TotpSetupTokenDoc;
-    if (freshToken.usedAt !== null || (freshToken.attempts ?? 0) >= TOTP_SETUP_MAX_ATTEMPTS) {
+    if (freshToken.usedAt !== null || (freshToken.attempts ?? 0) > TOTP_SETUP_MAX_ATTEMPTS) {
       return { ok: false as const, status: 400 as const, code: "INVALID_SETUP_TOKEN" as const };
     }
     const user = userSnap.data() as UserDocument;

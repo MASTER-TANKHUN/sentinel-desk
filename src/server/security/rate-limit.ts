@@ -37,6 +37,7 @@ export const ROUTE_RATE_LIMITS = {
   forgotPasswordEmail: { limit: 5, windowMs: 60 * 60_000 },
   verifyEmailIp: { limit: 15, windowMs: 15 * 60_000 },
   resetPasswordIp: { limit: 10, windowMs: 15 * 60_000 },
+  resetPasswordToken: { limit: 10, windowMs: 15 * 60_000 },
   passkeyOptionsIp: { limit: 60, windowMs: 15 * 60_000 },
   passkeyVerifyIp: { limit: 120, windowMs: 15 * 60_000 },
   mfaVerify: { limit: 10, windowMs: 15 * 60_000 },

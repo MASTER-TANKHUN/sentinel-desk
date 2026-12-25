@@ -176,7 +176,10 @@ export function getRouteRequestMeta(request: NextRequest): RequestMeta {
       .find((s) => s.length > 0);
     socketIp = firstTrustedProxy;
   }
-  return extractRequestMeta(request.headers, { socketIp });
+  return extractRequestMeta(request.headers, {
+    socketIp,
+    rejectFallbackToSocket: env.TRUST_PROXY_MODE === "whitelist",
+  });
 }
 
 export function scheduleOutboxDispatch(outboxId: string | null | undefined): void {
@@ -184,7 +187,11 @@ export function scheduleOutboxDispatch(outboxId: string | null | undefined): voi
     return;
   }
   after(async () => {
-    await dispatchOutboxEntry(outboxId);
+    try {
+      await dispatchOutboxEntry(outboxId);
+    } catch (err) {
+      getSecurityLogger().warn({ err, outboxId }, "email_outbox_after_dispatch_deferred");
+    }
   });
 }
 

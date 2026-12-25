@@ -1,10 +1,12 @@
 import { ShieldAlert, ShieldCheck } from "lucide-react";
+import { cookies } from "next/headers";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { type ReactNode, Suspense } from "react";
 import { AppSessionBar } from "@/components/auth/AppSessionBar";
 import { WorkspaceLocaleSwitch } from "@/components/domain/WorkspaceLocaleSwitch";
 import { WorkspaceNav, type WorkspaceNavItem } from "@/components/domain/WorkspaceNav";
+import { ThemeToggle } from "@/components/public/ThemeToggle";
 import { resolveAdminPageSession } from "@/server/admin/guard";
 
 export default async function AdminLayout({
@@ -20,10 +22,14 @@ export default async function AdminLayout({
   const { locale } = outcome;
   const otherLocale = locale === "th" ? "en" : "th";
 
-  const [tAdmin, tShell] = await Promise.all([
+  const [tAdmin, tShell, tNav, cookieStore] = await Promise.all([
     getTranslations({ locale, namespace: "admin" }),
     getTranslations({ locale, namespace: "appShell" }),
+    getTranslations({ locale, namespace: "publicNav" }),
+    cookies(),
   ]);
+  const rawTheme = cookieStore.get("sd_theme")?.value;
+  const initialTheme = rawTheme === "light" || rawTheme === "dark" ? rawTheme : null;
 
   if (!outcome.allowed) {
     return (
@@ -86,7 +92,12 @@ export default async function AdminLayout({
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <ThemeToggle
+              initialTheme={initialTheme}
+              switchToDarkLabel={tNav("themeSwitchToDark")}
+              switchToLightLabel={tNav("themeSwitchToLight")}
+            />
             <Suspense
               fallback={
                 <Link

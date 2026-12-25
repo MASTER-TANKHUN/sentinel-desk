@@ -9,6 +9,11 @@ export interface ExtractClientIpOptions {
   mode: TrustProxyMode;
   trustedProxies?: readonly string[];
   socketIp?: string;
+  /**
+   * RT1-04: When `socketIp` is synthesized (e.g. Next.js Fetch Request in `whitelist` mode),
+   * never fall back to `socketIp` if XFF is absent, malformed, or contains only trusted proxy IPs.
+   */
+  rejectFallbackToSocket?: boolean;
 }
 
 type HeaderSource = Headers | Readonly<Record<string, string | undefined>>;
@@ -227,23 +232,25 @@ export function extractClientIp(headers: HeaderSource, options: ExtractClientIpO
     return safeSocketIp ?? "unknown";
   }
 
+  const fallbackIp = options.rejectFallbackToSocket ? "unknown" : safeSocketIp;
+
   const xff = getHeader(headers, "x-forwarded-for");
   if (!xff) {
-    return safeSocketIp;
+    return fallbackIp;
   }
 
   const hops = xff.split(",").map((part) => part.trim());
   for (let i = hops.length - 1; i >= 0; i--) {
     const hop = canonicalizeExactIp(hops.at(i));
     if (!hop) {
-      return safeSocketIp;
+      return fallbackIp;
     }
     if (!trustedSet.has(hop)) {
       return hop;
     }
   }
 
-  return safeSocketIp;
+  return fallbackIp;
 }
 
 export function hashIp(ip: string, secretHex: string): string {

@@ -488,12 +488,16 @@ export async function dispatchOutboxEntry(
 }
 
 export async function sweepPendingOutbox(
-  deps: DispatchOutboxDeps & { batchSize?: number } = {},
+  deps: DispatchOutboxDeps & { batchSize?: number; maxDurationMs?: number } = {},
 ): Promise<{ dispatched: number; failed: number }> {
   const db = deps.db ?? getAdminDb();
   const batchSize = deps.batchSize ?? 25;
   const now = deps.now ?? (() => Date.now());
-  const deadline = performance.now() + OUTBOX_SWEEP_BUDGET_MS;
+  const budgetMs =
+    deps.maxDurationMs && Number.isFinite(deps.maxDurationMs) && deps.maxDurationMs > 0
+      ? deps.maxDurationMs
+      : OUTBOX_SWEEP_BUDGET_MS;
+  const deadline = performance.now() + budgetMs;
 
   let dispatched = 0;
   let failed = 0;

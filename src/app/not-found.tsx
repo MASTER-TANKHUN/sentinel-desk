@@ -1,6 +1,14 @@
-export default function RootNotFound() {
+import { cookies } from "next/headers";
+
+export const dynamic = "force-dynamic";
+
+export default async function RootNotFound() {
+  const cookieStore = await cookies();
+  const rawTheme = cookieStore.get("sd_theme")?.value;
+  const themeAttr = rawTheme === "light" || rawTheme === "dark" ? rawTheme : undefined;
+
   return (
-    <html lang="en">
+    <html lang="en" data-theme={themeAttr}>
       <body className="min-h-screen bg-[var(--paper)] text-[var(--ink)]">
         <main className="mx-auto flex min-h-screen max-w-[var(--measure)] flex-col justify-center px-6 py-16">
           <p className="font-mono-data text-xs text-[var(--muted)]">HTTP 404</p>

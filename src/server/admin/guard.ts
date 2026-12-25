@@ -183,11 +183,11 @@ export async function resolveAdminPageSession(
       .map((s) => s.trim())
       .find((s) => s.length > 0);
   }
-  const reqMeta = extractRequestMeta(reqHeaders, { socketIp });
-  const clientIpForCidr =
-    env.TRUST_PROXY_MODE === "whitelist" && !reqHeaders.get("x-forwarded-for")
-      ? "unknown"
-      : reqMeta.clientIp;
+  const reqMeta = extractRequestMeta(reqHeaders, {
+    socketIp,
+    rejectFallbackToSocket: env.TRUST_PROXY_MODE === "whitelist",
+  });
+  const clientIpForCidr = reqMeta.clientIp;
 
   if (!isIpAllowedByCidrs(clientIpForCidr, env.ADMIN_ALLOWED_CIDRS)) {
     return { allowed: false, locale, reason: "ADMIN_IP_NOT_ALLOWED" };

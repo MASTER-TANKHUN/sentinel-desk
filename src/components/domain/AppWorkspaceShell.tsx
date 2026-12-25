@@ -2,6 +2,7 @@ import { ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, Suspense } from "react";
 import { AppSessionBar } from "@/components/auth/AppSessionBar";
+import { ThemeToggle } from "@/components/public/ThemeToggle";
 import type { VerifiedSession } from "@/server/auth/session";
 import { WorkspaceLocaleSwitch } from "./WorkspaceLocaleSwitch";
 import { WorkspaceNav, type WorkspaceNavItem } from "./WorkspaceNav";
@@ -25,16 +26,20 @@ export interface AppShellCopy {
   refreshFail: string;
   signOut: string;
   signOutFail: string;
+  themeSwitchToDark: string;
+  themeSwitchToLight: string;
 }
 
 export function AppWorkspaceShell({
   locale,
   session,
+  initialTheme,
   copy,
   children,
 }: {
   locale: "en" | "th";
   session: VerifiedSession;
+  initialTheme: "light" | "dark" | null;
   copy: AppShellCopy;
   children: ReactNode;
 }) {
@@ -77,7 +82,12 @@ export function AppWorkspaceShell({
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <ThemeToggle
+              initialTheme={initialTheme}
+              switchToDarkLabel={copy.themeSwitchToDark}
+              switchToLightLabel={copy.themeSwitchToLight}
+            />
             <Suspense
               fallback={
                 <Link

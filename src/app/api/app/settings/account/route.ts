@@ -6,6 +6,9 @@ import { clearAllAuthCookies, clearDeviceCookie } from "@/server/auth/cookies";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import { getRouteAuthDeps, scheduleOutboxDispatch } from "@/server/auth/route-guard";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
 export async function DELETE(request: NextRequest) {
   try {
     const { session, reqMeta } = await requireAccountRouteActor(request, {

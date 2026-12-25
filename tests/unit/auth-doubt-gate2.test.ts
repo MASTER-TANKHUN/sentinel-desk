@@ -915,19 +915,28 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
       },
     );
 
-    // Simulate 180d TTL pruning seq=1..3 -> seq=4 remains anchored by checkpoint at seq=3
+    // Simulate 180d TTL pruning seq=1..3 -> seq=4 remains anchored by checkpoint at seq=3 (clock past 180d TTL)
     const shard = e4.shard;
     h.fake.store.get("audit_logs")?.delete(`s${shard}_1`);
     h.fake.store.get("audit_logs")?.delete(`s${shard}_2`);
     h.fake.store.get("audit_logs")?.delete(`s${shard}_3`);
 
-    const anchoredVerify = await verifyAllAuditShards({ db: h.deps.db, keyRing: h.keyRing });
+    const postTtlNow = () => new Date(h.now() + 181 * 24 * 60 * 60_000);
+    const anchoredVerify = await verifyAllAuditShards({
+      db: h.deps.db,
+      keyRing: h.keyRing,
+      now: postTtlNow,
+    });
     expect(anchoredVerify.valid).toBe(true);
     expect(anchoredVerify.totalChecked).toBe(1);
 
     // Now simulate attacker truncating tail entry seq=4 while audit_heads still says lastSeq=4
     h.fake.store.get("audit_logs")?.delete(`s${shard}_4`);
-    const truncatedVerify = await verifyAllAuditShards({ db: h.deps.db, keyRing: h.keyRing });
+    const truncatedVerify = await verifyAllAuditShards({
+      db: h.deps.db,
+      keyRing: h.keyRing,
+      now: postTtlNow,
+    });
     expect(truncatedVerify.valid).toBe(false);
     expect(truncatedVerify.failedShards[0]?.shard).toBe(shard);
   });

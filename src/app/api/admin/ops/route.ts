@@ -5,6 +5,9 @@ import { handleAdminRouteError, requireAdminApiActor } from "@/server/admin/guar
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import { getRouteAuthDeps } from "@/server/auth/route-guard";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
 const safeOpSchema = z
   .object({
     op: z.enum(["drain_audit_outbox", "sweep_email_outbox", "create_audit_checkpoint"]),

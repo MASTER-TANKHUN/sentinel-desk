@@ -1,3 +1,4 @@
+import { cookies } from "next/headers";
 import { getTranslations } from "next-intl/server";
 import type { ReactNode } from "react";
 import { AppWorkspaceShell } from "@/components/domain/AppWorkspaceShell";
@@ -15,12 +16,19 @@ export default async function WorkspaceLayout({
     rawLocale,
     `/${rawLocale === "th" ? "th" : "en"}/app`,
   );
-  const t = await getTranslations({ locale, namespace: "appShell" });
+  const [t, tNav, cookieStore] = await Promise.all([
+    getTranslations({ locale, namespace: "appShell" }),
+    getTranslations({ locale, namespace: "publicNav" }),
+    cookies(),
+  ]);
+  const rawTheme = cookieStore.get("sd_theme")?.value;
+  const initialTheme = rawTheme === "light" || rawTheme === "dark" ? rawTheme : null;
 
   return (
     <AppWorkspaceShell
       locale={locale}
       session={session}
+      initialTheme={initialTheme}
       copy={{
         skipToMain: t("skipToMain"),
         navAria: t("navAria"),
@@ -40,6 +48,8 @@ export default async function WorkspaceLayout({
         refreshFail: t("refreshFail"),
         signOut: t("signOut"),
         signOutFail: t("signOutFail"),
+        themeSwitchToDark: tNav("themeSwitchToDark"),
+        themeSwitchToLight: tNav("themeSwitchToLight"),
       }}
     >
       {children}

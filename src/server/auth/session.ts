@@ -711,6 +711,57 @@ export async function revokeTokenFamily(
   return toRevoke.length;
 }
 
+export interface ActiveAuthTokenRead {
+  refs: FirebaseFirestore.DocumentReference[];
+  snaps: FirebaseFirestore.DocumentSnapshot[];
+}
+
+/**
+ * RT1-01 / DG4-01: Reads any outstanding active reset/change-email/mfa-disable auth tokens
+ * inside a Firestore transaction (strictly before writes).
+ */
+export async function readActiveAuthTokensInTx(
+  tx: Transaction,
+  db: Firestore,
+  user: Pick<
+    UserDocument,
+    "activeResetTokenHash" | "activeChangeEmailTokenHash" | "activeMfaDisableTokenHash"
+  >,
+  excludeTokenHash?: string,
+): Promise<ActiveAuthTokenRead> {
+  const hashes = Array.from(
+    new Set(
+      [
+        user.activeResetTokenHash,
+        user.activeChangeEmailTokenHash,
+        user.activeMfaDisableTokenHash,
+      ].filter((h): h is string => typeof h === "string" && h.length > 0 && h !== excludeTokenHash),
+    ),
+  );
+  const refs = hashes.map((h) => db.collection("auth_tokens").doc(h));
+  const snaps = await Promise.all(refs.map((ref) => tx.get(ref)));
+  return { refs, snaps };
+}
+
+/**
+ * RT1-01 / DG4-01: Atomically marks previously read active auth tokens invalidated inside the same tx.
+ */
+export function invalidateActiveAuthTokensInTx(
+  tx: Transaction,
+  loaded: ActiveAuthTokenRead,
+  nowIso: string,
+): void {
+  for (let i = 0; i < loaded.refs.length; i++) {
+    const ref = loaded.refs[i];
+    const snap = loaded.snaps[i];
+    if (!ref || !snap?.exists) continue;
+    const d = snap.data() as { usedAt?: string | null; invalidatedAt?: string | null };
+    if (d.usedAt === null && d.invalidatedAt === null) {
+      tx.update(ref, { invalidatedAt: nowIso });
+    }
+  }
+}
+
 export async function revokeAllUserSessions(
   uid: string,
   deps: {
@@ -740,8 +791,10 @@ export async function revokeAllUserSessions(
       const bumped = (user.sessionVersion ?? 1) + 1;
 
       // DG1-M2: Mirror sessionVersion onto email_index so device cookies are invalidated atomically too
+      // RT1-01: Also read & invalidate any outstanding reset/change-email/mfa-disable tokens on global revoke
       let emailIndexRef: FirebaseFirestore.DocumentReference | null = null;
       let shouldMirrorIndex = false;
+      const staleTokens = await readActiveAuthTokensInTx(tx, db, user);
       if (deps.emailHmacSecretHex && user.email) {
         const emailHash = hmacHex(
           Buffer.from(deps.emailHmacSecretHex, "hex"),
@@ -754,7 +807,14 @@ export async function revokeAllUserSessions(
         }
       }
 
-      tx.update(userRef, { sessionVersion: bumped, updatedAt: nowIso });
+      invalidateActiveAuthTokensInTx(tx, staleTokens, nowIso);
+      tx.update(userRef, {
+        sessionVersion: bumped,
+        activeResetTokenHash: null,
+        activeChangeEmailTokenHash: null,
+        activeMfaDisableTokenHash: null,
+        updatedAt: nowIso,
+      });
       if (emailIndexRef && shouldMirrorIndex) {
         tx.update(emailIndexRef, { sessionVersion: bumped, updatedAt: nowIso });
       }

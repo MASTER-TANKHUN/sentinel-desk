@@ -51,7 +51,7 @@ export type CronJobResult =
       code: "UNAUTHORIZED" | "NOT_FOUND";
     };
 
-function verifyBearerSecret(
+export function verifyBearerSecret(
   authHeader: string | null,
   expectedSecret: string | undefined,
 ): boolean {
@@ -84,6 +84,9 @@ export async function handleCronJob(
   const nowMsFn = deps.now ?? (() => Date.now());
 
   if (job === "outbox-sweep") {
+    // RT3-04: Reserve >=10s safety margin inside Vercel maxDuration=60 (35s sweeps + <=15s reaper)
+    const sweepMaxDurationMs = 35_000;
+    const totalDeadlineMs = performance.now() + 50_000;
     const [email, audit] = await Promise.all([
       sweepPendingOutbox({
         db: deps.db,
@@ -91,23 +94,28 @@ export async function handleCronJob(
         transport: deps.transport,
         fromEmail: deps.fromEmail,
         now: nowMsFn,
+        maxDurationMs: sweepMaxDurationMs,
       }),
       sweepPendingAuditOutbox({
         db: deps.db,
         signingPrivateKeyPem: deps.signingPrivateKeyPem,
         now: () => new Date(nowMsFn()),
+        maxDurationMs: sweepMaxDurationMs,
       }),
     ]);
-    // DG4-03: Best-effort reaper for any interrupted PDPA Stage 2 deletions (never fails the outbox sweep)
-    try {
-      await sweepStrandedAccountDeletions({
-        db: deps.db,
-        kms: deps.kms,
-        signingPrivateKeyPem: deps.signingPrivateKeyPem,
-        now: nowMsFn,
-      });
-    } catch (err) {
-      getSecurityLogger().warn({ err }, "cron_account_deletion_reap_deferred");
+    // DG4-03 / RT3-04: Best-effort bounded reaper for interrupted PDPA Stage 2 deletions
+    if (performance.now() < totalDeadlineMs) {
+      try {
+        await sweepStrandedAccountDeletions({
+          db: deps.db,
+          kms: deps.kms,
+          signingPrivateKeyPem: deps.signingPrivateKeyPem,
+          now: nowMsFn,
+          deadlineMs: totalDeadlineMs,
+        });
+      } catch (err) {
+        getSecurityLogger().warn({ err }, "cron_account_deletion_reap_deferred");
+      }
     }
     return { ok: true, status: 200, job, email, audit };
   }

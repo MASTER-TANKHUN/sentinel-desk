@@ -1,18 +1,18 @@
 # SentinelDesk — Project Progress & Cold-Start Handoff
 
 > **Last Updated:** 2026-12-25
-> **Current Milestone:** **PHASE 5 (MODULES 10 & 12 + M16 DUAL DOUBT GATE + CRISP MONOCHROME TECH DE-SLOP REDESIGN) COMPLETE ON `feat/phase5-seo-landing` — ALL GATES EXIT 0 (`371/371` UNIT/PBT/DST, `3/3` FIRESTORE RULES, `3/3` REAL EMULATOR, `188.48 KB` BUNDLE, `10/10` PLAYWRIGHT E2E + AXE WCAG 2.2 AA DESKTOP/MOBILE/DARK + THEME TOGGLE + `break-ui` 320–1440px & 200% ZOOM)**
-> **Plan Mutations Recorded:** **M1–M3** (Doubt Gate 1), **M4–M6** (Doubt Gate 2), **M7–M10** (Opus 5.5 + Extra rev 2, Locked Decisions **D1–D7**), **M11** (Phase 4 Ultra-Hardened Super-Admin & Audit Console + Phases 3 & 6 Anti-Outage Resilience), **M12** (Phase 3 Core Domain & Doubt Gate Hardening), **M13** (Phase 3.5 Relentless Breaker Remediation — 13/13 Bugs Fixed), **M14** (Opus 5.6 Principal AppSec Audit + Findings #11–#17 + Locked Decisions **D8–D14** + Doubt Gate #1 & #2 11 Verified Fixes), **M15** (Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate `DG4-01`–`DG4-16` 16 Verified Fixes), **M16** (Phase 5 Modules 10 & 12 Public SEO + Dual Doubt Gate `DG5-01`–`DG5-16` 16 Verified Fixes).
-> **Next Steps (Resume Here After `/compact`):**
-> 1. **Thai Font Upgrade (Master T's only UI tweak):** Swap `IBM_Plex_Sans_Thai` in `src/app/[locale]/layout.tsx` to Master T's preferred crisp Thai font (`Anuphan`, `Noto_Sans_Thai`, or `Prompt`), re-verify Phase 5 E2E + bundle scan, then merge `feat/phase5-seo-landing` → `main`.
-> 2. **Phase 6 (1 Final Phase Left — full blueprint in [docs/PHASE6-HANDOFF.md](./docs/PHASE6-HANDOFF.md)):** `/api/health` + auth-gated `/api/internal/health` + fault-injection tests, `scripts/seed-local.ts`, 40+ Red-Team & Concurrency Playwright E2E suite, `LOCAL-PENTEST-GUIDE.md` / `VERCEL-PROD-CHECKLIST.md` / `INCIDENT-RUNBOOK.md`, Dual Doubt Gate, then ready for real Firebase/GCP/Upstash/Resend cloud connection & GitHub `sentinel-desk` release.
+> **Current Milestone:** **ALL 6 PHASES (12/12 MODULES + M1–M17 + 3-HEADED XHIGH RED-TEAM REMEDIATION) COMPLETE ON `feat/phase6-resilience-redteam-ops` — READY FOR FINAL MERGE TO `main` & CLOUD DEPLOYMENT (`65/65` UNIT FILES `387/387` TESTS, `3/3` FIRESTORE RULES, `3/3` REAL EMULATOR, `181.97 KB <= 190 KB` BUNDLE, `15/15` PLAYWRIGHT E2E + `outbox:sweep` CLI SMOKE)**
+> **Plan Mutations Recorded:** **M1–M3** (Doubt Gate 1), **M4–M6** (Doubt Gate 2), **M7–M10** (Opus 5.5 + Extra rev 2, Locked Decisions **D1–D7**), **M11** (Phase 4 Ultra-Hardened Super-Admin & Audit Console + Phases 3 & 6 Anti-Outage Resilience), **M12** (Phase 3 Core Domain & Doubt Gate Hardening), **M13** (Phase 3.5 Relentless Breaker Remediation — 13/13 Bugs Fixed), **M14** (Opus 5.6 Principal AppSec Audit + Findings #11–#17 + Locked Decisions **D8–D14** + Doubt Gate #1 & #2 11 Verified Fixes), **M15** (Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate `DG4-01`–`DG4-16` 16 Verified Fixes), **M16** (Phase 5 Modules 10 & 12 Public SEO + Crisp Monochrome Tech + `Anuphan` + Dual Doubt Gate `DG5-01`–`DG5-16` 16 Verified Fixes), **M17** (Phase 6 Health/Resilience, Local Pentest Seeder, Red-Team E2E & 3-Headed XHigh Red-Team Remediation `RT1-01`..`RT3-12`).
+> **Next Steps (Release Readiness):**
+> 1. Review & merge `feat/phase6-resilience-redteam-ops` → `main` upon Master T's approval.
+> 2. Follow [docs/VERCEL-PROD-CHECKLIST.md](./docs/VERCEL-PROD-CHECKLIST.md) to deploy all **30 composite indexes** + **8 TTL policies** + `firestore.rules`/`storage.rules` to GCP Staging FIRST, configure Vercel env vars (`GCP_SERVICE_ACCOUNT_JSON`, 7+1 distinct secrets incl. `HEALTH_CHECK_SECRET`, Cloud KMS, Upstash, Resend, Turnstile), and run `NV-1..3` + live `/api/internal/health?fresh=1` smoke.
 
 ---
 
 ## 1. Quick Context (Read First After `/compact` or New Session)
 - **Product:** **SentinelDesk** — Ultra-Hardened Vulnerability, Findings & Remediation Triage Platform (12 modules, bilingual `en`/`th`, international SEO-ready).
 - **Source-of-Truth Docs:**
-  - [Plan.md](./Plan.md) — Locked Architecture including Plan Mutations **M1–M14**, ADRs 01–04, OWASP ASVS 5.0 L2 Full + L3 Application Controls, 12 Modules, Firestore Collections + 8 TTL policies.
+  - [Plan.md](./Plan.md) — Locked Architecture including Plan Mutations **M1–M17**, ADRs 01–04, OWASP ASVS 5.0 L2 Full + L3 Application Controls, 12 Modules, Crisp Monochrome Tech + `Anuphan`, Firestore Collections + 30 composite indexes + 8 TTL policies.
   - [DESIGN.md](./DESIGN.md) — Visual System Contract (F8 Data Instrument / Lab + F10 Clean Utility, WCAG 2.2 AA Light/Dark tokens, Thai typography, motion rules).
   - [docs/PHASE1-AUDIT-RECONCILIATION.md](./docs/PHASE1-AUDIT-RECONCILIATION.md) — Doubt Gate 1 (`F01`–`F24`).
   - [docs/PHASE2-AUDIT-RECONCILIATION.md](./docs/PHASE2-AUDIT-RECONCILIATION.md) — Doubt Gate 2 (`P2-01`–`P2-23`).
@@ -20,8 +20,8 @@
   - [docs/PHASE3-AUDIT-RECONCILIATION.md](./docs/PHASE3-AUDIT-RECONCILIATION.md) — Phase 3 Core Domain, Doubt Gate (`DG3-B-H1..L1`, `DG3-F-H1..L4`, **M12**) & Phase 3.5 Relentless Breaker Remediation (`#1`–`#13`, **M13**) full remediation table & gate proof.
   - [docs/PHASE4-AUDIT-RECONCILIATION.md](./docs/PHASE4-AUDIT-RECONCILIATION.md) — Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate Remediation (`DG4-01`–`DG4-16`, **M15**) full remediation table & gate proof.
   - [docs/PHASE5-AUDIT-RECONCILIATION.md](./docs/PHASE5-AUDIT-RECONCILIATION.md) — Phase 5 Modules 10 & 12 Bilingual Public SEO, Crisp Monochrome Tech De-Slop Redesign, `ThemeToggle`, `break-ui` + Dual Doubt Gate Remediation (`DG5-01`–`DG5-16`, **M16**) full remediation table & gate proof.
-  - [docs/PHASE6-HANDOFF.md](./docs/PHASE6-HANDOFF.md) — End-of-day cold-start handoff before `/compact`: Thai font tweak instructions, verified baseline, full Phase 6 blueprint (Health/Resilience, Local Pentest Seeder, 40+ Red-Team E2E, Ops/Pentest Docs), and Drive C/env rules.
-  - [docs/VERCEL-PROD-CHECKLIST.md](./docs/VERCEL-PROD-CHECKLIST.md) — Out-of-band Firestore TTL index deploy, 7 distinct secrets (`CRON_SECRET`), Vercel Crons, Cloud KMS CRC-32C, Upstash timeout alerting, key rotation runbook, and `NV-1..3` staging checks.
+  - [docs/PHASE6-AUDIT-RECONCILIATION.md](./docs/PHASE6-AUDIT-RECONCILIATION.md) — Phase 6 Health/Resilience, Local Pentest Seeder, Red-Team E2E & 3-Headed XHigh Red-Team Remediation (`RT1-01`..`RT3-12`, **M17**) full ledger & fresh gate proof.
+  - [docs/LOCAL-PENTEST-GUIDE.md](./docs/LOCAL-PENTEST-GUIDE.md), [docs/INCIDENT-RUNBOOK.md](./docs/INCIDENT-RUNBOOK.md), [docs/SPEC-TO-CODE-COMPLIANCE.md](./docs/SPEC-TO-CODE-COMPLIANCE.md), and [docs/VERCEL-PROD-CHECKLIST.md](./docs/VERCEL-PROD-CHECKLIST.md) — Local pentest runbook, incident playbooks, OWASP ASVS 5.0 compliance matrix, and Staging/Prod cloud checklist (30 composite indexes, 8 TTL policies, `HEALTH_CHECK_SECRET`, Cloud KMS CRC-32C, Upstash, Resend, `NV-1..3`).
 - **Reference Security Baseline:** [MASTER-TANKHUN/SecureAuth](https://github.com/MASTER-TANKHUN/SecureAuth).
 
 ## 2. Hard Rules & Agreed Testing Ladder (Never Violate)
@@ -65,15 +65,15 @@ All **7 batches (`B0`–`B7`)** from `RECONCILIATION_PLAN.md` rev 2 + **Doubt Ga
 
 ---
 
-## 5. Fresh Verification Gate Results (2026-12-25 — Post Phase 5 / M16 Dual Doubt Gate Remediation)
+## 5. Fresh Verification Gate Results (2026-12-25 — Post Phase 6 / M17 3-Headed Red-Team Remediation)
 
 | Gate | Command | Verified Result |
 |---|---|---|
-| **1. Format + Typecheck + Lint** | `npx biome lint .` (`283` files) + `tsc --noEmit` + `eslint .` | **Exit 0** — 0 errors, 0 warnings |
-| **2. Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **Exit 0** — **`63/63` files, `371/371` tests** (incl. Crisp Monochrome Tech WCAG 2.2 AA contrast `>= 4.5:1` / `>= 3.0:1`, Phase 5 SEO/JSON-LD/`robots`/`sitemap`/`security.txt`, `X-Robots-Tag` on `auth`/`auth_token`, & on-disk control path check) |
-| **3. Firestore Rules** | `firebase emulators:exec --only firestore "pnpm exec vitest run --config vitest.rules.config.ts tests/rules/firestore.rules.test.ts"` | **Exit 0** — **`1/1` file, `3/3` tests** (100% deny-all; `storage.rules` unchanged, port `9199` occupied by user process) |
-| **4. Real Firestore Emulator Integration** | `pnpm test:integration` | **Exit 0** — **`3/3` files, `3/3` passed** (`20.98s`: Auth, Core Domain, & Phase 4 composite indexes + 16-shard fan-out benchmark) |
-| **5. Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — **`188.48 KB` gzipped** (`<= 190 KB` budget, incl. SSR-persisted Light/Dark `ThemeToggle`), 0 Firebase keys, 0 secrets, 0 `.map` |
-| **6. Playwright E2E + Real Emulator** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **Exit 0** — **`10/10` passed** (`1.2m`, Desktop + `320px` Mobile + OS Dark Mode + ThemeToggle reload persistence Axe WCAG 2.2 AA `0` critical/serious, `break-ui` `320–1440px` + 200% zoom `0` overflow, `0` CSP violations) |
+| **1. Format + Typecheck + Lint** | `npx biome lint .` (`292` files) + `pnpm lint:security` + `pnpm typecheck` | **Exit 0** — `0` errors, `0` warnings |
+| **2. Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **Exit 0** — **`65/65` files, `387/387` tests** (incl. Phase 6 health fault-injection, `RT1-01`..`RT3-09` remediation proofs, Crisp Monochrome Tech WCAG 2.2 AA contrast `>= 4.5:1` / `>= 3.0:1`, Phase 5 SEO/JSON-LD/`robots`/`sitemap`/`security.txt`) |
+| **3. Firestore Rules** | `pnpm exec firebase emulators:exec --only firestore "pnpm exec vitest run --config vitest.rules.config.ts tests/rules/firestore.rules.test.ts"` | **Exit 0** — **`1/1` file, `3/3` tests** (100% deny-all; `storage.rules` unchanged, port `9199` occupied by user process) |
+| **4. Real Firestore Emulator Integration** | `pnpm test:integration` | **Exit 0** — **`3/3` files, `3/3` passed** (`17.72s`: Auth, Core Domain, & Phase 4 composite indexes + 16-shard fan-out benchmark) |
+| **5. Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — **`181.97 KB` gzipped** (`<= 190 KB` budget — incl. shared `auth/layout.tsx`, pure-CSS zero-hook `ThemeToggle` across all 4 zones, inline PAT `<StepUpBox>`), `0` Firebase keys, `0` secrets, `0` `.map` |
+| **6. Outbox CLI + Full Playwright E2E** | `pnpm exec firebase emulators:exec --only firestore "pnpm outbox:sweep && pnpm test:e2e"` (with ephemeral `HEALTH_CHECK_SECRET`) | **Exit 0** — `outbox:sweep` `{"ok":true,"dispatched":0,"failed":0}` + **`10/10` Core E2E** (`1.2m`: Split CSP/Nonce, Passkey Virtual Authenticator, Multi-Tab Refresh, Domain CRUD/BOLA/KMS/PAT, Profile/Settings/PDPA/Admin, SEO/Axe AA Desktop+320px+Dark/`break-ui`) + **`5/5` Phase 6 Red-Team E2E** (`18.2s`: Live `/api/internal/health?fresh=1`, Pre-Hijacking, Multi-Device Replay Isolation, BOLA/Parent-Child/CSV Neutralization/Signed Export, Admin `409` Guards + Live 16-Shard ECDSA Verify) = **`15/15` PASS** |
 
-> **Pre-Deploy Index Requirement (M14 + M15):** Deploy **7 composite indexes** to `READY` before rolling out code: M14 (`audit_outbox(status, shard, createdAt)`, `email_outbox(status, nextAttemptAt)`, `audit_logs(actorUid, eventType, createdAt)`, `audit_logs(shard, seq DESC)`) + M15 (`users(status, createdAt DESC)`, `users(role, createdAt DESC)`, `session_families(uid, revokedAt, updatedAt DESC)`).
+> **Pre-Deploy Index Requirement (M9 + M14 + M15 + M17):** Deploy **all 30 composite indexes** declared in `firestore.indexes.json` and **all 8 `ttlAt` TTL policies** to `READY` / `ACTIVE` before rolling out application code (see `docs/VERCEL-PROD-CHECKLIST.md`).

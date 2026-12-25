@@ -89,31 +89,32 @@
 - หาก active session มี `uaHash` เปลี่ยน → soft-fail เพิกถอนเฉพาะ `sid` นั้น (`401`) + non-critical audit `auth.session.ua_changed`; หาก session ถูกเพิกถอนโดย `logout`/`password_reset`/`admin` (`revokedReason`) → คืน `401` โดยไม่ยิง `replay_detected`; หากมีการใช้ **Rotated** Refresh Token หลังพ้น Grace Window หรือจาก `uaHash` อื่น → **เพิกถอน `session_families/{familyId}` แบบ Atomic + กวาดเฉพาะ active sessions (`!revokedAt && !rotatedAt`) เป็น Batch ย่อย `≤ 400`** + ECDSA Critical Alert (**M4/M8/SD-08**)
 - Non-Admin มี **Absolute Session Lifetime 30 วัน** (Admin 15m idle / 8h abs); การเปลี่ยน/รีเซ็ตรหัสผ่าน, เปลี่ยนอีเมล, หรือปุ่ม "Revoke All Devices" จะเพิ่ม `users/{uid}.sessionVersion` เพื่อตัดทุกอุปกรณ์พร้อมกัน (**M8**)
 
-### 4.2 WCAG 2.2 AA-Verified Design Tokens (คำนวณจริง ≥ 4.5:1 ทุกพื้นผิวทั้ง Light & Dark)
+### 4.2 WCAG 2.2 AA-Verified Design Tokens — Crisp Monochrome Tech (`tokens.css`, คำนวณจริง ≥ 4.5:1 ทุกพื้นผิวทั้ง Light & Dark)
 
 ```css
 :root {
-  /* Light — Archival Paper (F8 Data Instrument / Lab + F10 Clean Utility) */
-  --paper: #f3f1ea;
-  --surface: #faf9f5;
-  --paper-2: #e8e5dc;
-  --ink: #121311;
-  --muted: #5a5952;          /* 6.22:1 on --paper | 5.58:1 on --paper-2 */
-  --line: color-mix(in srgb, var(--ink) 16%, transparent);
-  --line-strong: color-mix(in srgb, var(--ink) 36%, transparent);
+  color-scheme: light;
+  /* Crisp Neutral Monochrome Surfaces (Light — zero cream/beige cast) */
+  --paper: #ffffff;
+  --surface: #f6f8fa;
+  --paper-2: #eaeef2;
+  --ink: #0f172a;
+  --muted: #475569;          /* 7.58:1 on --paper | 7.11:1 on --surface | 6.40:1 on --paper-2 */
+  --line: color-mix(in srgb, var(--ink) 12%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 48%, transparent);
 
-  /* Domain Signal: Security Seal Vermilion */
-  --accent: #c93b1f;         /* display marks & rules */
-  --accent-fill: #b33017;    /* solid button with --accent-contrast (#faf9f5) text (5.95:1) */
-  --accent-ink: #962610;     /* 7.20:1 on --paper | 6.46:1 on --paper-2 */
-  --accent-contrast: #faf9f5;
+  /* Primary Monochrome CTA + Cool Cobalt Technical Signal */
+  --accent: #0969da;
+  --accent-fill: #0f172a;    /* solid monochrome primary CTA (17.8:1 with #ffffff) */
+  --accent-ink: #0550ae;     /* 7.80:1 on --paper | 6.56:1 on --paper-2 */
+  --accent-contrast: #ffffff;
 
-  /* Semantic Severity (Light — ALL >= 5.0:1 on BOTH --paper and --paper-2, paired with text+icon per WCAG 1.4.1) */
-  --sev-critical: #a61d24;   /* 6.58 / 5.91 */
-  --sev-high: #a33f0e;       /* 5.65 / 5.07 */
-  --sev-medium: #7d5406;     /* 5.91 / 5.30 */
-  --sev-low: #234d8c;        /* 7.40 / 6.64 */
-  --status-verified: #176644;/* 6.15 / 5.52 */
+  /* Semantic Severity (Light — ALL >= 5.5:1, paired with text+icon per WCAG 1.4.1) */
+  --sev-critical: #b91c1c;
+  --sev-high: #9a3412;
+  --sev-medium: #854d0e;
+  --sev-low: #1d4ed8;
+  --status-verified: #166534;
 
   /* Motion (emil-design-eng + animation-performance) */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -124,25 +125,28 @@
 }
 
 [data-theme="dark"] {
-  --paper: #0d0e0d;
-  --surface: #151715;
-  --paper-2: #1d201d;
-  --ink: #efede5;
-  --muted: #9f9d94;          /* 7.11:1 on --paper | 6.05:1 on --paper-2 */
-  --accent: #e85a3c;
-  --accent-fill: #c93b1f;
-  --accent-ink: #f28068;     /* 7.43:1 on --paper | 6.32:1 on --paper-2 */
+  color-scheme: dark;
+  /* Deep Carbon-Slate Tonal Elevation */
+  --paper: #0b0d11;
+  --surface: #12161d;
+  --paper-2: #1b212b;
+  --ink: #f1f5f9;
+  --muted: #94a3b8;          /* 7.72:1 on --paper | 7.19:1 on --surface | 6.32:1 on --paper-2 */
+  --accent: #58a6ff;
+  --accent-fill: #f1f5f9;
+  --accent-ink: #79c0ff;
+  --accent-contrast: #0b0d11;
 
-  /* Semantic Severity (Dark — ALL >= 5.9:1 on BOTH --paper and --paper-2) */
-  --sev-critical: #f0757c;   /* 6.95 / 5.91 */
-  --sev-high: #f0945e;       /* 8.38 / 7.13 */
-  --sev-medium: #e0b24c;     /* 9.80 / 8.34 */
-  --sev-low: #7cb2f5;        /* 8.79 / 7.48 */
-  --status-verified: #56c993;/* 9.37 / 7.97 */
+  /* Semantic Severity (Dark — ALL >= 5.5:1) */
+  --sev-critical: #f87171;
+  --sev-high: #fb923c;
+  --sev-medium: #facc15;
+  --sev-low: #60a5fa;
+  --status-verified: #4ade80;
 }
 ```
 
-- **Typography:** Display `Archivo` + `Instrument Serif` (EN italic only) / `IBM Plex Sans Thai` 700 (TH); Body `IBM Plex Sans Thai` + `Manrope` (`line-height: 1.65`); Mono `IBM Plex Mono` (`tabular-nums`, data-only)
+- **Typography & Theme Persistence:** Display `Archivo` (EN) / `Anuphan` 400–700 (TH); Body `Manrope` (EN) / `Anuphan` (TH, `line-height: 1.65`); Mono `IBM Plex Mono` (`tabular-nums`, data-only). Theme preference persists via allowlisted non-sensitive SSR cookie `sd_theme` (`light`/`dark`) with OS `@media (prefers-color-scheme: dark)` fallback and pure-CSS zero-flash `ThemeToggle` across Public, Auth, App, and Admin shells.
 - **Measurable Anti-Slop & Quality Gates:** Automated WCAG Contrast Test (`tests/unit/tokens-contrast.test.ts`), Automated TH/EN Banned-Word Copy Lint (`tests/unit/copy-lint.test.ts`), `@axe-core/playwright` (0 critical/serious), `INP ≤ 200ms` & 0 LoAF `> 50ms`, `break-ui` Worst-Case Stress Test (`320/390/780/1100/1440px`, Zoom 200%, Dark Mode), Human-Signed Screenshot Checklist
 
 ---
@@ -176,7 +180,7 @@
 | `workspaces` | `{workspaceId}` | `ownerId`, `name`, `createdAt`, `updatedAt` |
 | `session_families` | `{familyId}` | `{ familyId, uid, revokedAt?, revokedReason?, currentSid, updatedAt, ttlAt: Timestamp }` — แหล่งความจริงระดับอุปกรณ์สำหรับการเพิกถอน Family แบบ Atomic (fail-closed เมื่อไม่พบ doc + ยืด `ttlAt` ทุกครั้งที่ rotate / revoke — **M4/M8/M9**) |
 | `sessions` | `{sessionId}` | `uid`, `familyId`, `sessionVersion`, `refreshTokenHash`, `refreshTokenMac`, `uaHash` *(normalized UA family)*, `ipHash` *(HMAC IP/64)*, `mfaVerified`, `mfaMethod` (`totp`/`passkey`/`backup`), `stepUpAt`, `userAgentSummary`, `createdAt`, `lastSeenAt` *(throttled >5m)*, `expiresAt`, `ttlAt: Timestamp`, `revokedAt?`, `revokedReason?`, `rotatedAt?`, `replacedBySessionId?` |
-| `auth_tokens` | `{tokenHash}` | `uid`, `purpose` (`verify_email`/`reset_password`/`change_email`/`mfa_disable`/`totp_setup`/`webauthn_challenge`/`webauthn_used`), `attempts?` *(cap 5 on `totp_setup`/`reset_password` — **M5**)*, `targetEmail?`, `challenge?`, `expiresAt`, `ttlAt: Timestamp`, `usedAt?`, `invalidatedAt?` *(discoverable passkey consumption uses `sha256("webauthn-used:v1:" + challenge)` — **M7**)* |
+| `auth_tokens` | `{tokenHash}` | `uid`, `purpose` (`verify_email`/`reset_password`/`change_email`/`mfa_disable`/`totp_setup`/`webauthn_challenge`/`webauthn_used`), `sessionVersion?` *(bound on `change_email`/`mfa_disable` — **M17**)*, `attempts?` *(atomic pre-KMS/Argon2id cap 5 on `verify_email`/`totp_setup`/`reset_password` — **M5/M14/M17**)*, `targetEmail?`, `challenge?`, `expiresAt`, `ttlAt: Timestamp`, `usedAt?`, `invalidatedAt?` *(discoverable passkey consumption uses `sha256("webauthn-used:v1:" + challenge)` — **M7**)* |
 | `email_outbox` | `{outboxId}` | `toEmail`, `template`, `payloadEnc` *(pre-encrypted นอก tx — ล้างเป็น `null` หลังส่งสำเร็จหรือ `dead_letter`)*, `status` (`pending`/`sending`/`sent`/`failed`/`dead_letter`), `leaseUntil?`, `attempts`, `createdAt`, `sentAt?`, `ttlAt: Timestamp` — sweep รวม expired-lease `sending` + Vercel Cron `/api/internal/cron/outbox-sweep` (**M6/M9**) |
 | `audit_outbox` | `{outboxId}` | `status` (`pending`/`committed`), `event` (`AppendAuditLogInput`), `createdAt`, `committedAt?`, `committedShard?`, `committedSeq?`, `ttlAt: Timestamp` — เขียนใน business tx + drain ทันทีผ่าน `after()` + Cron ด้วย Atomic 3-Doc Transaction (**M9 Option B'**) |
 | `mfa_challenges` | `{challengeHash}` | `uid`, `uaHash`, `sessionVersion` *(กันรอดหลัง Password Reset — **M6**)*, `attempts`, `expiresAt`, `ttlAt: Timestamp`, `consumedAt?` |
@@ -187,8 +191,8 @@
 | `checklists` | `{uuid}` | `workspaceId`, `ownerId`, `assetId?`, `title`, `standard`, `items`, `createdAt`, `updatedAt` |
 | `api_tokens` | `{tokenId}` | `workspaceId`, `ownerId`, `name`, `prefix` (`sd_live_xxxx`), `tokenHash`, `scopes`, `lastUsedAt?`, `expiresAt`, `revokedAt?`, `createdAt` |
 | `audit_logs` | `s{shard}_{seq}` | **Pseudonymized 16-Shard Append-Only:** `shard`, `seq`, `prevHash`, `entryHash`, `signature?` *(ECDSA P-256)*, `keyVersion?`, `eventType`, `actorUid`, `targetType`, `targetId`, `outcome`, `ipHash` *(HMAC)*, `userAgentSummary`, `requestId`, `metadata` *(redacted, no direct PII)*, `expiresAt`, `ttlAt: Timestamp` *(Retention 180d — **M9**)*, `createdAt` |
-| `audit_heads` | `shard_{0..15}` | `lastSeq`, `lastHash`, `lastCreatedAt` *(monotonic clamp — **M13**)*, `updatedAt` |
-| `audit_checkpoints` | `{checkpointId}` | `shardHeads`, `rootHash`, `signature` *(ECDSA P-256)*, `keyVersion`, `anchoredExternally`, `createdAt` *(พร้อม `audit_checkpoint_heads/latest` สำหรับ lookup O(1) — **M9**)* |
+| `audit_heads` | `shard_{0..15}` | `lastSeq`, `lastHash`, `firstCreatedAt?`, `lastCreatedAt` *(monotonic clamp — **M13/M17**)*, `updatedAt` |
+| `audit_checkpoints` | `{checkpointId}` | `checkpointVersion` (`2`), `shardHeads` *(with `firstCreatedAt`/`lastCreatedAt`)*, `rootHash` *(binds `createdAt` + `shardHeads`)*, `signature` *(ECDSA P-256)*, `keyVersion`, `anchoredExternally`, `createdAt` *(พร้อม `audit_checkpoint_heads/latest` สำหรับ lookup O(1) — **M9/M17**)* |
 
 ---
 
@@ -219,4 +223,5 @@
 - **M13 (Phase 3.5 Relentless Breaker Remediation):** Persisted `audit_heads.lastCreatedAt` and clamped effective commit timestamps monotonically inside shard transactions across `appendAuditLog` and `drainAuditOutboxEntry` (preserving `metadata.queuedAt` when clamped) to prevent `NON_MONOTONIC_TIMESTAMP` false tamper alarms; backed `listApiTokens` by `workspace_pat_quotas/{workspaceId}` so expired PATs never hide active PATs; added `session_families(uid ASC, revokedAt ASC)` composite index and switched Command Dashboard active-session count to `session_families`; scoped `--font-thai` to `html[lang="th"]` with universal CSS `var()` fallbacks; added CommonMark intraword underscore preservation in `safe-markdown.ts`; added `IPv4:port`/`[IPv6]:port` support in `isSafeTargetHost`; raised `LARGE_JSON_BODY_MAX_BYTES` from `64 KB` to `128 KB` for Thai UTF-8 payloads; hardened logout, session-aware Blob exports, workspace/auth locale switching, terminal remediation summary display, React 19 `useTransition` refresh locks, and bilingual App Router 404 boundaries.
 - **M14 (Opus 5.6 Principal AppSec Audit & Follow-Up Hardening — Findings 1–17, D8–D14):** (1) Unified `parseGcpServiceAccount()` across boot guard, Firebase Admin, and `GcpKmsProvider` with fail-closed Vercel credential check; (2) **D8:** bound `api_tokens` and `workspace_pat_quotas` to `users.sessionVersion` + enforced fresh Step-Up (`requireStepUp: true`) on `POST /api/app/tokens`; (3) **D9 + #11–#13:** closed Account Pre-Hijacking by requiring matching signup password at `verify-email`, allowing newest pending signup to supersede unexpired pending account (`signupEmail` 3/hr), removing registrant text from `verify_email` + stripping `\p{Cc}|\p{Cf}`, blocking reclaim of `suspended` pending accounts even after 24h expiry (#11), enforcing per-token `attempts` cap of 5 on `verify_email` (#12), and rejecting already-verified accounts in `verifyEmailToken` (#13); (4) **D11 + #14–#15:** unified per-user API budgets (`domainReadUser` 300/m, `domainWriteUser` 120/m across cookie+PAT, failing open only on limiter outage), batched shard audit draining (`100` rows/tx, query outside tx + `tx.getAll`, `audit_outbox(status, shard, createdAt)` index, Cron `maxDuration=60`), quarantined permanently unbuildable poison `audit_outbox` rows to `dead_letter` after 3 failed attempts (#14), and cleared `runOnShard` timeout handles on settlement (#15); (5) **D14 + #16:** migrated Command Dashboard totals to `count()` + 30-day alert index (`audit_logs(actorUid, eventType, createdAt)`), added `ListPager` across all domain list pages, added multi-page export with 4 MiB cap + ECDSA-signed `totalCount`/`complete` flags + TOCTOU normalization so `count <= totalCount` always holds (#16); (6) **D10 + #17:** bounded undelivered refresh-rotation recovery (`activatedAt === null`) strictly to `<= 120s` (2m, above the 60s refresh rate-limit window) from immutable `firstRotatedAt` and `<= 2` re-issues with clock-skew/grace-hit caps preserved and dual `/api/auth/me` check on client 409 so stolen refresh cookies cannot silently persist without `replay_detected`; (7) **D12:** utility-window email outbox retries (`30m`/`24h`/`72h`) with exponential backoff + `email_outbox(status, nextAttemptAt)` index; (8) **D13:** `__Host-sd_device` 180-day HMAC device cookie for anti-lockout isolation with deterministic clock injection; (9) snapshot-bounded `verifyAllAuditShards` eliminating false `HEAD_TAIL_MISMATCH` under live appends; (10) **M14 Doubt Gate #1 & #2 Hardening:** tightened `canReissueUndelivered` with lower bounds (`elapsed > REFRESH_GRACE_WINDOW_MS && elapsedSinceFirst >= 0`), atomic pre-Argon2id attempt reservation in `verifyEmailToken`, `sessionVersion`-bound `__Host-sd_device` (`device:v2`, mirrored on `email_index`), unconditional guard against non-active pending reclaim (`suspended`/`deleting`), `verifyAllAuditShards` tail check upgraded to `orderBy("seq", "desc").limit(1)` + new `audit_logs(shard ASC, seq DESC)` composite index, accurate `dead_letter` status & multi-round `failed` accounting in `audit/log.ts`, transactional `users/{uid}` + `sessionVersion` verification inside `createApiToken`/`revokeApiToken`, late-worker `attempts` lease guard in `mail/outbox.ts`, `findings.length + 1` cap floor in `collectFindingsForExport`, and whitespace-tightened `GCP_KMS_KEY_RESOURCE` + `project_id` fallback.
 - **M15 (Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate Hardening `DG4-01`–`DG4-16`):** (1) Delivered Step-Up Re-Auth (`OPUS-23`: TOTP/Passkey only, `counter: 0` pre-verification for reachable `PASSKEY_COUNTER_ANOMALY`, atomic pre-verify challenge claim, full in-tx MFA lockout checks); (2) Module 8 Profile & Zero-Enumeration Change-Email (`Intl.Segmenter` grapheme initials, zero audit/token-invalidation enumeration oracles, atomic `email_index` swap, zero user text in verification mail, ECDSA-signed `auth.email.changed`); (3) Module 9 Settings, MFA, Sessions & PDPA Deletion (atomic invalidation of outstanding `reset_password`/`change_email`/`mfa_disable` tokens on password or email change, `stepUpAt` preserved across password rotation, dedicated fail-closed `mfaMutationUser` 10/15m limiter + pre-KMS validation, `session_families(uid, revokedAt, updatedAt DESC)` index + live-session filtering, Stage 2 completion-only `account_deleted_alert` + `sweepStrandedAccountDeletions` cron reaper in `outbox-sweep`, clearing `device` cookie on delete); (4) Module 11 Super-Admin & Audit Console (4-layer guard, boot-validated fail-closed `ADMIN_ALLOWED_CIDRS` with RFC 4291 mapped IPv6 CIDR support, `React.cache()` RSC session dedup, transactional `email_index` lookup eliminating TOCTOU drift, compact `<= 4 MiB` signed JSON/CSV export with 64 KiB envelope headroom, `AdminAuditOpsPanel` draft/applied filter separation, and `authRequestJson` 401 silent refresh for session-authenticated `/api/auth/*` endpoints).
-- **M16 (Phase 5 Modules 10 & 12 Public SEO + Dual Doubt Gate Hardening `DG5-01`–`DG5-16`):** (1) Delivered pure-RSC (`0.00 KB` client JS, bundle dropped to `187.34 KB` gzipped) bilingual Landing (`/[locale]`) with curated static demo fixtures, zero-JS interactive `<details name="attack-trace">` Defense-in-Depth Attack Trace Inspector, and Read Mode (`65ch`) Credits & Scope (`/[locale]/credits`, strictly `Master T` / `MASTER-TANKHUN`); (2) Forced runtime `dynamic = "force-dynamic"` on `robots.ts`, `sitemap.ts`, and `/.well-known/security.txt` using unified `getCanonicalSiteOrigin()`, added root `generateMetadata()` `metadataBase` in `src/app/layout.tsx`, and served static `opengraph-image.tsx` (`1200×630` PNG) with scoped `Cross-Origin-Resource-Policy: cross-origin` and anchored `proxy.ts` matcher; (3) Extended `X-Robots-Tag: noindex, nofollow` to `auth` & `auth_token` zones and switched `src/app/not-found.tsx` to ADR-01 full-document `<a>`; (4) Added automatic `@media (prefers-color-scheme: dark)` OS Dark Mode in `tokens.css`, raised `--line-strong` to `48%` Light / `40%` Dark for WCAG 1.4.11 (`>= 3.0:1`), added Thai Tailwind v4 `--text-*--line-height` & `.font-display`/`.font-mono-data` `var(--font-thai)` overrides in `globals.css`, and verified WCAG 2.2 AA across Desktop, `320px` Mobile, OS Dark Mode, `320–1440px` + 200% zoom `break-ui`.
+- **M16 (Phase 5 Modules 10 & 12 Public SEO + Dual Doubt Gate Hardening `DG5-01`–`DG5-16`):** (1) Delivered pure-RSC (`0.00 KB` client JS, bundle dropped to `187.34 KB` gzipped) bilingual Landing (`/[locale]`) with curated static demo fixtures, zero-JS interactive `<details name="attack-trace">` Defense-in-Depth Attack Trace Inspector, and Read Mode (`65ch`) Credits & Scope (`/[locale]/credits`, strictly `Master T` / `MASTER-TANKHUN`); (2) Forced runtime `dynamic = "force-dynamic"` on `robots.ts`, `sitemap.ts`, and `/.well-known/security.txt` using unified `getCanonicalSiteOrigin()`, added root `generateMetadata()` `metadataBase` in `src/app/layout.tsx`, and served static `opengraph-image.tsx` (`1200×630` PNG) with scoped `Cross-Origin-Resource-Policy: cross-origin` and anchored `proxy.ts` matcher; (3) Extended `X-Robots-Tag: noindex, nofollow` to `auth` & `auth_token` zones and switched `src/app/not-found.tsx` to ADR-01 full-document `<a>`; (4) Added automatic `@media (prefers-color-scheme: dark)` OS Dark Mode in `tokens.css`, raised `--line-strong` to `48%` Light / `40%` Dark for WCAG 1.4.11 (`>= 3.0:1`), added Thai Tailwind v4 `--text-*--line-height` & `.font-display`/`.font-mono-data` `var(--font-thai)` overrides in `globals.css`, upgraded to Crisp Monochrome Tech palette + SSR `sd_theme` `ThemeToggle` + `Anuphan` Thai font, and verified WCAG 2.2 AA across Desktop, `320px` Mobile, OS Dark Mode, `320–1440px` + 200% zoom `break-ui`.
+- **M17 (Phase 6 Resilience, Red-Team Pentest Suite & 3-Headed XHigh Red-Team Remediation `RT1-01`..`RT3-12`):** (1) Delivered `/api/health` (minimal liveness), auth-gated `/api/internal/health` (distinct optional `HEALTH_CHECK_SECRET` fallback `CRON_SECRET`, lazy Admin Firestore init returning `503 degraded` instead of `500`, `5s` bounded timeouts, orphan `unwrapKey` suppression on timeout, `30s` KMS probe memoization bypassed by `?fresh=1`), fail-closed `scripts/seed-local.ts` (requiring `LOCAL_PENTEST_MODE=true`, loopback `FIRESTORE_EMULATOR_HOST`, `KMS_PROVIDER !== "gcp-kms"`, unset `GCP_SERVICE_ACCOUNT_JSON`, completion sentinel `_seed_meta/local_v1`, partial-seed rejection, and formula-prefixed finding title), and full Phase 6 Red-Team Playwright E2E + fault-injection + remediation TDD suites; (2) **CyberSec (`RT1-01`..`RT1-06`):** bound `change_email` & `mfa_disable` tokens to `sessionVersion` and invalidated active auth tokens across `revokeAllUserSessions`, `confirmPasswordReset`, and Admin `suspend`/`force_revoke`/`set_role`; enforced atomic pre-Argon2id/KMS 5-attempt caps in `confirmPasswordReset` (plus `resetPasswordToken` 10/15m bucket = `33` total buckets) & `confirmTotpSetup`; upgraded signed audit checkpoints to v2 (binding `createdAt` & shard `firstCreatedAt`/`lastCreatedAt`) to detect total and prefix pre-checkpoint erasure (`MISSING_CHECKPOINT_ENTRY` / `PRE_CHECKPOINT_PREFIX_WIPED`) while preserving genuine `> 180d` TTL pruning; failed closed to `"unknown"` on missing/malformed/all-trusted XFF under `TRUST_PROXY_MODE=whitelist`; (3) **Cloud SRE (`RT3-01`..`RT3-12`):** added 2 missing Command Dashboard composite indexes (`assets(workspaceId, archived, criticality)` and `findings(workspaceId, severity, status)` → `30` total composite indexes), tightened production boot guards (`FIREBASE_PROJECT_ID` non-local + service-account `project_id` match + `AUDIT_VERIFY_PUBLIC_KEYS_JSON` boot check via `buildAuditVerifyKeyRing`), exported `dynamic = "force-dynamic"` + `maxDuration = 60` on all 5 heavy routes (`/api/admin/ops`, `/api/admin/audit/verify`, `/api/admin/audit/export`, `/api/v1/findings/export`, `/api/app/settings/account`), bounded `outbox-sweep` (`35s` sweeps + `<= 15s` resumable PDPA reaper inside `50s` total budget), wrapped `scheduleOutboxDispatch` in `try/catch`, expanded `scripts/scan-client-bundle.ts` patterns (`@google-cloud/kms`, `cloudkms.googleapis.com`, `GCP_KMS_KEY_RESOURCE`, `HEALTH_CHECK_SECRET`, `re_*`, `sd_live_*`, GCP SA markers), and fixed CI `APP_BASE_URL=http://localhost:3000` + `pnpm outbox:sweep` smoke; (4) **UX Consistency (`RT2-04`, `RT2-06`):** pure-CSS zero-flash `ThemeToggle` mounted across Public, Auth, App, and Admin shells + `TurnstileField` theme observer + root `not-found.tsx`/`global-error.tsx` `sd_theme` sync + lazy non-destructive inline `<StepUpBox>` in `PatManager.tsx`.

@@ -385,10 +385,10 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       >;
       for (let i = 1; i <= 104; i++) {
         const cpId = `cp_bulk_${String(i).padStart(3, "0")}`;
+        // Preserve signed createdAt (v2 checkpoints bind createdAt in rootHash) while exercising 105-doc pagination
         cpMap.set(cpId, {
           ...baseCp,
           checkpointId: cpId,
-          createdAt: new Date(t + 1_000 - i * 10).toISOString(),
         });
       }
 
@@ -520,14 +520,14 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       );
       logMap.set(`s${targetShard}_4`, orig4);
 
-      // 5. Missing cpSeq=4: exact expiry boundary (nowMs === createdAt + 180d -> ALLOWED vs nowMs - 1 -> MISSING_CHECKPOINT_ENTRY)
+      // 5. Missing cpSeq=4: exact expiry boundary of signed cpSeq=4 (nowMs === orig4.createdAt + 180d -> ALLOWED vs nowMs - 1 -> MISSING_CHECKPOINT_ENTRY)
       const orig3 = { ...logMap.get(`s${targetShard}_3`) };
-      const exp3Ms = Date.parse(orig3.createdAt as string) + AUDIT_RETENTION_DAYS * DAY_MS;
+      const exp4Ms = Date.parse(orig4.createdAt as string) + AUDIT_RETENTION_DAYS * DAY_MS;
       logMap.delete(`s${targetShard}_4`);
       const resMissingBeforeExp = await verifyAllAuditShards({
         db: vCtx.db,
         keyRing: TEST_KEY_RING,
-        now: () => new Date(exp3Ms - 1),
+        now: () => new Date(exp4Ms - 1),
       });
       expect(
         resMissingBeforeExp.failedShards.some((f) => f.reason === "MISSING_CHECKPOINT_ENTRY"),
@@ -535,7 +535,7 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       const resMissingAtExp = await verifyAllAuditShards({
         db: vCtx.db,
         keyRing: TEST_KEY_RING,
-        now: () => new Date(exp3Ms),
+        now: () => new Date(exp4Ms),
       });
       expect(resMissingAtExp.valid).toBe(true);
       // Invalid createdAt on seq=3 -> effectiveExpiryMs = Infinity -> fails even far in future!
@@ -543,7 +543,7 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       const resBadDate = await verifyAllAuditShards({
         db: vCtx.db,
         keyRing: TEST_KEY_RING,
-        now: () => new Date(exp3Ms + 10 * DAY_MS),
+        now: () => new Date(exp4Ms + 10 * DAY_MS),
       });
       expect(resBadDate.valid).toBe(false);
       logMap.set(`s${targetShard}_3`, orig3);
@@ -793,9 +793,13 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       ).toEqual({ ok: false, status: 401, code: "INVALID_SETUP_TOKEN" });
       patchDoc(ctx.fake, "users", "u_totp", { mfaEnabled: false });
 
-      // In-tx TOCTOU: sessionVersion bumped right before tx -> 401
-      const toctouDb1 = withBeforeTransaction(ctx.db, () => {
-        patchDoc(ctx.fake, "users", "u_totp", { sessionVersion: 3 });
+      // In-tx TOCTOU: sessionVersion bumped between attempt-reservation tx (#1) and commit tx (#2) -> 401
+      const setupHashForToctou = hashTokenSha256(started.setupToken);
+      patchDoc(ctx.fake, "auth_tokens", setupHashForToctou, { attempts: 0 });
+      const toctouDb1 = withBeforeTransaction(ctx.db, (callIndex) => {
+        if (callIndex === 2) {
+          patchDoc(ctx.fake, "users", "u_totp", { sessionVersion: 3 });
+        }
       });
       expect(
         await confirmTotpSetup(
@@ -812,9 +816,12 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       ).toEqual({ ok: false, status: 401, code: "INVALID_SETUP_TOKEN" });
       patchDoc(ctx.fake, "users", "u_totp", { sessionVersion: 2 });
 
-      // In-tx TOCTOU: mfaEnabled flips true right before tx -> 401
-      const toctouDb2 = withBeforeTransaction(ctx.db, () => {
-        patchDoc(ctx.fake, "users", "u_totp", { mfaEnabled: true });
+      // In-tx TOCTOU: mfaEnabled flips true right before commit tx (#2) -> 401
+      patchDoc(ctx.fake, "auth_tokens", setupHashForToctou, { attempts: 0 });
+      const toctouDb2 = withBeforeTransaction(ctx.db, (callIndex) => {
+        if (callIndex === 2) {
+          patchDoc(ctx.fake, "users", "u_totp", { mfaEnabled: true });
+        }
       });
       expect(
         await confirmTotpSetup(
@@ -832,6 +839,7 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       patchDoc(ctx.fake, "users", "u_totp", { mfaEnabled: false });
 
       // Pre-tx & In-tx TOCTOU: !issueSession && totpSecretEnc -> 409 TOTP_ALREADY_ENABLED
+      patchDoc(ctx.fake, "auth_tokens", setupHashForToctou, { attempts: 0 });
       const fakeEnc = await encryptEnvelope(started.secretBase32, buildTotpAad("u_totp"), ctx.kms);
       patchDoc(ctx.fake, "users", "u_totp", { totpSecretEnc: fakeEnc });
       expect(
@@ -849,8 +857,11 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       ).toEqual({ ok: false, status: 409, code: "TOTP_ALREADY_ENABLED" });
       patchDoc(ctx.fake, "users", "u_totp", { totpSecretEnc: undefined });
 
-      const toctouDb3 = withBeforeTransaction(ctx.db, () => {
-        patchDoc(ctx.fake, "users", "u_totp", { totpSecretEnc: fakeEnc });
+      patchDoc(ctx.fake, "auth_tokens", setupHashForToctou, { attempts: 0 });
+      const toctouDb3 = withBeforeTransaction(ctx.db, (callIndex) => {
+        if (callIndex === 2) {
+          patchDoc(ctx.fake, "users", "u_totp", { totpSecretEnc: fakeEnc });
+        }
       });
       expect(
         await confirmTotpSetup(
@@ -866,6 +877,7 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
         ),
       ).toEqual({ ok: false, status: 409, code: "TOTP_ALREADY_ENABLED" });
       patchDoc(ctx.fake, "users", "u_totp", { totpSecretEnc: undefined });
+      patchDoc(ctx.fake, "auth_tokens", setupHashForToctou, { attempts: 0 });
 
       // Valid confirm with trimmed token + empty backupCodeHashes=[] -> generates 10 backup codes + creates totp session + audit
       const confirmed = await confirmTotpSetup(
@@ -2147,10 +2159,12 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       expect(getDoc(ctx.fake, "auth_tokens", tokenHash).invalidatedAt).toBeTruthy();
       patchDoc(ctx.fake, "auth_tokens", tokenHash, { attempts: 0, invalidatedAt: null });
 
-      // In-tx TOCTOU: passwordHash changes between pre-tx history check and commit tx -> returns 400 INVALID_OR_EXPIRED_TOKEN
+      // In-tx TOCTOU: passwordHash changes between reservation tx (#1) / history check and commit tx (#2) -> returns 400 INVALID_OR_EXPIRED_TOKEN
       const origHash = getDoc(ctx.fake, "users", "u_rst").passwordHash;
-      const toctouPwDb = withBeforeTransaction(ctx.db, () => {
-        patchDoc(ctx.fake, "users", "u_rst", { passwordHash: "$argon2id$changed" });
+      const toctouPwDb = withBeforeTransaction(ctx.db, (callIndex) => {
+        if (callIndex === 2) {
+          patchDoc(ctx.fake, "users", "u_rst", { passwordHash: "$argon2id$changed" });
+        }
       });
       expect(
         await confirmPasswordReset({ token: issuedToken, newPassword: ALT_PW }, meta, {

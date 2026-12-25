@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import { createEnv } from "@t3-oss/env-nextjs";
 import { z } from "zod";
+import { buildAuditVerifyKeyRing } from "@/server/security/audit-signer";
 import { validateAdminAllowedCidrs } from "@/server/security/ip";
 
 const HEX_ONLY_RE = /^[0-9a-fA-F]+$/;
@@ -20,11 +21,11 @@ const hexSecret64 = z
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
-function isLoopbackHost(host: string): boolean {
+export function isLoopbackHost(host: string): boolean {
   return LOOPBACK_HOSTS.has(host.toLowerCase());
 }
 
-function extractHostFromHostPort(hostPort: string): string {
+export function extractHostFromHostPort(hostPort: string): string {
   if (hostPort.startsWith("[")) {
     const end = hostPort.indexOf("]");
     return end > 0 ? hostPort.slice(0, end + 1) : hostPort;
@@ -59,8 +60,10 @@ export function validateServerCryptoMaterials(input: {
   IP_HMAC_SECRET: string;
   EMAIL_HMAC_SECRET: string;
   CRON_SECRET?: string;
+  HEALTH_CHECK_SECRET?: string;
   AUDIT_SIGNING_PRIVATE_KEY_PEM: string;
   AUDIT_SIGNING_PUBLIC_KEY_PEM: string;
+  AUDIT_VERIFY_PUBLIC_KEYS_JSON?: string;
 }): void {
   const hexKeys = [
     input.APP_MASTER_KEY,
@@ -70,6 +73,7 @@ export function validateServerCryptoMaterials(input: {
     input.IP_HMAC_SECRET,
     input.EMAIL_HMAC_SECRET,
     ...(input.CRON_SECRET !== undefined ? [input.CRON_SECRET] : []),
+    ...(input.HEALTH_CHECK_SECRET !== undefined ? [input.HEALTH_CHECK_SECRET] : []),
   ];
 
   for (const key of hexKeys) {
@@ -120,6 +124,20 @@ export function validateServerCryptoMaterials(input: {
       "FATAL: AUDIT_SIGNING_PUBLIC_KEY_PEM mismatch — does not correspond to private key.",
     );
   }
+
+  // RT3-08: Fail at boot if optional audit verification key rotation JSON is malformed or mismatched
+  if (hasNonEmptyValue(input.AUDIT_VERIFY_PUBLIC_KEYS_JSON)) {
+    try {
+      buildAuditVerifyKeyRing(
+        input.AUDIT_SIGNING_PUBLIC_KEY_PEM,
+        input.AUDIT_VERIFY_PUBLIC_KEYS_JSON,
+      );
+    } catch (err) {
+      throw new Error(
+        `FATAL: Invalid AUDIT_VERIFY_PUBLIC_KEYS_JSON: ${err instanceof Error ? err.message : "malformed JSON or key"}`,
+      );
+    }
+  }
 }
 
 const serverSchema = {
@@ -146,6 +164,7 @@ const serverSchema = {
   IP_HMAC_SECRET: hexSecret64,
   EMAIL_HMAC_SECRET: hexSecret64,
   CRON_SECRET: hexSecret64.optional(),
+  HEALTH_CHECK_SECRET: hexSecret64.optional(),
 
   // ECDSA P-256 Audit Log Signing Keys (+ optional JSON map for zero-downtime key rotation)
   AUDIT_SIGNING_PRIVATE_KEY_PEM: z.string().min(64),
@@ -179,6 +198,7 @@ export interface ProductionGuardInput {
   LOCAL_PENTEST_MODE: string;
   APP_BASE_URL: string;
   WEBAUTHN_RP_ID: string;
+  FIREBASE_PROJECT_ID?: string;
   FIRESTORE_EMULATOR_HOST?: string;
   GCP_SERVICE_ACCOUNT_JSON?: string;
   KMS_PROVIDER: string;
@@ -195,6 +215,7 @@ export interface ProductionGuardInput {
   TURNSTILE_SECRET_KEY?: string;
   NEXT_PUBLIC_TURNSTILE_SITE_KEY?: string;
   CRON_SECRET?: string;
+  HEALTH_CHECK_SECRET?: string;
   ALLOW_INSECURE_LOCAL_COOKIES: string;
 }
 
@@ -322,14 +343,33 @@ export function assertFailClosedProductionConfig(
     throw new Error("FATAL: Production requires KMS_PROVIDER=gcp-kms and GCP_KMS_KEY_RESOURCE.");
   }
   // Vercel has no metadata server, so nothing supplies ambient GCP credentials there
-  if (
-    !parseGcpServiceAccount(values.GCP_SERVICE_ACCOUNT_JSON) &&
-    isVercel &&
-    !hasNonEmptyValue(rawEnv.GOOGLE_APPLICATION_CREDENTIALS)
-  ) {
+  const serviceAccount = parseGcpServiceAccount(values.GCP_SERVICE_ACCOUNT_JSON);
+  if (!serviceAccount && isVercel && !hasNonEmptyValue(rawEnv.GOOGLE_APPLICATION_CREDENTIALS)) {
     throw new Error(
       "FATAL: Vercel requires GCP_SERVICE_ACCOUNT_JSON (Firestore and Cloud KMS credentials).",
     );
+  }
+  // RT3-03: Reject default or *-local Firebase project IDs in production, and verify service-account agreement
+  if (values.FIREBASE_PROJECT_ID !== undefined) {
+    const projectId = values.FIREBASE_PROJECT_ID.trim();
+    const projectIdLower = projectId.toLowerCase();
+    if (
+      projectId.length === 0 ||
+      projectIdLower === "sentineldesk-local" ||
+      projectIdLower.endsWith("-local")
+    ) {
+      throw new Error(
+        "FATAL: Production requires an explicit non-local FIREBASE_PROJECT_ID (not sentineldesk-local).",
+      );
+    }
+    if (
+      hasNonEmptyValue(serviceAccount?.project_id) &&
+      serviceAccount.project_id.trim() !== projectId
+    ) {
+      throw new Error(
+        "FATAL: FIREBASE_PROJECT_ID does not match GCP_SERVICE_ACCOUNT_JSON.project_id.",
+      );
+    }
   }
   if (
     values.RATE_LIMIT_BACKEND !== "upstash" ||
@@ -355,6 +395,12 @@ export function assertFailClosedProductionConfig(
   }
   if (!hasNonEmptyValue(values.CRON_SECRET) || !isValidEvenHexSecret(values.CRON_SECRET.trim())) {
     throw new Error("FATAL: Production requires CRON_SECRET (>= 64 even-length hex chars).");
+  }
+  if (
+    hasNonEmptyValue(values.HEALTH_CHECK_SECRET) &&
+    !isValidEvenHexSecret(values.HEALTH_CHECK_SECRET.trim())
+  ) {
+    throw new Error("FATAL: HEALTH_CHECK_SECRET must be >= 64 even-length hex chars.");
   }
   if (values.TRUST_PROXY_MODE === "none") {
     throw new Error(
@@ -406,6 +452,7 @@ export function getServerEnv(): ServerEnv {
       IP_HMAC_SECRET: process.env.IP_HMAC_SECRET,
       EMAIL_HMAC_SECRET: process.env.EMAIL_HMAC_SECRET,
       CRON_SECRET: process.env.CRON_SECRET,
+      HEALTH_CHECK_SECRET: process.env.HEALTH_CHECK_SECRET,
       AUDIT_SIGNING_PRIVATE_KEY_PEM: process.env.AUDIT_SIGNING_PRIVATE_KEY_PEM,
       AUDIT_SIGNING_PUBLIC_KEY_PEM: process.env.AUDIT_SIGNING_PUBLIC_KEY_PEM,
       AUDIT_VERIFY_PUBLIC_KEYS_JSON: process.env.AUDIT_VERIFY_PUBLIC_KEYS_JSON,

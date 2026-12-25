@@ -1,6 +1,13 @@
 "use client";
 
+import { useEffect } from "react";
 import "./globals.css";
+
+function readThemeCookie(): "light" | "dark" | null {
+  const match = /(?:^|;\s*)sd_theme=(light|dark)(?:;|$)/.exec(document.cookie);
+  const val = match?.[1];
+  return val === "light" || val === "dark" ? val : null;
+}
 
 export default function GlobalError({
   error,
@@ -9,6 +16,13 @@ export default function GlobalError({
   error?: Error & { digest?: string };
   reset: () => void;
 }) {
+  useEffect(() => {
+    const saved = readThemeCookie();
+    if (saved) {
+      document.documentElement.setAttribute("data-theme", saved);
+    }
+  }, []);
+
   const digest = error?.digest;
   return (
     <html lang="en">

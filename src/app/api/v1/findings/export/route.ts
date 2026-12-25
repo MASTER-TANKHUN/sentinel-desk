@@ -3,6 +3,9 @@ import { handleDomainRouteError } from "@/server/domain/authz";
 import { exportWorkspaceFindings } from "@/server/domain/findings";
 import { getDomainRouteDeps, requireV1Actor } from "@/server/domain/route-helpers";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
 export async function GET(request: NextRequest) {
   try {
     const ctx = await requireV1Actor(request, "findings:read");

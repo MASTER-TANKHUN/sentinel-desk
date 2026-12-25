@@ -14,6 +14,8 @@ import { hmacEmail, normalizeEmail, type RequestMeta } from "@/server/auth/helpe
 import {
   AuthError,
   assertStepUpFresh,
+  invalidateActiveAuthTokensInTx,
+  readActiveAuthTokensInTx,
   revokeAllUserSessions,
   type UserDocument,
   type VerifiedSession,
@@ -254,6 +256,8 @@ export async function updateAdminUserStatus(
       }
     }
 
+    const staleTokens = shouldBump ? await readActiveAuthTokensInTx(tx, deps.db, target) : null;
+
     const nextSv = shouldBump ? (target.sessionVersion ?? 1) + 1 : (target.sessionVersion ?? 1);
     const nextStatus =
       action === "suspend" ? "suspended" : action === "unsuspend" ? "active" : target.status;
@@ -263,11 +267,19 @@ export async function updateAdminUserStatus(
       sessionVersion: nextSv,
       updatedAt: nowIso,
     };
+    if (shouldBump) {
+      patch.activeResetTokenHash = null;
+      patch.activeChangeEmailTokenHash = null;
+      patch.activeMfaDisableTokenHash = null;
+    }
     if (action === "unsuspend") {
       patch.mfaFailedCount = 0;
       patch.mfaLockedUntil = null;
     }
 
+    if (staleTokens) {
+      invalidateActiveAuthTokensInTx(tx, staleTokens, nowIso);
+    }
     tx.update(targetRef, patch);
     if (
       shouldBump &&
@@ -396,10 +408,16 @@ export async function updateAdminUserRole(
       }
     }
 
+    const staleTokens = await readActiveAuthTokensInTx(tx, deps.db, target);
+
     const nextSv = (target.sessionVersion ?? 1) + 1;
+    invalidateActiveAuthTokensInTx(tx, staleTokens, nowIso);
     tx.update(targetRef, {
       role: nextRole,
       sessionVersion: nextSv,
+      activeResetTokenHash: null,
+      activeChangeEmailTokenHash: null,
+      activeMfaDisableTokenHash: null,
       updatedAt: nowIso,
     });
     if (idxSnap.exists && (idxSnap.data() as { uid?: string }).uid === target.uid) {

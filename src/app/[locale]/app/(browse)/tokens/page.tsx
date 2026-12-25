@@ -1,5 +1,8 @@
 import { getTranslations } from "next-intl/server";
 import { CreatePatForm, RevokePatButton } from "@/components/domain/PatManager";
+import { getAuthErrorMessages } from "@/lib/auth-messages";
+import { getStepUpBoxCopy } from "@/lib/step-up-copy";
+import { getUserProfile } from "@/server/account/profile";
 import { listApiTokens } from "@/server/domain/api-tokens";
 import { buildRscReadContext, requireWorkspacePageSession } from "@/server/domain/page-session";
 
@@ -12,10 +15,13 @@ export default async function ApiTokensPage({ params }: { params: Promise<{ loca
   );
   const ctx = buildRscReadContext(session);
 
-  const [t, tokens] = await Promise.all([
+  const [t, tokens, profile, errors] = await Promise.all([
     getTranslations({ locale, namespace: "tokens" }),
     listApiTokens(ctx),
+    getUserProfile(session.uid),
+    getAuthErrorMessages(locale),
   ]);
+  const stepUpCopy = await getStepUpBoxCopy(locale, errors);
   const nowMs = Date.now();
 
   return (
@@ -27,6 +33,9 @@ export default async function ApiTokensPage({ params }: { params: Promise<{ loca
 
       <CreatePatForm
         locale={locale}
+        hasTotp={Boolean(profile?.hasTotp)}
+        hasPasskey={(profile?.passkeyCount ?? 0) > 0}
+        stepUpCopy={stepUpCopy}
         copy={{
           createTitle: t("createTitle"),
           nameLabel: t("nameLabel"),

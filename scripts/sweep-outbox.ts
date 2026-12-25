@@ -1,7 +1,10 @@
-import "dotenv/config";
-import { sweepPendingOutbox } from "../src/server/mail/outbox";
+import dotenv from "dotenv";
+
+dotenv.config({ path: ".env.local" });
+dotenv.config();
 
 async function main() {
+  const { sweepPendingOutbox } = await import("../src/server/mail/outbox");
   const batchSize = Number.parseInt(process.argv[2] ?? "25", 10);
   const safeBatch =
     Number.isFinite(batchSize) && batchSize > 0 && batchSize <= 100 ? batchSize : 25;

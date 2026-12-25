@@ -64,9 +64,17 @@ export interface AuditOutboxDoc {
   ttlAt?: Timestamp;
 }
 
+export interface AuditCheckpointShardHead {
+  lastSeq: number;
+  lastHash: string;
+  lastCreatedAt?: string;
+  firstCreatedAt?: string;
+}
+
 export interface AuditCheckpointRecord {
   checkpointId: string;
-  shardHeads: Record<string, { lastSeq: number; lastHash: string }>;
+  checkpointVersion?: 2;
+  shardHeads: Record<string, AuditCheckpointShardHead>;
   rootHash: string;
   signature: string;
   keyVersion: string;
@@ -198,7 +206,12 @@ export async function appendAuditLog(
     db.runTransaction(async (tx) => {
       const headSnap = await tx.get(headRef);
       const headData = headSnap.exists
-        ? (headSnap.data() as { lastSeq?: number; lastHash?: string; lastCreatedAt?: string })
+        ? (headSnap.data() as {
+            lastSeq?: number;
+            lastHash?: string;
+            lastCreatedAt?: string;
+            firstCreatedAt?: string;
+          })
         : undefined;
 
       // Breaker #1 (M13): Enforce monotonic per-shard timestamps across sync/outbox races & clock skew
@@ -210,6 +223,7 @@ export async function appendAuditLog(
 
       const seq = (headData?.lastSeq ?? 0) + 1;
       const prevHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
+      const firstCreatedAt = headData?.firstCreatedAt ?? (seq === 1 ? createdAt : undefined);
       const entry = buildSignedAuditEntry({
         shard,
         seq,
@@ -229,6 +243,7 @@ export async function appendAuditLog(
         shard,
         lastSeq: seq,
         lastHash: entry.entryHash,
+        ...(firstCreatedAt ? { firstCreatedAt } : {}),
         lastCreatedAt: createdAt,
         updatedAt: createdAt,
       });
@@ -322,13 +337,14 @@ async function commitShardBatch(
     };
     const [headSnap, ...rowSnaps] = await tx.getAll(headRef, ...candidates.docs.map((d) => d.ref));
     const headData = headSnap?.data() as
-      | { lastSeq?: number; lastHash?: string; lastCreatedAt?: string }
+      | { lastSeq?: number; lastHash?: string; lastCreatedAt?: string; firstCreatedAt?: string }
       | undefined;
 
     let seq = headData?.lastSeq ?? 0;
     let lastHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
     const headCreatedMs = headData?.lastCreatedAt ? Date.parse(headData.lastCreatedAt) : 0;
     let lastCreatedMs = Number.isFinite(headCreatedMs) ? headCreatedMs : 0;
+    let firstCreatedAt = headData?.firstCreatedAt;
     const nowDate = now();
     const nowMs = nowDate.getTime();
     const nowIso = nowDate.toISOString();
@@ -385,6 +401,9 @@ async function commitShardBatch(
       seq = entry.seq;
       lastHash = entry.entryHash;
       lastCreatedMs = clampedMs;
+      if (!firstCreatedAt && seq === 1) {
+        firstCreatedAt = entry.createdAt;
+      }
       const expiresAtMs = clampedMs + AUDIT_RETENTION_DAYS * DAY_MS;
       tx.create(db.collection("audit_logs").doc(`s${shard}_${seq}`), {
         ...entry,
@@ -406,6 +425,7 @@ async function commitShardBatch(
         shard,
         lastSeq: seq,
         lastHash,
+        ...(firstCreatedAt ? { firstCreatedAt } : {}),
         lastCreatedAt: new Date(lastCreatedMs).toISOString(),
         updatedAt: nowIso,
       });
@@ -483,13 +503,17 @@ export async function drainAuditOutboxEntry(
 
 /** Cron fallback: empties every shard, 16 lanes in parallel, instead of a fixed number of rows per run. */
 export async function sweepPendingAuditOutbox(
-  deps: AuditLogDeps & { batchSize?: number } = {},
+  deps: AuditLogDeps & { batchSize?: number; maxDurationMs?: number } = {},
 ): Promise<{ committed: number; failed: number }> {
   const db = deps.db ?? getAdminDb();
   const batchSize = deps.batchSize ?? AUDIT_DRAIN_BATCH_SIZE;
   const signingKeyPem = deps.signingPrivateKeyPem ?? getServerEnv().AUDIT_SIGNING_PRIVATE_KEY_PEM;
   const now = deps.now ?? (() => new Date());
-  const deadline = performance.now() + AUDIT_SWEEP_BUDGET_MS;
+  const budgetMs =
+    deps.maxDurationMs && Number.isFinite(deps.maxDurationMs) && deps.maxDurationMs > 0
+      ? deps.maxDurationMs
+      : AUDIT_SWEEP_BUDGET_MS;
+  const deadline = performance.now() + budgetMs;
 
   let committed = 0;
   let failed = 0;
@@ -530,6 +554,9 @@ export async function sweepPendingAuditOutbox(
     .limit(batchSize)
     .get();
   for (const doc of leftovers.docs) {
+    if (performance.now() >= deadline) {
+      break;
+    }
     if (isValidShard((doc.data() as AuditOutboxDoc).shard)) {
       continue;
     }
@@ -562,7 +589,7 @@ export async function createSignedAuditCheckpoint(
   const nowDate = (deps.now ?? (() => new Date()))();
   const createdAt = nowDate.toISOString();
 
-  const shardHeads: Record<string, { lastSeq: number; lastHash: string }> = {};
+  const shardHeads: Record<string, AuditCheckpointShardHead> = {};
   const snaps = await Promise.all(
     Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) =>
       db.collection("audit_heads").doc(`shard_${shard}`).get(),
@@ -572,23 +599,32 @@ export async function createSignedAuditCheckpoint(
   for (let shard = 0; shard < AUDIT_SHARD_COUNT; shard++) {
     const snap = snaps.at(shard);
     const data = snap?.exists
-      ? (snap.data() as { lastSeq?: number; lastHash?: string })
+      ? (snap.data() as {
+          lastSeq?: number;
+          lastHash?: string;
+          lastCreatedAt?: string;
+          firstCreatedAt?: string;
+        })
       : undefined;
     shardHeads[`shard_${shard}`] = {
       lastSeq: data?.lastSeq ?? 0,
       lastHash: data?.lastHash ?? AUDIT_GENESIS_HASH,
+      ...(data?.lastCreatedAt ? { lastCreatedAt: data.lastCreatedAt } : {}),
+      ...(data?.firstCreatedAt ? { firstCreatedAt: data.firstCreatedAt } : {}),
     };
   }
 
+  // RT1-03: v2 checkpoint binds `createdAt` + per-shard entry timestamps into the ECDSA-signed rootHash
   const rootHash = crypto
     .createHash("sha256")
-    .update(canonicalJson(shardHeads), "utf8")
+    .update(canonicalJson({ checkpointVersion: 2, createdAt, shardHeads }), "utf8")
     .digest("hex");
   const { signature, keyVersion } = signAuditHash(rootHash, signingKeyPem, "checkpoint");
   const checkpointId = `cp_${nowDate.getTime()}_${crypto.randomBytes(6).toString("hex")}`;
 
   const record: AuditCheckpointRecord = {
     checkpointId,
+    checkpointVersion: 2,
     shardHeads,
     rootHash,
     signature,
@@ -629,10 +665,15 @@ function isValidSignedCheckpoint(
   if (!cp || typeof cp !== "object" || !cp.shardHeads) {
     return false;
   }
-  const expectedRoot = crypto
-    .createHash("sha256")
-    .update(canonicalJson(cp.shardHeads), "utf8")
-    .digest("hex");
+  const canonicalPayload =
+    cp.checkpointVersion === 2
+      ? canonicalJson({
+          checkpointVersion: 2,
+          createdAt: cp.createdAt,
+          shardHeads: cp.shardHeads,
+        })
+      : canonicalJson(cp.shardHeads);
+  const expectedRoot = crypto.createHash("sha256").update(canonicalPayload, "utf8").digest("hex");
   return (
     expectedRoot === cp.rootHash &&
     verifyAuditHashSignature(cp.rootHash, cp.signature, cp.keyVersion, keyRing, "checkpoint")
@@ -833,10 +874,13 @@ export async function verifyAllAuditShards(
     const headHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
     const shardKey = `shard_${shard}`;
 
-    // OPUS-03 / M9d / DG-H1: Retain EVERY verified checkpoint attestation for this shard + pick highest lastSeq
+    // OPUS-03 / M9d / DG-H1 / RT1-03: Retain EVERY verified checkpoint attestation + non-TTL-expired floor
     const attestedHashes = new Map<number, string>();
-    let latestCpHead: { lastSeq: number; lastHash: string } | null = null;
+    let latestCpHead: AuditCheckpointShardHead | null = null;
+    let earliestNonExpiredSeq: number | null = null;
     let conflictingCheckpoints = false;
+    const retentionMs = AUDIT_RETENTION_DAYS * DAY_MS;
+
     for (const cp of verifiedCheckpoints) {
       const candidate = cp.shardHeads[shardKey];
       if (candidate && candidate.lastSeq > 0) {
@@ -848,6 +892,20 @@ export async function verifyAllAuditShards(
         attestedHashes.set(candidate.lastSeq, candidate.lastHash);
         if (!latestCpHead || candidate.lastSeq > latestCpHead.lastSeq) {
           latestCpHead = candidate;
+        }
+        const firstMs = candidate.firstCreatedAt
+          ? Date.parse(candidate.firstCreatedAt)
+          : Number.NaN;
+        if (Number.isFinite(firstMs) && firstMs + retentionMs > nowMs) {
+          earliestNonExpiredSeq = 1;
+        } else {
+          const lastMs = candidate.lastCreatedAt ? Date.parse(candidate.lastCreatedAt) : Number.NaN;
+          if (Number.isFinite(lastMs) && lastMs + retentionMs > nowMs) {
+            earliestNonExpiredSeq =
+              earliestNonExpiredSeq === null
+                ? candidate.lastSeq
+                : Math.min(earliestNonExpiredSeq, candidate.lastSeq);
+          }
         }
       }
     }
@@ -883,6 +941,7 @@ export async function verifyAllAuditShards(
     const cpHash = latestCpHead?.lastHash ?? AUDIT_GENESIS_HASH;
 
     let lastLogDoc: FirebaseFirestore.QueryDocumentSnapshot | undefined;
+    let firstPreEntry: SignedAuditEntry | null = null;
     let lastPreEntry: SignedAuditEntry | null = null;
     let postExpectedSeq = cpSeq + 1;
     let postAnchorPrevHash = cpHash;
@@ -950,6 +1009,9 @@ export async function verifyAllAuditShards(
           shardFailed = true;
           break;
         }
+        if (!firstPreEntry) {
+          firstPreEntry = entry;
+        }
         lastPreEntry = entry;
         shardChecked += 1;
       }
@@ -991,6 +1053,36 @@ export async function verifyAllAuditShards(
     }
 
     if (shardFailed) {
+      continue;
+    }
+
+    // RT1-03: Signed checkpoint timestamp proves `cpSeq` cannot legally be TTL-expired yet -> fail closed on mass erasure
+    const latestCpLastMs = latestCpHead?.lastCreatedAt
+      ? Date.parse(latestCpHead.lastCreatedAt)
+      : Number.NaN;
+    const cpTailMustSurvive =
+      cpSeq > 0 && Number.isFinite(latestCpLastMs) && latestCpLastMs + retentionMs > nowMs;
+
+    if (cpTailMustSurvive && (!lastPreEntry || lastPreEntry.seq < cpSeq)) {
+      failedShards.push({
+        shard,
+        failedIndex: Math.max(0, shardChecked - 1),
+        reason: "MISSING_CHECKPOINT_ENTRY",
+      });
+      continue;
+    }
+
+    // RT1-03: Signed `firstCreatedAt` / earlier checkpoint proves pre-checkpoint prefix cannot be TTL-pruned yet
+    if (
+      cpSeq > 0 &&
+      earliestNonExpiredSeq !== null &&
+      (!firstPreEntry || firstPreEntry.seq > earliestNonExpiredSeq)
+    ) {
+      failedShards.push({
+        shard,
+        failedIndex: 0,
+        reason: "PRE_CHECKPOINT_PREFIX_WIPED",
+      });
       continue;
     }
 

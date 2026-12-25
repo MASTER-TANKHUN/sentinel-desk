@@ -20,11 +20,14 @@
     "test:integration": "firebase emulators:exec --only firestore \"vitest run --config vitest.integration.config.ts\"",
     "test:rules": "firebase emulators:exec --only firestore,storage \"vitest run --config vitest.rules.config.ts\"",
     "test:mutation": "stryker run",
-    "test:e2e": "playwright test",
+    "test:e2e:core": "playwright test tests/e2e/headers-csp.spec.ts tests/e2e/auth-concurrency-passkey.spec.ts tests/e2e/domain-core-security.spec.ts tests/e2e/phase4-account-admin.spec.ts tests/e2e/phase5-public-seo-a11y.spec.ts",
+    "test:e2e:redteam": "playwright test tests/e2e/phase6-redteam-pentest.spec.ts",
+    "test:e2e": "pnpm test:e2e:core && pnpm test:e2e:redteam",
     "scan:bundle": "tsx scripts/scan-client-bundle.ts",
     "gen:secrets": "tsx scripts/generate-secrets.ts",
     "gen:audit-keys": "tsx scripts/generate-audit-keys.ts",
-    "outbox:sweep": "tsx scripts/sweep-outbox.ts",
+    "outbox:sweep": "tsx --conditions=react-server scripts/sweep-outbox.ts",
+    "seed:local": "tsx --conditions=react-server scripts/seed-local.ts",
     "emulators": "firebase emulators:start --only firestore"
   },
   "dependencies": {

@@ -135,6 +135,7 @@ export function extractRequestMeta(
     trustProxyMode?: TrustProxyMode;
     trustedProxies?: readonly string[];
     socketIp?: string;
+    rejectFallbackToSocket?: boolean;
     ipHmacSecretHex?: string;
     uaKey?: Buffer;
   },
@@ -152,6 +153,7 @@ export function extractRequestMeta(
     mode,
     trustedProxies,
     socketIp: config?.socketIp,
+    rejectFallbackToSocket: config?.rejectFallbackToSocket,
   });
   const ip64 = normalizeIpForRateLimit(clientIp);
   const ipHmacSecret = config?.ipHmacSecretHex ?? env?.IP_HMAC_SECRET ?? "";

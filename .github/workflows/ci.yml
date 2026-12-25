@@ -100,7 +100,7 @@ jobs:
           cat >> .env.local << 'EOF'
           NODE_ENV=production
           LOCAL_PENTEST_MODE=true
-          APP_BASE_URL=http://127.0.0.1:3000
+          APP_BASE_URL=http://localhost:3000
           WEBAUTHN_RP_ID=localhost
           WEBAUTHN_RP_NAME=SentinelDesk
           FIREBASE_PROJECT_ID=sentineldesk-local
@@ -116,5 +116,5 @@ jobs:
       - name: Build production app
         run: pnpm build
 
-      - name: Playwright E2E + Axe WCAG AA against Real Firestore Emulator
-        run: pnpm exec firebase emulators:exec --only firestore "pnpm test:e2e"
+      - name: Playwright E2E, Outbox Sweep CLI Smoke & Axe WCAG AA against Real Firestore Emulator
+        run: pnpm exec firebase emulators:exec --only firestore "pnpm outbox:sweep && pnpm test:e2e"

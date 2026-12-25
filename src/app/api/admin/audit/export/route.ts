@@ -4,6 +4,9 @@ import { handleAdminRouteError, requireAdminApiActor } from "@/server/admin/guar
 import { getRouteAuthDeps } from "@/server/auth/route-guard";
 import { AUDIT_SHARD_COUNT } from "@/server/security/audit-signer";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
 const SAFE_EVENT_TYPE_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const SAFE_UID_RE = /^[A-Za-z0-9_-]{3,128}$/;
 

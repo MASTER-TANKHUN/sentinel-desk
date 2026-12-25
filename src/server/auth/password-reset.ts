@@ -23,7 +23,12 @@ import {
   type RequestMeta,
 } from "./helpers";
 import { computeSourceThrottleKey } from "./login";
-import { revokeAllUserSessions, type UserDocument } from "./session";
+import {
+  invalidateActiveAuthTokensInTx,
+  readActiveAuthTokensInTx,
+  revokeAllUserSessions,
+  type UserDocument,
+} from "./session";
 import { type AuthServiceDeps, drainOrScheduleAuditOutbox, resolveAuthDeps } from "./types";
 
 const RESET_TOKEN_TTL_MS = 30 * 60_000;
@@ -255,61 +260,80 @@ export async function confirmPasswordReset(
   }
 
   const tokenHash = hashTokenSha256(trimmedToken);
+
+  // RT1-02: Per-token rate limit prevents distributed-IP bursts against a single reset token
+  const tokenRl = await deps.rateLimiter.consume(
+    "resetPasswordToken",
+    tokenHash,
+    ROUTE_RATE_LIMITS.resetPasswordToken,
+  );
+  if (!tokenRl.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      code: "RATE_LIMITED",
+      retryAfterSeconds: tokenRl.retryAfterSeconds,
+    };
+  }
+
   const nowMs = deps.now();
-
   const tokenRef = deps.db.collection("auth_tokens").doc(tokenHash);
-  const tokenSnap = await tokenRef.get();
-  if (!tokenSnap.exists) {
-    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
-  }
-  const tokenData = tokenSnap.data() as ResetTokenDoc;
-  const expiresMs = Date.parse(tokenData.expiresAt);
-  if (
-    tokenData.purpose !== "reset_password" ||
-    tokenData.usedAt !== null ||
-    tokenData.invalidatedAt !== null ||
-    (tokenData.attempts ?? 0) >= RESET_TOKEN_MAX_ATTEMPTS ||
-    !Number.isFinite(expiresMs) ||
-    expiresMs <= nowMs
-  ) {
-    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
-  }
 
-  const userRef = deps.db.collection("users").doc(tokenData.uid);
-  const userSnap = await userRef.get();
-  if (!userSnap.exists) {
-    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
-  }
-  const user = userSnap.data() as UserDocument;
-  if (
-    user.status !== "active" ||
-    user.activeResetTokenHash === null ||
-    (user.activeResetTokenHash !== undefined && user.activeResetTokenHash !== tokenHash) ||
-    (tokenData.sessionVersion !== undefined && tokenData.sessionVersion !== user.sessionVersion)
-  ) {
-    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
-  }
+  // RT1-02: Atomically reserve an attempt slot BEFORE running 5x Argon2id history checks & Cloud KMS wrap
+  const reserved = await deps.db.runTransaction(async (tx) => {
+    const tokenSnap = await tx.get(tokenRef);
+    if (!tokenSnap.exists) {
+      return null;
+    }
+    const tokenData = tokenSnap.data() as ResetTokenDoc;
+    const expiresMs = Date.parse(tokenData.expiresAt);
+    if (
+      tokenData.purpose !== "reset_password" ||
+      tokenData.usedAt !== null ||
+      tokenData.invalidatedAt !== null ||
+      (tokenData.attempts ?? 0) >= RESET_TOKEN_MAX_ATTEMPTS ||
+      !Number.isFinite(expiresMs) ||
+      expiresMs <= nowMs
+    ) {
+      return null;
+    }
 
-  const recordResetAttemptFailure = async (): Promise<boolean> => {
-    return deps.db.runTransaction(async (tx) => {
+    const userRef = deps.db.collection("users").doc(tokenData.uid);
+    const userSnap = await tx.get(userRef);
+    if (!userSnap.exists) {
+      return null;
+    }
+    const user = userSnap.data() as UserDocument;
+    if (
+      user.status !== "active" ||
+      user.activeResetTokenHash === null ||
+      (user.activeResetTokenHash !== undefined && user.activeResetTokenHash !== tokenHash) ||
+      (tokenData.sessionVersion !== undefined && tokenData.sessionVersion !== user.sessionVersion)
+    ) {
+      return null;
+    }
+
+    const nextAttempts = (tokenData.attempts ?? 0) + 1;
+    tx.update(tokenRef, { attempts: nextAttempts });
+    return { user, userRef, nextAttempts };
+  });
+
+  if (!reserved) {
+    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
+  }
+  const { user, userRef, nextAttempts } = reserved;
+
+  const finalizeExhaustedOnFailure = async (): Promise<void> => {
+    if (nextAttempts < RESET_TOKEN_MAX_ATTEMPTS) {
+      return;
+    }
+    await deps.db.runTransaction(async (tx) => {
       const freshSnap = await tx.get(tokenRef);
-      if (!freshSnap.exists) return true;
+      if (!freshSnap.exists) return;
       const fresh = freshSnap.data() as ResetTokenDoc;
-      if (
-        fresh.usedAt !== null ||
-        fresh.invalidatedAt !== null ||
-        (fresh.attempts ?? 0) >= RESET_TOKEN_MAX_ATTEMPTS
-      ) {
-        return true;
+      if (fresh.usedAt === null && fresh.invalidatedAt === null) {
+        tx.update(tokenRef, { invalidatedAt: new Date(deps.now()).toISOString() });
       }
-      const nextAttempts = (fresh.attempts ?? 0) + 1;
-      tx.update(tokenRef, {
-        attempts: nextAttempts,
-        ...(nextAttempts >= RESET_TOKEN_MAX_ATTEMPTS
-          ? { invalidatedAt: new Date(deps.now()).toISOString() }
-          : {}),
-      });
-      return false;
     });
   };
 
@@ -318,10 +342,8 @@ export async function confirmPasswordReset(
     displayName: user.displayName,
   });
   if (!pwPolicy.valid) {
-    const exhausted = await recordResetAttemptFailure();
-    return exhausted
-      ? { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" }
-      : { ok: false, status: 400, code: "WEAK_PASSWORD", reasons: pwPolicy.reasons };
+    await finalizeExhaustedOnFailure();
+    return { ok: false, status: 400, code: "WEAK_PASSWORD", reasons: pwPolicy.reasons };
   }
 
   // Check 5-Password History (current + up to 4 historical hashes)
@@ -331,10 +353,8 @@ export async function confirmPasswordReset(
 
   for (const oldHash of historyToCheck) {
     if (await verifyPassword(oldHash, input.newPassword)) {
-      const exhausted = await recordResetAttemptFailure();
-      return exhausted
-        ? { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" }
-        : { ok: false, status: 400, code: "PASSWORD_REUSED" };
+      await finalizeExhaustedOnFailure();
+      return { ok: false, status: 400, code: "PASSWORD_REUSED" };
     }
   }
 
@@ -371,7 +391,7 @@ export async function confirmPasswordReset(
       freshToken.purpose !== "reset_password" ||
       freshToken.usedAt !== null ||
       freshToken.invalidatedAt !== null ||
-      (freshToken.attempts ?? 0) >= RESET_TOKEN_MAX_ATTEMPTS ||
+      (freshToken.attempts ?? 0) > RESET_TOKEN_MAX_ATTEMPTS ||
       !Number.isFinite(freshExp) ||
       freshExp <= commitMs
     ) {
@@ -392,11 +412,15 @@ export async function confirmPasswordReset(
       return null;
     }
 
+    // RT1-01: Also read & atomically invalidate any pending change_email / mfa_disable tokens
+    const staleTokens = await readActiveAuthTokensInTx(tx, deps.db, freshUser, tokenHash);
+
     const nextHistory = Array.from(
       new Set([newPasswordHash, freshUser.passwordHash, ...(freshUser.passwordHistory ?? [])]),
     ).slice(0, PASSWORD_HISTORY_LIMIT);
 
     const nextSessionVersion = (freshUser.sessionVersion ?? 1) + 1;
+    invalidateActiveAuthTokensInTx(tx, staleTokens, commitIso);
     tx.update(tokenRef, { usedAt: commitIso });
     // X-03 / M10b: Completing password reset proves mailbox control -> mark account emailVerified
     tx.update(userRef, {
@@ -405,6 +429,8 @@ export async function confirmPasswordReset(
       emailVerified: true,
       sessionVersion: nextSessionVersion,
       activeResetTokenHash: null,
+      activeChangeEmailTokenHash: null,
+      activeMfaDisableTokenHash: null,
       updatedAt: commitIso,
     });
     if (
