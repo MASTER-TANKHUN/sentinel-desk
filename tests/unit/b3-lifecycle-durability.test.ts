@@ -305,28 +305,46 @@ describe("Batch B3 — Data Lifecycle & Durability (M9)", () => {
     const { db } = h;
 
     const expiredId = await db.runTransaction((tx) =>
-      enqueueEmailInTransaction(tx, db, h.kms, {
-        toEmail: "expired@sentineldesk.local",
-        template: "reset_password",
-        locale: "en",
-        payload: { resetUrl: "https://sentineldesk.example/en/auth/reset-password#token=exp" },
-      }),
+      enqueueEmailInTransaction(
+        tx,
+        db,
+        h.kms,
+        {
+          toEmail: "expired@sentineldesk.local",
+          template: "reset_password",
+          locale: "en",
+          payload: { resetUrl: "https://sentineldesk.example/en/auth/reset-password#token=exp" },
+        },
+        h.now(),
+      ),
     );
     const liveId = await db.runTransaction((tx) =>
-      enqueueEmailInTransaction(tx, db, h.kms, {
-        toEmail: "live@sentineldesk.local",
-        template: "reset_password",
-        locale: "en",
-        payload: { resetUrl: "https://sentineldesk.example/en/auth/reset-password#token=live" },
-      }),
+      enqueueEmailInTransaction(
+        tx,
+        db,
+        h.kms,
+        {
+          toEmail: "live@sentineldesk.local",
+          template: "reset_password",
+          locale: "en",
+          payload: { resetUrl: "https://sentineldesk.example/en/auth/reset-password#token=live" },
+        },
+        h.now(),
+      ),
     );
     const deadId = await db.runTransaction((tx) =>
-      enqueueEmailInTransaction(tx, db, h.kms, {
-        toEmail: "dead@sentineldesk.local",
-        template: "reset_password",
-        locale: "en",
-        payload: { resetUrl: "https://sentineldesk.example/en/auth/reset-password#token=dead" },
-      }),
+      enqueueEmailInTransaction(
+        tx,
+        db,
+        h.kms,
+        {
+          toEmail: "dead@sentineldesk.local",
+          template: "reset_password",
+          locale: "en",
+          payload: { resetUrl: "https://sentineldesk.example/en/auth/reset-password#token=dead" },
+        },
+        h.now(),
+      ),
     );
 
     await db
@@ -336,6 +354,7 @@ describe("Batch B3 — Data Lifecycle & Durability (M9)", () => {
         status: "sending",
         attempts: 1,
         leaseUntil: new Date(h.now() - 10_000).toISOString(),
+        nextAttemptAt: new Date(h.now() - 10_000).toISOString(),
       });
     await db
       .collection("email_outbox")
@@ -344,6 +363,7 @@ describe("Batch B3 — Data Lifecycle & Durability (M9)", () => {
         status: "sending",
         attempts: 1,
         leaseUntil: new Date(h.now() + 60_000).toISOString(),
+        nextAttemptAt: new Date(h.now() + 60_000).toISOString(),
       });
 
     const sent: string[] = [];
@@ -366,11 +386,12 @@ describe("Batch B3 — Data Lifecycle & Durability (M9)", () => {
     expect(sent).toEqual([expiredId]);
 
     // Exhaust deadId to dead_letter -> payloadEnc MUST be scrubbed to null and ttlAt refreshed
-    for (let i = 0; i < 5; i++) {
+    const failedAt = h.now();
+    for (const elapsedMs of [0, 31 * 60_000]) {
       await dispatchOutboxEntry(deadId, {
         db,
         kms: h.kms,
-        now: h.deps.now,
+        now: () => failedAt + elapsedMs,
         fromEmail: "security@sentineldesk.example",
         transport: {
           send: async () => {

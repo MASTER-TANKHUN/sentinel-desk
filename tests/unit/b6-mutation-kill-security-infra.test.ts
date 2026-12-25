@@ -921,7 +921,7 @@ describe("B6.2 Widened Stryker Kill Suite — Security, Proxy, Mail, Cron, Helpe
         dispatchOutboxEntry("mail_any", { db, kms, fromEmail: "s@b.test" }),
       ).rejects.toThrow(/RESEND_API_KEY/);
 
-      // payloadEnc === null on pending doc -> dead_letter; leaseUntil + 60_000 verified; fail at attempt 4 -> failed, attempt 5 -> dead_letter with 30d ttlAt
+      // payloadEnc === null on pending doc -> dead_letter (and stored as such); leaseUntil + 60_000 verified
       let nowMs = Date.UTC(2026, 11, 8, 12, 0, 0);
       const p1 = await prepareEncryptedEmail(kms, {
         toEmail: "null@b.test",
@@ -943,7 +943,7 @@ describe("B6.2 Widened Stryker Kill Suite — Security, Proxy, Mail, Cron, Helpe
         }),
       ).toEqual({ status: "dead_letter" });
 
-      // Attempt 4 fails -> status "failed", Attempt 5 fails -> status "dead_letter" with ttlAt === failNowMs + 30d
+      // Inside the 72 h window a failure stays "failed"; when the next try would miss it -> "dead_letter", ttlAt === failNowMs + 30d
       const p2 = await prepareEncryptedEmail(kms, {
         toEmail: "retry@b.test",
         template: "mfa_changed_alert",
@@ -971,7 +971,7 @@ describe("B6.2 Widened Stryker Kill Suite — Security, Proxy, Mail, Cron, Helpe
       expect(res4).toEqual({ status: "failed" });
       expect(fake.store.get("email_outbox")?.get(idRetry)?.status).toBe("failed");
 
-      nowMs += 1_000;
+      nowMs += 72 * 60 * 60_000 - 1_000;
       const res5 = await dispatchOutboxEntry(idRetry, {
         db,
         kms,
@@ -1032,7 +1032,10 @@ describe("B6.2 Widened Stryker Kill Suite — Security, Proxy, Mail, Cron, Helpe
       const idNewer = await db.runTransaction(async (tx) =>
         enqueuePreparedEmailInTransaction(tx, db, pNewer, nowMs),
       );
-      await db.collection("email_outbox").doc(idOlder).update({ attempts: 5 });
+      await db
+        .collection("email_outbox")
+        .doc(idOlder)
+        .update({ createdAt: new Date(nowMs - 73 * 60 * 60_000).toISOString() });
       const sentOrder: string[] = [];
       const sweep = await sweepPendingOutbox({
         db,
@@ -1045,7 +1048,7 @@ describe("B6.2 Widened Stryker Kill Suite — Security, Proxy, Mail, Cron, Helpe
           },
         },
       });
-      expect(sweep).toEqual({ dispatched: 1, failed: 2 });
+      expect(sweep).toEqual({ dispatched: 1, failed: 1 });
       expect(sentOrder).toEqual([idNewer]);
     });
   });

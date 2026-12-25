@@ -725,12 +725,15 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
         throw new Error("provider down");
       },
     };
-    for (let i = 0; i < 5; i++) {
+    // A verify link is worth retrying for its full 24 h, then the row is closed
+    const startedAt = Date.now();
+    for (const elapsedMs of [0, 60_000, 25 * 60 * 60_000]) {
       await dispatchOutboxEntry(failId, {
         db: h.deps.db,
         kms: h.kms,
         transport: failingTransport,
         fromEmail: "security@sentineldesk.local",
+        now: () => startedAt + elapsedMs,
       });
     }
 

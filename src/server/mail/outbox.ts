@@ -216,6 +216,7 @@ export function enqueuePreparedEmailInTransaction(
     status: "pending",
     leaseUntil: null,
     attempts: 0,
+    nextAttemptAt: new Date(nowMs).toISOString(),
     createdAt: new Date(nowMs).toISOString(),
     ttlAt: ttlAtFromMs(nowMs + OUTBOX_RETENTION_MS),
   });
@@ -241,12 +242,29 @@ interface OutboxDoc {
   status: "pending" | "sending" | "sent" | "failed" | "dead_letter";
   leaseUntil?: string | null;
   attempts: number;
+  /** When this row is due: enqueue time, end of the lease while "sending", or the end of the backoff. */
+  nextAttemptAt: string;
   createdAt: string;
   sentAt?: string;
 }
 
-const MAX_OUTBOX_ATTEMPTS = 5;
-const OUTBOX_LEASE_MS = 60_000;
+const MINUTE_MS = 60_000;
+const OUTBOX_LEASE_MS = MINUTE_MS;
+const OUTBOX_MAX_BACKOFF_MS = 6 * 60 * MINUTE_MS;
+const OUTBOX_SWEEP_BUDGET_MS = 45_000;
+
+/** Retry for as long as the message is still useful to its reader, however long the provider is down. */
+export const OUTBOX_RETRY_WINDOW_MS: Record<AuthEmailTemplate, number> = {
+  reset_password: 30 * MINUTE_MS, // link lifetime
+  verify_email: 24 * 60 * MINUTE_MS, // link lifetime
+  password_changed_alert: 72 * 60 * MINUTE_MS,
+  mfa_changed_alert: 72 * 60 * MINUTE_MS,
+  mfa_locked_alert: 72 * 60 * MINUTE_MS,
+};
+
+function outboxBackoffMs(attempts: number): number {
+  return Math.min(OUTBOX_MAX_BACKOFF_MS, MINUTE_MS * 2 ** Math.max(0, attempts - 1));
+}
 
 function getDefaultTransport(): MailTransport {
   const env = getServerEnv();
@@ -296,7 +314,7 @@ export async function dispatchOutboxEntry(
     if (data.status === "sent") {
       return { kind: "already_sent" };
     }
-    if (data.status === "dead_letter" || !data.payloadEnc) {
+    if (data.status === "dead_letter") {
       return { kind: "dead_letter" };
     }
     if (data.status === "sending" && data.leaseUntil) {
@@ -305,7 +323,10 @@ export async function dispatchOutboxEntry(
         return { kind: "in_progress" };
       }
     }
-    if ((data.attempts ?? 0) >= MAX_OUTBOX_ATTEMPTS) {
+    if (
+      !data.payloadEnc ||
+      nowMs >= Date.parse(data.createdAt) + OUTBOX_RETRY_WINDOW_MS[data.template]
+    ) {
       tx.update(docRef, {
         status: "dead_letter",
         leaseUntil: null,
@@ -319,6 +340,7 @@ export async function dispatchOutboxEntry(
     tx.update(docRef, {
       status: "sending",
       leaseUntil: leaseUntilIso,
+      nextAttemptAt: leaseUntilIso,
       attempts: attemptNumber,
     });
     return { kind: "claimed", doc: data, attemptNumber };
@@ -366,11 +388,13 @@ export async function dispatchOutboxEntry(
     });
     return { status: "sent" };
   } catch (err) {
-    const isTerminal = claim.attemptNumber >= MAX_OUTBOX_ATTEMPTS;
     const failNowMs = (deps.now ?? (() => Date.now()))();
+    const nextAttemptMs = failNowMs + outboxBackoffMs(claim.attemptNumber);
+    const isTerminal =
+      nextAttemptMs >= Date.parse(data.createdAt) + OUTBOX_RETRY_WINDOW_MS[data.template];
     getSecurityLogger().error(
-      { err, outboxId, attempts: claim.attemptNumber, terminal: isTerminal },
-      "outbox dispatch failed",
+      { err, outboxId, template: data.template, attempts: claim.attemptNumber },
+      isTerminal ? "outbox_dead_letter" : "outbox_dispatch_failed",
     );
     // DG-Low-4: Guard late-worker failure update inside a transaction so an expired-lease worker
     // never reverts a row already delivered by another worker back from "sent" to "failed".
@@ -388,6 +412,7 @@ export async function dispatchOutboxEntry(
         tx.update(docRef, {
           status: nextStatus,
           leaseUntil: null,
+          nextAttemptAt: new Date(nextAttemptMs).toISOString(),
           ...(isTerminal
             ? { payloadEnc: null, ttlAt: ttlAtFromMs(failNowMs + OUTBOX_RETENTION_MS) }
             : {}),
@@ -404,25 +429,36 @@ export async function sweepPendingOutbox(
 ): Promise<{ dispatched: number; failed: number }> {
   const db = deps.db ?? getAdminDb();
   const batchSize = deps.batchSize ?? 25;
-
-  // OPUS-02 / M9: Include "sending" so rows stranded by a crashed worker after lease expiry are recovered;
-  // dispatchOutboxEntry's transactional lease check skips still-active leases safely.
-  const snap = await db
-    .collection("email_outbox")
-    .where("status", "in", ["pending", "failed", "sending"])
-    .orderBy("createdAt", "asc")
-    .limit(batchSize)
-    .get();
+  const now = deps.now ?? (() => Date.now());
+  const deadline = performance.now() + OUTBOX_SWEEP_BUDGET_MS;
 
   let dispatched = 0;
   let failed = 0;
 
-  for (const doc of snap.docs) {
-    const res = await dispatchOutboxEntry(doc.id, deps);
-    if (res.status === "sent") {
-      dispatched += 1;
-    } else if (res.status === "failed" || res.status === "dead_letter") {
-      failed += 1;
+  while (performance.now() < deadline) {
+    // OPUS-02 / M9: "sending" rows become due when their lease ends, so a crashed worker never strands one.
+    // Matches firestore.indexes.json: email_outbox(status ASC, nextAttemptAt ASC)
+    const snap = await db
+      .collection("email_outbox")
+      .where("status", "in", ["pending", "failed", "sending"])
+      .where("nextAttemptAt", "<=", new Date(now()).toISOString())
+      .orderBy("nextAttemptAt", "asc")
+      .limit(batchSize)
+      .get();
+
+    for (const doc of snap.docs) {
+      if (performance.now() >= deadline) {
+        break;
+      }
+      const res = await dispatchOutboxEntry(doc.id, deps);
+      if (res.status === "sent") {
+        dispatched += 1;
+      } else if (res.status === "failed" || res.status === "dead_letter") {
+        failed += 1;
+      }
+    }
+    if (snap.docs.length < batchSize) {
+      break;
     }
   }
 

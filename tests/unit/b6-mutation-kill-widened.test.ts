@@ -373,7 +373,7 @@ describe("B6.1 Widened Stryker Mutation Kill Suite (proxy, env, password-policy,
         }),
       ).toEqual({ status: "sent" });
 
-      // Pre-exhausted attempts >= 5 -> transitions directly to dead_letter with 30d ttlAt
+      // Past its retry window -> transitions directly to dead_letter with 30d ttlAt
       const deadPrep = await prepareEncryptedEmail(kms, {
         toEmail: "dead@sentineldesk.local",
         template: "mfa_changed_alert",
@@ -383,7 +383,10 @@ describe("B6.1 Widened Stryker Mutation Kill Suite (proxy, env, password-policy,
       const deadId = await db.runTransaction(async (tx) =>
         enqueuePreparedEmailInTransaction(tx, db, deadPrep, nowMs),
       );
-      await db.collection("email_outbox").doc(deadId).update({ attempts: 5 });
+      await db
+        .collection("email_outbox")
+        .doc(deadId)
+        .update({ createdAt: new Date(nowMs - 73 * 60 * 60_000).toISOString() });
       expect(
         await dispatchOutboxEntry(deadId, {
           db,
