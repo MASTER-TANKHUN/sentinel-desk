@@ -947,6 +947,7 @@ describe("B6.1 Widened Stryker Mutation Kill Suite (proxy, env, password-policy,
         remaining: 0,
         resetAtMs: nowMs + 5_000,
         retryAfterSeconds: 5,
+        unavailable: true,
       });
       await up.consume("b", "k", { limit: 10, windowMs: 60_000 });
       await up.consume("b", "k", { limit: 5, windowMs: 60_000 });

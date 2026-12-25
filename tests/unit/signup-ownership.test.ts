@@ -115,6 +115,15 @@ describe("Signup ownership: the mailbox link never activates a password the owne
     expect(await h.login(OWNER_PW)).toMatchObject({ ok: true });
   });
 
+  it("does not let a repeated signup replace a suspended pending account", async () => {
+    const h = setup();
+    await h.signup(ATTACKER_PW, "198.51.100.66");
+    const [uid, user] = [...(h.fake.store.get("users")?.entries() ?? [])][0] ?? [];
+    h.fake.store.get("users")?.set(String(uid), { ...user, status: "suspended" });
+    expect(await h.signup(OWNER_PW, "203.0.113.5")).toMatchObject({ ok: true, outboxId: null });
+    expect(h.fake.store.get("users")?.size).toBe(1);
+  });
+
   it("caps verification mail per mailbox without changing the public answer", async () => {
     const h = setup();
     const results = [];

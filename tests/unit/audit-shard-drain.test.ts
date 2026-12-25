@@ -87,6 +87,27 @@ describe("Audit shard drain", () => {
     expect((await h.verify()).valid).toBe(true);
   });
 
+  it("never runs a query inside the head transaction, so enqueuing requests are not locked out", async () => {
+    const h = setup();
+    const ids = await h.enqueue(h.deps.db, 3);
+    const original = h.fake.runTransaction.bind(h.fake);
+    vi.spyOn(h.fake, "runTransaction").mockImplementation(((
+      fn: (tx: Record<string, (...args: never[]) => unknown>) => Promise<unknown>,
+    ) =>
+      original((tx) => {
+        const real = tx as Record<string, (...args: never[]) => unknown>;
+        return fn({
+          ...real,
+          get: ((target: { id?: string }) => {
+            if (!target.id) throw new Error("query inside transaction");
+            return real.get?.(target as never);
+          }) as never,
+        });
+      })) as never);
+    await drainAuditOutboxEntry(String(ids[2]), h.deps);
+    expect(h.pending()).toHaveLength(0);
+  });
+
   it("empties the whole backlog in one cron run instead of 50 rows", async () => {
     const h = setup();
     await h.enqueue(h.deps.db, 240);

@@ -180,6 +180,10 @@ describe("One API budget per user", () => {
       await expect(attempt).rejects.toMatchObject({ code: "RATE_LIMITED", status: 429 });
     }
     expect((await viaCookie("GET")).actor.uid).toBe("usr_1"); // reads have their own budget
+
+    const down = { ...ALLOW, allowed: false, retryAfterSeconds: 5, unavailable: true };
+    Object.assign(globalThis, { __sentinelDeskRateLimiter: { consume: async () => down } });
+    expect((await viaCookie("POST")).actor.uid).toBe("usr_1"); // limiter outage is not an app outage
     Object.assign(globalThis, { __sentinelDeskRateLimiter: undefined });
   });
 });

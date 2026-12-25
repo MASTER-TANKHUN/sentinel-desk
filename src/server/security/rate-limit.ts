@@ -14,6 +14,8 @@ export interface RateLimitResult {
   remaining: number;
   resetAtMs: number;
   retryAfterSeconds: number;
+  /** The backend did not answer. Denied by default; abuse budgets of signed-in users may let it pass. */
+  unavailable?: boolean;
 }
 
 export interface RateLimiter {
@@ -288,6 +290,7 @@ export class UpstashRateLimiter implements RateLimiter {
         remaining: 0,
         resetAtMs: nowMs + UPSTASH_TIMEOUT_RETRY_AFTER_SECONDS * 1000,
         retryAfterSeconds: UPSTASH_TIMEOUT_RETRY_AFTER_SECONDS,
+        unavailable: true,
       };
     }
 
@@ -306,6 +309,7 @@ export class UpstashRateLimiter implements RateLimiter {
         remaining: 0,
         resetAtMs: nowMs + UPSTASH_TIMEOUT_RETRY_AFTER_SECONDS * 1000,
         retryAfterSeconds: UPSTASH_TIMEOUT_RETRY_AFTER_SECONDS,
+        unavailable: true,
       };
     }
 

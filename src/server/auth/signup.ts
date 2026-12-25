@@ -186,7 +186,10 @@ export async function signupUser(
             if (oldUser?.emailVerified) {
               return { created: false as const, outboxId: null, auditOutboxId: null };
             }
-            if (!isExpired && oldUser?.status === "active") {
+            if (!isExpired && oldUser && oldUser.status !== "active") {
+              return { created: false as const, outboxId: null, auditOutboxId: null };
+            }
+            if (!isExpired && oldUser) {
               // Nobody has proven this mailbox yet: the newest registration replaces the pending one and
               // always gets its own mail. verifyEmailToken() still demands the matching password.
               tx.update(oldUserRef, {

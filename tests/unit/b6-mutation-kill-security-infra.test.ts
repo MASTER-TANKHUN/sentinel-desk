@@ -1198,6 +1198,7 @@ describe("B6.2 Widened Stryker Kill Suite — Security, Proxy, Mail, Cron, Helpe
         remaining: 0,
         resetAtMs: nowMs + 5_000,
         retryAfterSeconds: 5,
+        unavailable: true,
       });
 
       const upNotTimeout = new UpstashRateLimiter({

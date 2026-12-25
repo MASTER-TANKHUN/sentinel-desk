@@ -104,12 +104,26 @@ function runOnShard<T>(db: Firestore, shard: number, work: () => Promise<T>): Pr
     queues = new Map();
     shardQueues.set(db, queues);
   }
-  const previous = queues.get(shard) ?? Promise.resolve();
-  const maxWait = new Promise<void>((resolve) => {
-    setTimeout(resolve, SHARD_QUEUE_MAX_WAIT_MS).unref();
+  const previous = queues.get(shard);
+  let turn: Promise<T>;
+  if (previous) {
+    const maxWait = new Promise<void>((resolve) => {
+      setTimeout(resolve, SHARD_QUEUE_MAX_WAIT_MS).unref();
+    });
+    turn = Promise.race([previous, maxWait]).then(work);
+  } else {
+    turn = work();
+  }
+  const settled = turn.then(
+    () => undefined,
+    () => undefined,
+  );
+  queues.set(shard, settled);
+  void settled.then(() => {
+    if (queues.get(shard) === settled) {
+      queues.delete(shard);
+    }
   });
-  const turn = Promise.race([previous.catch(() => undefined), maxWait]).then(work);
-  queues.set(shard, turn);
   return turn;
 }
 
@@ -252,6 +266,8 @@ function isValidShard(shard: unknown): shard is number {
 interface ShardBatchResult {
   committed: Map<string, SignedAuditEntry>;
   failures: Map<string, unknown>;
+  /** Rows another instance committed between our query and our transaction. */
+  skipped: number;
 }
 
 /**
@@ -269,20 +285,25 @@ async function commitShardBatch(
 ): Promise<ShardBatchResult> {
   const headRef = db.collection("audit_heads").doc(`shard_${shard}`);
   // Matches firestore.indexes.json: audit_outbox(status ASC, shard ASC, createdAt ASC)
-  const pendingQuery = db
+  // Deliberately outside the transaction: a query inside it would lock this index range, and every business
+  // transaction that enqueues an event for this shard would have to wait for the drain.
+  const candidates = await db
     .collection("audit_outbox")
     .where("status", "==", "pending")
     .where("shard", "==", shard)
     .orderBy("createdAt", "asc")
-    .limit(batchSize);
+    .limit(batchSize)
+    .get();
+  if (candidates.empty) {
+    return { committed: new Map(), failures: new Map(), skipped: 0 };
+  }
 
   return db.runTransaction(async (tx) => {
-    const result: ShardBatchResult = { committed: new Map(), failures: new Map() };
-    const headSnap = await tx.get(headRef);
-    const pendingSnap = await tx.get(pendingQuery);
-    const headData = headSnap.exists
-      ? (headSnap.data() as { lastSeq?: number; lastHash?: string; lastCreatedAt?: string })
-      : undefined;
+    const result: ShardBatchResult = { committed: new Map(), failures: new Map(), skipped: 0 };
+    const [headSnap, ...rowSnaps] = await tx.getAll(headRef, ...candidates.docs.map((d) => d.ref));
+    const headData = headSnap?.data() as
+      | { lastSeq?: number; lastHash?: string; lastCreatedAt?: string }
+      | undefined;
 
     let seq = headData?.lastSeq ?? 0;
     let lastHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
@@ -292,8 +313,12 @@ async function commitShardBatch(
     const nowMs = nowDate.getTime();
     const nowIso = nowDate.toISOString();
 
-    for (const doc of pendingSnap.docs) {
-      const outbox = doc.data() as AuditOutboxDoc;
+    for (const doc of rowSnaps) {
+      const outbox = doc.data() as AuditOutboxDoc | undefined;
+      if (outbox?.status !== "pending") {
+        result.skipped += 1;
+        continue;
+      }
       const eventMs = Date.parse(outbox.createdAt);
       const desiredMs = Number.isFinite(eventMs) ? eventMs : nowMs;
       const clampedMs = Math.max(desiredMs, lastCreatedMs);
@@ -397,7 +422,7 @@ export async function drainAuditOutboxEntry(
       if (batch.failures.has(outboxId)) {
         throw batch.failures.get(outboxId);
       }
-      if (batch.committed.size === 0) {
+      if (batch.committed.size + batch.skipped === 0) {
         break;
       }
     }
@@ -425,7 +450,8 @@ export async function sweepPendingAuditOutbox(
           commitShardBatch(db, shard, signingKeyPem, now, batchSize),
         );
         committed += batch.committed.size;
-        if (batch.committed.size + batch.failures.size < batchSize || batch.committed.size === 0) {
+        const progress = batch.committed.size + batch.skipped;
+        if (progress + batch.failures.size < batchSize || progress === 0) {
           failed += batch.failures.size;
           for (const [outboxId, err] of batch.failures) {
             getSecurityLogger().error({ err, outboxId }, "audit_outbox_drain_failed");

@@ -40,8 +40,9 @@ import {
 } from "./types";
 
 const EXPORT_PAGE_SIZE = 200;
-// Bounds memory of one export; reaching it is reported in the result, never hidden
-export const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
+// Bounds memory and stays under the 4.5 MB response cap of Vercel Functions; reaching it is reported in the
+// result, never hidden
+export const MAX_EXPORT_BYTES = 4 * 1024 * 1024;
 
 function parseOrThrow<T>(
   parsed:

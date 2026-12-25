@@ -182,7 +182,8 @@ export async function readBoundedJsonBody(
 async function consumeUserBudget(uid: string, isMutating: boolean): Promise<void> {
   const bucket = isMutating ? "domainWriteUser" : "domainReadUser";
   const rl = await getRateLimiter().consume(bucket, uid, ROUTE_RATE_LIMITS[bucket]);
-  if (!rl.allowed) {
+  // Caller is authenticated and this is a cost control, so a limiter outage must not become an app outage
+  if (!rl.allowed && !rl.unavailable) {
     throw new DomainError("RATE_LIMITED", 429, { retryAfterSeconds: rl.retryAfterSeconds });
   }
 }

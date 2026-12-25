@@ -4,6 +4,8 @@ import { getSecurityLogger } from "@/server/security/logger";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Both sweeps stop on their own after 45 s
+export const maxDuration = 60;
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store, private" } as const;
 

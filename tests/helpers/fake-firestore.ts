@@ -355,6 +355,9 @@ export class FakeFirestore {
           }
           return refOrQuery.get();
         },
+        async getAll(...refs: Array<{ get: () => Promise<unknown> }>) {
+          return Promise.all(refs.map((ref) => tx.get(ref)));
+        },
         create(ref: { collectionName: string; id: string }, data: DocData) {
           recordWrite(() => {
             const col = self.ensureCollection(ref.collectionName);
