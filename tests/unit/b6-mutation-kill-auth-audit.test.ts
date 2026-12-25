@@ -2400,19 +2400,33 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       ).toEqual({ ok: false, status: 429, code: "RATE_LIMITED", retryAfterSeconds: 12 });
 
       // verifyEmailToken length 15 / 257, wrong purpose, invalidatedAt !== null, missing email_index, trimmed valid token
-      expect(await verifyEmailToken("a".repeat(15), meta, ctx.deps)).toEqual({
+      expect(
+        await verifyEmailToken(
+          { token: "a".repeat(15), password: "unused-password" },
+          meta,
+          ctx.deps,
+        ),
+      ).toEqual({
         ok: false,
         status: 400,
         code: "INVALID_OR_EXPIRED_TOKEN",
       });
-      expect(await verifyEmailToken("a".repeat(257), meta, ctx.deps)).toEqual({
+      expect(
+        await verifyEmailToken(
+          { token: "a".repeat(257), password: "unused-password" },
+          meta,
+          ctx.deps,
+        ),
+      ).toEqual({
         ok: false,
         status: 400,
         code: "INVALID_OR_EXPIRED_TOKEN",
       });
       const vHash = hashTokenSha256(verifyTok);
       patchDoc(ctx.fake, "auth_tokens", vHash, { purpose: "reset_password" });
-      expect(await verifyEmailToken(verifyTok, meta, ctx.deps)).toEqual({
+      expect(
+        await verifyEmailToken({ token: verifyTok, password: ALT_PW }, meta, ctx.deps),
+      ).toEqual({
         ok: false,
         status: 400,
         code: "INVALID_OR_EXPIRED_TOKEN",
@@ -2421,7 +2435,9 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
         purpose: "verify_email",
         invalidatedAt: new Date(ctx.now()).toISOString(),
       });
-      expect(await verifyEmailToken(verifyTok, meta, ctx.deps)).toEqual({
+      expect(
+        await verifyEmailToken({ token: verifyTok, password: ALT_PW }, meta, ctx.deps),
+      ).toEqual({
         ok: false,
         status: 400,
         code: "INVALID_OR_EXPIRED_TOKEN",
@@ -2429,13 +2445,17 @@ describe("B6.2 Widened Stryker Kill Suite — Audit Log & Auth Services", () => 
       patchDoc(ctx.fake, "auth_tokens", vHash, { invalidatedAt: null });
       const savedIdx = ctx.fake.store.get("email_index")?.get(reclaimHash);
       ctx.fake.store.get("email_index")?.delete(reclaimHash);
-      expect(await verifyEmailToken(verifyTok, meta, ctx.deps)).toEqual({
+      expect(
+        await verifyEmailToken({ token: verifyTok, password: ALT_PW }, meta, ctx.deps),
+      ).toEqual({
         ok: false,
         status: 400,
         code: "INVALID_OR_EXPIRED_TOKEN",
       });
       if (savedIdx) ctx.fake.store.get("email_index")?.set(reclaimHash, savedIdx);
-      expect(await verifyEmailToken(`  ${verifyTok}  `, meta, ctx.deps)).toEqual({
+      expect(
+        await verifyEmailToken({ token: `  ${verifyTok}  `, password: ALT_PW }, meta, ctx.deps),
+      ).toEqual({
         ok: true,
         uid: newUid,
       });

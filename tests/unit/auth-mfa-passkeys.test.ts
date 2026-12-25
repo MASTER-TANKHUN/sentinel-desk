@@ -116,7 +116,11 @@ describe("TOTP enrollment, monotonic replay defense, and 80-bit single-use backu
       reqMeta,
       deps,
     );
-    await verifyEmailToken(deps.tokens.consumeVerifyToken() ?? "", reqMeta, deps);
+    await verifyEmailToken(
+      { token: deps.tokens.consumeVerifyToken() ?? "", password: "Strong-MFA-Password-99!" },
+      reqMeta,
+      deps,
+    );
     const uid = Array.from(deps.fake.store.get("users")?.keys() ?? [])[0] as string;
 
     // 1. Start TOTP setup -> returns local SVG QR + setupToken
@@ -227,7 +231,11 @@ describe("WebAuthn FIDO2 Passkeys — synced counter=0, nullable uid discoverabl
       reqMeta,
       deps,
     );
-    await verifyEmailToken(deps.tokens.consumeVerifyToken() ?? "", reqMeta, deps);
+    await verifyEmailToken(
+      { token: deps.tokens.consumeVerifyToken() ?? "", password: "Strong-Passkey-Password-99!" },
+      reqMeta,
+      deps,
+    );
     const uid = Array.from(deps.fake.store.get("users")?.keys() ?? [])[0] as string;
 
     // 1. Start Passkey registration
@@ -500,7 +508,11 @@ describe("B1 Anti-Automation M7 regressions (OPUS-06, OPUS-08, OPUS-09 MFA NAT)"
       reqMeta,
       deps,
     );
-    await verifyEmailToken(deps.tokens.consumeVerifyToken() ?? "", reqMeta, deps);
+    await verifyEmailToken(
+      { token: deps.tokens.consumeVerifyToken() ?? "", password: "Strong-Lock-Password-99!" },
+      reqMeta,
+      deps,
+    );
     const uid = Array.from(deps.fake.store.get("users")?.keys() ?? [])[0] as string;
 
     const setup = await startTotpSetup({ uid, email: "mfa-lock@sentineldesk.local" }, deps);
@@ -615,7 +627,11 @@ describe("B1 Anti-Automation M7 regressions (OPUS-06, OPUS-08, OPUS-09 MFA NAT)"
       reqMeta,
       deps,
     );
-    await verifyEmailToken(deps.tokens.consumeVerifyToken() ?? "", reqMeta, deps);
+    await verifyEmailToken(
+      { token: deps.tokens.consumeVerifyToken() ?? "", password: "Strong-Stateless-Passkey-99!" },
+      reqMeta,
+      deps,
+    );
     const uid = Array.from(deps.fake.store.get("users")?.keys() ?? [])[0] as string;
 
     const regStart = await startPasskeyRegistration(
@@ -743,7 +759,7 @@ describe("B1 Anti-Automation M7 regressions (OPUS-06, OPUS-08, OPUS-09 MFA NAT)"
         deps,
       );
       await verifyEmailToken(
-        deps.tokens.consumeVerifyToken() ?? "",
+        { token: deps.tokens.consumeVerifyToken() ?? "", password: pw },
         makeReqMeta({ ip64: `198.51.100.${i + 1}` }),
         deps,
       );

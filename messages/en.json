@@ -43,12 +43,14 @@
     },
     "verifyEmail": {
       "title": "Verify your email address",
-      "subtitle": "Confirm ownership of this address using the single-use token from your email.",
+      "subtitle": "Enter the password you chose at signup to confirm this address is yours.",
       "submit": "Verify email",
       "successTitle": "Email verified",
       "successBody": "Your address is confirmed. Sign in now to complete mandatory MFA enrollment.",
       "missingToken": "No verification token found in this link.",
-      "goLogin": "Proceed to sign in"
+      "goLogin": "Proceed to sign in",
+      "passwordHint": "The password you chose at signup.",
+      "resetInstead": "I did not choose a password. Set a new one"
     },
     "mfa": {
       "title": "Multi-factor verification",
@@ -125,7 +127,8 @@
       "PASSKEY_ALREADY_REGISTERED": "This passkey is already registered.",
       "PASSKEY_LIMIT_REACHED": "Maximum number of passkeys reached for this account.",
       "CSRF_ERROR": "Security token mismatch. Refresh the page and try again.",
-      "GENERIC": "Request could not be completed. Try again."
+      "GENERIC": "Request could not be completed. Try again.",
+      "VERIFY_PASSWORD_MISMATCH": "This is not the password the account was registered with. If you did not choose it, set a new password instead."
     }
   },
   "appShell": {

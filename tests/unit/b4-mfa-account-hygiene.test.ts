@@ -93,7 +93,11 @@ describe("Batch B4 — MFA & Account Hygiene (M10)", () => {
     );
     expect(signup.ok).toBe(true);
     if (!signup.ok) return;
-    const verified = await verifyEmailToken(h.tokens.consumeVerifyToken() ?? "", meta, h.deps);
+    const verified = await verifyEmailToken(
+      { token: h.tokens.consumeVerifyToken() ?? "", password: "Quantum-Nebula-Vault-9182!" },
+      meta,
+      h.deps,
+    );
     expect(verified.ok).toBe(true);
     if (!verified.ok) return;
     const uid = verified.uid;
@@ -192,7 +196,11 @@ describe("Batch B4 — MFA & Account Hygiene (M10)", () => {
       h.deps,
     );
     if (!signup.ok) throw new Error("signup failed");
-    const ver = await verifyEmailToken(h.tokens.consumeVerifyToken() ?? "", meta, h.deps);
+    const ver = await verifyEmailToken(
+      { token: h.tokens.consumeVerifyToken() ?? "", password: "Quantum-Nebula-Vault-3456!" },
+      meta,
+      h.deps,
+    );
     if (!ver.ok) throw new Error("verify failed");
     const uid = ver.uid;
 
@@ -333,7 +341,8 @@ describe("Batch B4 — MFA & Account Hygiene (M10)", () => {
         APP_BASE_URL: "https://sentineldesk.example.com",
         WEBAUTHN_RP_ID: "sentineldesk.example.com",
         KMS_PROVIDER: "gcp-kms",
-        GCP_SERVICE_ACCOUNT_JSON: '{"client_email":"sa@p.iam.gserviceaccount.com","private_key":"k"}',
+        GCP_SERVICE_ACCOUNT_JSON:
+          '{"client_email":"sa@p.iam.gserviceaccount.com","private_key":"k"}',
         GCP_KMS_KEY_RESOURCE: "projects/p/locations/l/keyRings/r/cryptoKeys/k",
         RATE_LIMIT_BACKEND: "upstash",
         UPSTASH_REDIS_REST_URL: "https://example.upstash.io",

@@ -30,6 +30,7 @@ export const ROUTE_RATE_LIMITS = {
   loginEmailIp: { limit: 5, windowMs: 15 * 60_000 },
   loginEmail: { limit: 20, windowMs: 15 * 60_000 },
   signupIp: { limit: 5, windowMs: 60 * 60_000 },
+  signupEmail: { limit: 3, windowMs: 60 * 60_000 },
   forgotPasswordIp: { limit: 5, windowMs: 60 * 60_000 },
   forgotPasswordEmail: { limit: 5, windowMs: 60 * 60_000 },
   verifyEmailIp: { limit: 15, windowMs: 15 * 60_000 },

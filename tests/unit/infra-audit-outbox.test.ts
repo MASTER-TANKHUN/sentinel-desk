@@ -174,7 +174,7 @@ describe("Transactional Encrypted Email Outbox & Restart Sweep (Global Constrain
     const outboxId1 = await db.runTransaction(async (tx) => {
       return enqueueEmailInTransaction(tx, db, kms, {
         toEmail: "alice@sentineldesk.local",
-        template: "verify_email",
+        template: "password_changed_alert",
         locale: "en",
         payload: {
           verifyUrl: "http://localhost:3000/en/auth/verify-email?token=tok_secret_123",

@@ -124,18 +124,28 @@ describe("signup + atomic email_index + single-use verify-email (Module 2)", () 
     }
     expect(deps.fake.store.get("users")?.size).toBe(1);
     expect(deps.fake.store.get("email_index")?.size).toBe(1);
-    expect(deps.fake.store.get("email_outbox")?.size).toBe(1);
+    // Both registrants get their own mail; the newest pending password is the one that counts
+    expect(deps.fake.store.get("email_outbox")?.size).toBe(2);
 
     // Extract single-use token via onTokenIssued hook (OPUS-24: never returned on service result)
     const createdToken = deps.tokens.consumeVerifyToken();
     expect(createdToken).toBeDefined();
 
-    // First verify succeeds
-    const verified = await verifyEmailToken(createdToken as string, reqMeta, deps);
-    expect(verified.ok).toBe(true);
+    // Exactly one registrant's password activates the account (whichever signup committed last)
+    const attempts = [];
+    for (const password of ["Correct-Horse-Battery-99!", "Another-Strong-Password-88!"]) {
+      attempts.push(
+        await verifyEmailToken({ token: createdToken as string, password }, reqMeta, deps),
+      );
+    }
+    expect(attempts.filter((r) => r.ok)).toHaveLength(1);
 
     // Second verify (replay) fails
-    const replay = await verifyEmailToken(createdToken as string, reqMeta, deps);
+    const replay = await verifyEmailToken(
+      { token: createdToken as string, password: "Another-Strong-Password-88!" },
+      reqMeta,
+      deps,
+    );
     expect(replay.ok).toBe(false);
     if (!replay.ok) {
       expect(replay.code).toBe("INVALID_OR_EXPIRED_TOKEN");
@@ -174,7 +184,11 @@ describe("login + source-based throttling + mandatory MFA gate (Module 1 / ASVS 
     }
 
     // Verify email
-    await verifyEmailToken(deps.tokens.consumeVerifyToken() ?? "", ipA, deps);
+    await verifyEmailToken(
+      { token: deps.tokens.consumeVerifyToken() ?? "", password: "Correct-Horse-Battery-99!" },
+      ipA,
+      deps,
+    );
 
     // Brute-force from IP B triggers source lockout for (alice, IP B) after 5 failures
     for (let i = 0; i < 5; i++) {
@@ -375,7 +389,11 @@ describe("password reset + stale token rotation + 5-password history + global se
       reqMeta,
       deps,
     );
-    await verifyEmailToken(deps.tokens.consumeVerifyToken() ?? "", reqMeta, deps);
+    await verifyEmailToken(
+      { token: deps.tokens.consumeVerifyToken() ?? "", password: "Initial-Strong-Password-1!" },
+      reqMeta,
+      deps,
+    );
     const uid = Array.from(deps.fake.store.get("users")?.keys() ?? [])[0] as string;
     await deps.db.collection("users").doc(uid).update({ mfaEnabled: true });
 
@@ -500,12 +518,16 @@ describe("password reset + stale token rotation + 5-password history + global se
     ).toEqual({ ok: false, status: 400, code: "TURNSTILE_FAILED" });
 
     // Malformed / unknown verify & reset tokens
-    expect(await verifyEmailToken("short", reqMeta, deps)).toEqual({
+    expect(
+      await verifyEmailToken({ token: "short", password: "unused-password" }, reqMeta, deps),
+    ).toEqual({
       ok: false,
       status: 400,
       code: "INVALID_OR_EXPIRED_TOKEN",
     });
-    expect(await verifyEmailToken("a".repeat(32), reqMeta, deps)).toEqual({
+    expect(
+      await verifyEmailToken({ token: "a".repeat(32), password: "unused-password" }, reqMeta, deps),
+    ).toEqual({
       ok: false,
       status: 400,
       code: "INVALID_OR_EXPIRED_TOKEN",

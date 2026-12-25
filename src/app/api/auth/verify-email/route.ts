@@ -13,6 +13,7 @@ import { verifyEmailToken } from "@/server/auth/signup";
 const verifyEmailSchema = z
   .object({
     token: z.string().min(16).max(256),
+    password: z.string().min(1).max(512),
   })
   .strict();
 
@@ -27,7 +28,7 @@ export async function POST(request: NextRequest) {
     }
 
     const reqMeta = getRouteRequestMeta(request);
-    const result = await verifyEmailToken(body.data.token, reqMeta, getRouteAuthDeps());
+    const result = await verifyEmailToken(body.data, reqMeta, getRouteAuthDeps());
     if (!result.ok) {
       return jsonAuthError(result);
     }

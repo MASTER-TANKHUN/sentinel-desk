@@ -149,7 +149,11 @@ describe("Batch B3 — Data Lifecycle & Durability (M9)", () => {
       expect(mail.ttlAt).toBeInstanceOf(Timestamp);
     }
 
-    const verified = await verifyEmailToken(h.tokens.consumeVerifyToken() ?? "", meta, h.deps);
+    const verified = await verifyEmailToken(
+      { token: h.tokens.consumeVerifyToken() ?? "", password: "Strong-TTL-Passphrase-2026!" },
+      meta,
+      h.deps,
+    );
     expect(verified.ok).toBe(true);
     if (!verified.ok) return;
     const uid = verified.uid;
@@ -411,7 +415,11 @@ describe("Batch B3 — Data Lifecycle & Durability (M9)", () => {
     );
     expect(signup.ok).toBe(true);
     if (!signup.ok) return;
-    await verifyEmailToken(h.tokens.consumeVerifyToken() ?? "", meta, h.deps);
+    await verifyEmailToken(
+      { token: h.tokens.consumeVerifyToken() ?? "", password: "Initial-Strong-Password-2026!" },
+      meta,
+      h.deps,
+    );
 
     const req = await requestPasswordReset(
       { email: "audit-resilient@sentineldesk.local", locale: "en" },

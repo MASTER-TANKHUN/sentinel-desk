@@ -1,5 +1,6 @@
 import "server-only";
 import crypto from "node:crypto";
+import type { Transaction } from "firebase-admin/firestore";
 import { enqueueAuditOutboxInTransaction } from "@/server/audit/log";
 import { ttlAtFromMs } from "@/server/firebase/admin";
 import {
@@ -7,7 +8,7 @@ import {
   type MailLocale,
   prepareEncryptedEmail,
 } from "@/server/mail/outbox";
-import { hashPassword, withConstantTimeFloor } from "@/server/security/argon2";
+import { hashPassword, verifyPassword, withConstantTimeFloor } from "@/server/security/argon2";
 import {
   type PasswordPolicyViolation,
   validatePasswordPolicy,
@@ -79,7 +80,12 @@ export async function signupUser(
   }
 
   const email = normalizeEmail(input.email);
-  const displayName = input.displayName.trim().slice(0, 80);
+  // Same rule as passkey names (EX-J): control/bidi characters never reach storage or outgoing mail
+  const displayName =
+    input.displayName
+      .replace(/\p{Cc}|\p{Cf}/gu, " ")
+      .trim()
+      .slice(0, 80) || "Operator";
 
   const pwPolicy = validatePasswordPolicy(input.password, { email, displayName });
   if (!pwPolicy.valid) {
@@ -93,6 +99,15 @@ export async function signupUser(
 
   return withConstantTimeFloor(async () => {
     const emailHash = hmacEmail(email, deps.emailHmacSecretHex);
+    // Repeating a pending signup re-sends the verification mail, so cap it per mailbox (silent, zero enumeration)
+    const emailRl = await deps.rateLimiter.consume(
+      "signupEmail",
+      emailHash,
+      ROUTE_RATE_LIMITS.signupEmail,
+    );
+    if (!emailRl.allowed) {
+      return { ok: true, code: "CHECK_YOUR_EMAIL" as const, outboxId: null };
+    }
     const passwordHash = await hashPassword(input.password);
     const uid = `usr_${crypto.randomUUID()}`;
     const workspaceId = `ws_${crypto.randomUUID()}`;
@@ -111,8 +126,40 @@ export async function signupUser(
       toEmail: email,
       template: "verify_email",
       locale: input.locale,
-      payload: { verifyUrl, displayName },
+      // No registrant-supplied text: until the mailbox is proven, this mail goes to a stranger
+      payload: { verifyUrl },
     });
+
+    const issueVerification = (tx: Transaction, targetUid: string, eventType: string) => {
+      tx.create(deps.db.collection("auth_tokens").doc(tokenHash), {
+        uid: targetUid,
+        emailHash,
+        purpose: "verify_email",
+        expiresAt: pendingExpiresAt,
+        ttlAt: ttlAtFromMs(pendingExpiresMs),
+        usedAt: null,
+        invalidatedAt: null,
+        createdAt: nowIso,
+      });
+      const outboxId = enqueuePreparedEmailInTransaction(tx, deps.db, preparedEmail, nowMs);
+      const auditOutboxId = enqueueAuditOutboxInTransaction(
+        tx,
+        deps.db,
+        {
+          eventType,
+          actorUid: targetUid,
+          targetType: "user",
+          targetId: targetUid,
+          outcome: "success",
+          ipHash: reqMeta.ipHash,
+          userAgentSummary: reqMeta.userAgentSummary,
+          requestId: reqMeta.requestId,
+          metadata: { locale: input.locale },
+        },
+        nowMs,
+      );
+      return { created: true as const, outboxId, auditOutboxId };
+    };
 
     try {
       const txOutcome = await deps.db.runTransaction(async (tx) => {
@@ -126,23 +173,34 @@ export async function signupUser(
           const pendingExpMs = existingIdx.pendingExpiresAt
             ? Date.parse(existingIdx.pendingExpiresAt)
             : Number.POSITIVE_INFINITY;
-          const canReclaim =
-            existingIdx.status === "pending" &&
-            Number.isFinite(pendingExpMs) &&
-            pendingExpMs <= nowMs;
+          const isExpired = Number.isFinite(pendingExpMs) && pendingExpMs <= nowMs;
 
-          if (!canReclaim) {
+          if (existingIdx.status !== "pending") {
             return { created: false as const, outboxId: null, auditOutboxId: null };
           }
 
           if (existingIdx.uid) {
             const oldUserRef = deps.db.collection("users").doc(existingIdx.uid);
             const oldUserSnap = await tx.get(oldUserRef);
-            if (oldUserSnap.exists) {
-              const oldUser = oldUserSnap.data() as UserDocument;
-              if (oldUser.emailVerified) {
-                return { created: false as const, outboxId: null, auditOutboxId: null };
-              }
+            const oldUser = oldUserSnap.exists ? (oldUserSnap.data() as UserDocument) : null;
+            if (oldUser?.emailVerified) {
+              return { created: false as const, outboxId: null, auditOutboxId: null };
+            }
+            if (!isExpired && oldUser?.status === "active") {
+              // Nobody has proven this mailbox yet: the newest registration replaces the pending one and
+              // always gets its own mail. verifyEmailToken() still demands the matching password.
+              tx.update(oldUserRef, {
+                passwordHash,
+                passwordHistory: [passwordHash],
+                displayName,
+                locale: input.locale,
+                sessionVersion: oldUser.sessionVersion + 1,
+                updatedAt: nowIso,
+              });
+              tx.update(emailIndexRef, { pendingExpiresAt, updatedAt: nowIso });
+              return issueVerification(tx, oldUser.uid, "auth.signup.reissued");
+            }
+            if (oldUser) {
               tx.update(oldUserRef, { status: "deleting", updatedAt: nowIso });
             }
           }
@@ -189,35 +247,7 @@ export async function signupUser(
           updatedAt: nowIso,
         });
 
-        tx.create(deps.db.collection("auth_tokens").doc(tokenHash), {
-          uid,
-          emailHash,
-          purpose: "verify_email",
-          expiresAt: pendingExpiresAt,
-          ttlAt: ttlAtFromMs(pendingExpiresMs),
-          usedAt: null,
-          invalidatedAt: null,
-          createdAt: nowIso,
-        });
-
-        const enqueuedId = enqueuePreparedEmailInTransaction(tx, deps.db, preparedEmail, nowMs);
-        const auditOutboxId = enqueueAuditOutboxInTransaction(
-          tx,
-          deps.db,
-          {
-            eventType: "auth.signup.created",
-            actorUid: uid,
-            targetType: "user",
-            targetId: uid,
-            outcome: "success",
-            ipHash: reqMeta.ipHash,
-            userAgentSummary: reqMeta.userAgentSummary,
-            requestId: reqMeta.requestId,
-            metadata: { locale: input.locale },
-          },
-          nowMs,
-        );
-        return { created: true as const, outboxId: enqueuedId, auditOutboxId };
+        return issueVerification(tx, uid, "auth.signup.created");
       });
 
       if (!txOutcome.created) {
@@ -261,17 +291,36 @@ interface VerifyEmailTokenDoc {
   invalidatedAt: string | null;
 }
 
+function isUsableVerifyToken(
+  token: VerifyEmailTokenDoc | undefined,
+  nowMs: number,
+): token is VerifyEmailTokenDoc {
+  const expiresMs = Date.parse(token?.expiresAt ?? "");
+  return (
+    token?.purpose === "verify_email" &&
+    token.usedAt === null &&
+    token.invalidatedAt === null &&
+    Number.isFinite(expiresMs) &&
+    expiresMs > nowMs
+  );
+}
+
 export type VerifyEmailResult =
   | { ok: true; uid: string }
   | {
       ok: false;
       status: 400 | 429;
-      code: "INVALID_OR_EXPIRED_TOKEN" | "RATE_LIMITED";
+      code: "INVALID_OR_EXPIRED_TOKEN" | "VERIFY_PASSWORD_MISMATCH" | "RATE_LIMITED";
       retryAfterSeconds?: number;
     };
 
+/**
+ * Opening the link proves control of the mailbox. It does not prove who chose the password stored on
+ * the pending account, so the password is required too: without it, anyone could pre-register a
+ * stranger's address and have the stranger activate it for them.
+ */
 export async function verifyEmailToken(
-  rawToken: string,
+  input: { token: string; password: string },
   reqMeta: RequestMeta,
   rawDeps: AuthServiceDeps = {},
 ): Promise<VerifyEmailResult> {
@@ -290,7 +339,7 @@ export async function verifyEmailToken(
     };
   }
 
-  const trimmed = rawToken.trim();
+  const trimmed = input.token.trim();
   if (trimmed.length < 16 || trimmed.length > 256) {
     return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
   }
@@ -299,21 +348,30 @@ export async function verifyEmailToken(
   const nowMs = deps.now();
   const nowIso = new Date(nowMs).toISOString();
 
+  const tokenRef = deps.db.collection("auth_tokens").doc(tokenHash);
+  const preToken = (await tokenRef.get()).data() as VerifyEmailTokenDoc | undefined;
+  if (!isUsableVerifyToken(preToken, nowMs)) {
+    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
+  }
+  const [preUserSnap, preIndexSnap] = await Promise.all([
+    deps.db.collection("users").doc(preToken.uid).get(),
+    deps.db.collection("email_index").doc(preToken.emailHash).get(),
+  ]);
+  const preUser = preUserSnap.data() as UserDocument | undefined;
+  if (preUser?.status !== "active" || preIndexSnap.data()?.uid !== preToken.uid) {
+    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
+  }
+  if (!(await verifyPassword(preUser.passwordHash, input.password))) {
+    return { ok: false, status: 400, code: "VERIFY_PASSWORD_MISMATCH" };
+  }
+
   const txVerified = await deps.db.runTransaction(async (tx) => {
-    const tokenRef = deps.db.collection("auth_tokens").doc(tokenHash);
     const tokenSnap = await tx.get(tokenRef);
     if (!tokenSnap.exists) {
       return null;
     }
     const tokenData = tokenSnap.data() as VerifyEmailTokenDoc;
-    const expiresMs = Date.parse(tokenData.expiresAt);
-    if (
-      tokenData.purpose !== "verify_email" ||
-      tokenData.usedAt !== null ||
-      tokenData.invalidatedAt !== null ||
-      !Number.isFinite(expiresMs) ||
-      expiresMs <= nowMs
-    ) {
+    if (!isUsableVerifyToken(tokenData, nowMs)) {
       return null;
     }
 
@@ -325,7 +383,11 @@ export async function verifyEmailToken(
     }
     const user = userSnap.data() as UserDocument;
     const idx = emailIndexSnap.data() as { uid?: string };
-    if (user.status !== "active" || idx.uid !== tokenData.uid) {
+    if (
+      user.status !== "active" ||
+      idx.uid !== tokenData.uid ||
+      user.passwordHash !== preUser.passwordHash
+    ) {
       return null;
     }
 

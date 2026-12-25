@@ -82,7 +82,11 @@ describe("Batch B5 — UI / A11y / Client Defense (OPUS-17, OPUS-18, OPUS-19)", 
       `https://sentineldesk.example/en/auth/verify-email#token=${encodeURIComponent(verifyTok)}`,
     );
 
-    await verifyEmailToken(verifyTok, meta, deps);
+    await verifyEmailToken(
+      { token: verifyTok, password: "Quantum-Nebula-Vault-4242!" },
+      meta,
+      deps,
+    );
     const r = await requestPasswordReset(
       { email: "frag@sentineldesk.local", locale: "th" },
       meta,

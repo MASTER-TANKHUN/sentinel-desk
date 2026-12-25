@@ -149,7 +149,11 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
     const verTok = h.tokens.consumeVerifyToken();
     if (!signup.ok || !verTok) throw new Error("signup failed");
 
-    const ver = await verifyEmailToken(verTok, meta, h.deps);
+    const ver = await verifyEmailToken(
+      { token: verTok, password: "Unique-Security-Passphrase-2026!" },
+      meta,
+      h.deps,
+    );
     expect(ver.ok).toBe(true);
     if (!ver.ok) throw new Error("verify failed");
 
@@ -235,7 +239,11 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
     );
     const pkVerTok = h.tokens.consumeVerifyToken();
     if (!signup.ok || !pkVerTok) throw new Error("signup failed");
-    const ver = await verifyEmailToken(pkVerTok, meta, h.deps);
+    const ver = await verifyEmailToken(
+      { token: pkVerTok, password: "Unique-Security-Passphrase-2026!" },
+      meta,
+      h.deps,
+    );
     if (!ver.ok) throw new Error("verify failed");
 
     const regStart = await startPasskeyRegistration(
@@ -480,7 +488,11 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
     );
     const capVerTok = h.tokens.consumeVerifyToken();
     if (!signup.ok || !capVerTok) throw new Error("signup failed");
-    const ver = await verifyEmailToken(capVerTok, meta, h.deps);
+    const ver = await verifyEmailToken(
+      { token: capVerTok, password: "Unique-Security-Passphrase-2026!" },
+      meta,
+      h.deps,
+    );
     if (!ver.ok) throw new Error("verify failed");
 
     // totp_setup attempt cap (5 bad codes invalidates token on 6th even with valid code)
@@ -632,7 +644,11 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
     );
     const mfaVerTok = h.tokens.consumeVerifyToken();
     if (!signup.ok || !mfaVerTok) throw new Error("signup failed");
-    const ver = await verifyEmailToken(mfaVerTok, meta, h.deps);
+    const ver = await verifyEmailToken(
+      { token: mfaVerTok, password: "Unique-Security-Passphrase-2026!" },
+      meta,
+      h.deps,
+    );
     if (!ver.ok) throw new Error("verify failed");
 
     // Failed login audit log must have actorUid: null (ADR-03 hot-shard mitigation)
@@ -822,7 +838,11 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
     if (!s2Tok) throw new Error("missing s2 verificationToken");
 
     // Old squatter verification token MUST fail
-    const oldVer = await verifyEmailToken(s1Tok, meta, h.deps);
+    const oldVer = await verifyEmailToken(
+      { token: s1Tok, password: "Real-Owner-Passphrase-2026!" },
+      meta,
+      h.deps,
+    );
     expect(oldVer).toEqual({ ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" });
 
     // Suspend real owner -> verifyEmailToken MUST reject suspended user
@@ -831,7 +851,11 @@ describe("Doubt Gate 2 — Verified Critical, High & Medium Security Regression 
     );
     if (!ownerUser) throw new Error("owner missing");
     await h.db.collection("users").doc(String(ownerUser.uid)).update({ status: "suspended" });
-    const suspendedVer = await verifyEmailToken(s2Tok, meta, h.deps);
+    const suspendedVer = await verifyEmailToken(
+      { token: s2Tok, password: "Real-Owner-Passphrase-2026!" },
+      meta,
+      h.deps,
+    );
     expect(suspendedVer).toEqual({ ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" });
   });
 

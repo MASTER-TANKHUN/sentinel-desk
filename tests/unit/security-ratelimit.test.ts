@@ -291,7 +291,7 @@ describe("UpstashRateLimiter identifier encoding, bounds & retryAfter clamping (
 });
 
 describe("ROUTE_RATE_LIMITS definition", () => {
-  it("defines all 21 required route, NAT-safe IP, PAT, export, and per-email rate limiters with exact windows (Plan Mutations M5 + M7 + Phase 3 DG)", () => {
+  it("defines all 22 required route, NAT-safe IP, PAT, export, and per-email rate limiters with exact windows (Plan Mutations M5 + M7 + Phase 3 DG)", () => {
     expect(Object.keys(ROUTE_RATE_LIMITS).sort()).toEqual([
       "csrfIp",
       "evidenceReveal",
@@ -312,12 +312,14 @@ describe("ROUTE_RATE_LIMITS definition", () => {
       "refresh",
       "refreshIp",
       "resetPasswordIp",
+      "signupEmail",
       "signupIp",
       "verifyEmailIp",
     ]);
     expect(ROUTE_RATE_LIMITS.loginIp).toEqual({ limit: 60, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.loginEmailIp).toEqual({ limit: 5, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.loginEmail).toEqual({ limit: 20, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.signupEmail).toEqual({ limit: 3, windowMs: 3_600_000 });
     expect(ROUTE_RATE_LIMITS.signupIp).toEqual({ limit: 5, windowMs: 3_600_000 });
     expect(ROUTE_RATE_LIMITS.forgotPasswordIp).toEqual({ limit: 5, windowMs: 3_600_000 });
     expect(ROUTE_RATE_LIMITS.forgotPasswordEmail).toEqual({ limit: 5, windowMs: 3_600_000 });

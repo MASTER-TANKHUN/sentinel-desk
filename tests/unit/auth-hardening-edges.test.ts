@@ -522,7 +522,10 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       deps,
     );
     const vTok = deps.tokens.consumeVerifyToken() ?? "";
-    expect((await verifyEmailToken(vTok, meta, deps)).ok).toBe(true);
+    expect(
+      (await verifyEmailToken({ token: vTok, password: "Quantum-Ledger-Vault-99!" }, meta, deps))
+        .ok,
+    ).toBe(true);
 
     // Wrong-purpose token on verifyEmailToken & expired token on verifyEmailToken
     await deps.db
@@ -536,7 +539,13 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
         usedAt: null,
         invalidatedAt: null,
       });
-    expect(await verifyEmailToken("wrongpurpose0123456789", meta, deps)).toEqual({
+    expect(
+      await verifyEmailToken(
+        { token: "wrongpurpose0123456789", password: "unused-password" },
+        meta,
+        deps,
+      ),
+    ).toEqual({
       ok: false,
       status: 400,
       code: "INVALID_OR_EXPIRED_TOKEN",
@@ -870,12 +879,16 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       ?.get(hmacEmail("bounds@sentineldesk.local", EMAIL_SECRET));
     expect(idxDoc?.status).toBe("pending");
 
-    expect(await verifyEmailToken("a".repeat(15), meta, deps)).toEqual({
+    expect(
+      await verifyEmailToken({ token: "a".repeat(15), password: "unused-password" }, meta, deps),
+    ).toEqual({
       ok: false,
       status: 400,
       code: "INVALID_OR_EXPIRED_TOKEN",
     });
-    expect(await verifyEmailToken("a".repeat(257), meta, deps)).toEqual({
+    expect(
+      await verifyEmailToken({ token: "a".repeat(257), password: "unused-password" }, meta, deps),
+    ).toEqual({
       ok: false,
       status: 400,
       code: "INVALID_OR_EXPIRED_TOKEN",
@@ -893,7 +906,13 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
         usedAt: null,
         invalidatedAt: null,
       });
-    expect(await verifyEmailToken("expiredverifytok1234", meta, deps)).toEqual({
+    expect(
+      await verifyEmailToken(
+        { token: "expiredverifytok1234", password: "unused-password" },
+        meta,
+        deps,
+      ),
+    ).toEqual({
       ok: false,
       status: 400,
       code: "INVALID_OR_EXPIRED_TOKEN",
@@ -910,15 +929,27 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
         usedAt: null,
         invalidatedAt: null,
       });
-    expect(await verifyEmailToken("nouserverifytok12345", meta, deps)).toEqual({
+    expect(
+      await verifyEmailToken(
+        { token: "nouserverifytok12345", password: "unused-password" },
+        meta,
+        deps,
+      ),
+    ).toEqual({
       ok: false,
       status: 400,
       code: "INVALID_OR_EXPIRED_TOKEN",
     });
 
-    expect((await verifyEmailToken(deps.tokens.consumeVerifyToken() ?? "", meta, deps)).ok).toBe(
-      true,
-    );
+    expect(
+      (
+        await verifyEmailToken(
+          { token: deps.tokens.consumeVerifyToken() ?? "", password: "Vault-Strong-Passphrase-1!" },
+          meta,
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
 
     // --- LOGIN unknown email, exponential lockout, lockout expiry, rate limit ---
     const unknownLogin = await loginWithPassword(
@@ -1634,7 +1665,11 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
       metadata: { locale: "th" },
     });
 
-    const verified = await verifyEmailToken(sVerTok, meta, deps);
+    const verified = await verifyEmailToken(
+      { token: sVerTok, password: "Vault-Matrix-Alpha-1!" },
+      meta,
+      deps,
+    );
     expect(verified).toEqual({ ok: true, uid });
     expect(
       deps.fake.store
@@ -1926,7 +1961,11 @@ describe("MFA, Passkeys, Login, Signup, and Reset deep rejection & boundary cove
     expect(s.ok).toBe(true);
     const deepVerTok = deps.tokens.consumeVerifyToken();
     if (!s.ok || !deepVerTok) throw new Error("signup failed");
-    const v = await verifyEmailToken(deepVerTok, meta, deps);
+    const v = await verifyEmailToken(
+      { token: deepVerTok, password: "Deep-Reset-Init-1!" },
+      meta,
+      deps,
+    );
     expect(v.ok).toBe(true);
     if (!v.ok) throw new Error("verify failed");
     const uid = v.uid;

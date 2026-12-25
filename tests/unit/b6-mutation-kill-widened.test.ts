@@ -321,7 +321,7 @@ describe("B6.1 Widened Stryker Mutation Kill Suite (proxy, env, password-policy,
       const enVerifyEmptyName = delivered.find(
         (m) => m.locale === "en" && m.template === "verify_email",
       );
-      expect(enVerifyEmptyName?.html).toContain("Operator");
+      expect(enVerifyEmptyName?.html).not.toContain("Operator");
 
       // Missing doc -> not_found
       expect(
@@ -530,7 +530,8 @@ describe("B6.1 Widened Stryker Mutation Kill Suite (proxy, env, password-policy,
         APP_BASE_URL: "https://app.sentineldesk.example",
         WEBAUTHN_RP_ID: "sentineldesk.example",
         KMS_PROVIDER: "gcp-kms",
-        GCP_SERVICE_ACCOUNT_JSON: '{"client_email":"sa@p.iam.gserviceaccount.com","private_key":"k"}',
+        GCP_SERVICE_ACCOUNT_JSON:
+          '{"client_email":"sa@p.iam.gserviceaccount.com","private_key":"k"}',
         GCP_KMS_KEY_RESOURCE: "projects/p/locations/global/keyRings/kr/cryptoKeys/k",
         RATE_LIMIT_BACKEND: "upstash",
         UPSTASH_REDIS_REST_URL: "https://redis.upstash.io",

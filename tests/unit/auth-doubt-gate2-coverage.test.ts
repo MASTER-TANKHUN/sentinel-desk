@@ -825,9 +825,19 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
     // 4. verifyEmailIp rate limit (15/15m) -> 429 + email_index uid mismatch rejection
     const rlVerifyMeta = ctx.makeMeta("198.51.100.92");
     for (let i = 0; i < 15; i++) {
-      await verifyEmailToken("short", rlVerifyMeta, ctx.deps);
+      await verifyEmailToken(
+        { token: "short", password: "unused-password" },
+        rlVerifyMeta,
+        ctx.deps,
+      );
     }
-    expect(await verifyEmailToken("short", rlVerifyMeta, ctx.deps)).toMatchObject({
+    expect(
+      await verifyEmailToken(
+        { token: "short", password: "unused-password" },
+        rlVerifyMeta,
+        ctx.deps,
+      ),
+    ).toMatchObject({
       ok: false,
       status: 429,
       code: "RATE_LIMITED",
@@ -852,7 +862,9 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
       status: "active",
       emailVerified: false,
     });
-    expect(await verifyEmailToken(misTok, meta, ctx.deps)).toEqual({
+    expect(
+      await verifyEmailToken({ token: misTok, password: "unused-password" }, meta, ctx.deps),
+    ).toEqual({
       ok: false,
       status: 400,
       code: "INVALID_OR_EXPIRED_TOKEN",
@@ -872,7 +884,7 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
     );
     expect(sFirst.ok && Boolean(sFirst.outboxId)).toBe(true);
 
-    // Unexpired duplicate -> silent CHECK_YOUR_EMAIL (outboxId: null)
+    // Unexpired duplicate -> same public answer, same uid, and a fresh verification mail
     const sDup = await signupUser(
       {
         email: pendEmail,
@@ -883,7 +895,8 @@ describe("Doubt Gate 2 — Deep Branch & Boundary Coverage (Cookies, Helpers, Se
       ctx.makeMeta("198.51.100.94"),
       ctx.deps,
     );
-    expect(sDup).toEqual({ ok: true, code: "CHECK_YOUR_EMAIL", outboxId: null });
+    expect(sDup).toMatchObject({ ok: true, code: "CHECK_YOUR_EMAIL" });
+    expect(sDup.ok && Boolean(sDup.outboxId)).toBe(true);
 
     // 6. Per-email loginEmail rate limit (20 across 20 distinct IPs -> 21st blocked 429!)
     const targetEmail = "spray-target@example.com";

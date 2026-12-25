@@ -252,7 +252,11 @@ async function assertAllSecurityInvariants(m: AuthModel, r: AuthSimReal): Promis
 class VerifyEmailCmd implements fc.AsyncCommand<AuthModel, AuthSimReal> {
   check = (m: Readonly<AuthModel>) => !m.emailVerified && !m.suspended;
   async run(m: AuthModel, r: AuthSimReal) {
-    const res = await verifyEmailToken(r.verifyToken, r.deviceMeta.laptop(), r.deps);
+    const res = await verifyEmailToken(
+      { token: r.verifyToken, password: r.passwords[m.passwordIndex] as string },
+      r.deviceMeta.laptop(),
+      r.deps,
+    );
     expect(res.ok).toBe(true);
     m.emailVerified = true;
     await assertAllSecurityInvariants(m, r);
@@ -800,7 +804,11 @@ describe("Stage 3.5 — Light Deterministic Stateful Simulation (Auth State Mach
           },
         );
         if (!s.ok || !deepVerifyToken) throw new Error("signup failed");
-        const v = await verifyEmailToken(deepVerifyToken, deviceMeta.laptop(), deps);
+        const v = await verifyEmailToken(
+          { token: deepVerifyToken, password: passwords[0] as string },
+          deviceMeta.laptop(),
+          deps,
+        );
         if (!v.ok) throw new Error("verify failed");
 
         const preLogin = await loginWithPassword(

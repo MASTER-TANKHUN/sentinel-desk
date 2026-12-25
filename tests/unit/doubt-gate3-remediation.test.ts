@@ -284,7 +284,11 @@ describe("Doubt Gate 3 — Adversarial Remediation Regressions", () => {
       meta,
       h.deps,
     );
-    await verifyEmailToken(h.tokens.consumeVerifyToken() ?? "", meta, h.deps);
+    await verifyEmailToken(
+      { token: h.tokens.consumeVerifyToken() ?? "", password: "Quantum-Harbor-Vault-8842!" },
+      meta,
+      h.deps,
+    );
     const uid = Array.from(h.fake.store.get("users")?.keys() ?? [])[0] as string;
 
     const setup = await startTotpSetup({ uid, email: "mfa-race@sentineldesk.local" }, h.deps);
@@ -375,7 +379,11 @@ describe("Doubt Gate 3 — Adversarial Remediation Regressions", () => {
       meta,
       h.deps,
     );
-    await verifyEmailToken(h.tokens.consumeVerifyToken() ?? "", meta, h.deps);
+    await verifyEmailToken(
+      { token: h.tokens.consumeVerifyToken() ?? "", password: "Quantum-Harbor-Vault-9911!" },
+      meta,
+      h.deps,
+    );
     const uid = Array.from(h.fake.store.get("users")?.keys() ?? [])[0] as string;
 
     const regStart = await startPasskeyRegistration(

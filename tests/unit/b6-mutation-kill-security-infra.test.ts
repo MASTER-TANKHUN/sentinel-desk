@@ -820,13 +820,14 @@ describe("B6.2 Widened Stryker Kill Suite — Security, Proxy, Mail, Cron, Helpe
       // Exact EN & TH template assertions (with and without displayName / URL)
       for (const locale of ["en", "th"] as const) {
         const vNoName = renderAuthEmailTemplate("verify_email", locale, {});
-        expect(vNoName.text).toContain("Operator");
+        expect(vNoName.text).not.toContain("Operator");
         expect(vNoName.text).not.toContain("Stryker");
         const vNamed = renderAuthEmailTemplate("verify_email", locale, {
           displayName: "Nora",
           verifyUrl: "https://sd.test/v",
         });
-        expect(vNamed.text).toContain("Nora");
+        // Registrant-supplied text never reaches a mailbox that has not been proven yet
+        expect(vNamed.text + vNamed.html).not.toContain("Nora");
         expect(vNamed.text).toContain("https://sd.test/v");
         expect(vNamed.subject).toContain("SentinelDesk");
 

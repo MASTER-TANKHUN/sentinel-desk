@@ -25,6 +25,9 @@ export default async function VerifyEmailPage({ params }: { params: Promise<{ lo
       <VerifyEmailForm
         locale={locale}
         copy={{
+          passwordLabel: t("passwordLabel"),
+          passwordHint: t("verifyEmail.passwordHint"),
+          resetInstead: t("verifyEmail.resetInstead"),
           submit: t("verifyEmail.submit"),
           successTitle: t("verifyEmail.successTitle"),
           successBody: t("verifyEmail.successBody"),

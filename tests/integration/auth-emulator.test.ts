@@ -184,8 +184,24 @@ describe("Phase 2 Real Firestore Emulator Integration (Atomic Tx, Outbox Sweep, 
     expect(verifyToken.length).toBeGreaterThan(20);
 
     // 3. Verify email single-use
-    expect((await verifyEmailToken(verifyToken, metaLaptop, deps)).ok).toBe(true);
-    expect((await verifyEmailToken(verifyToken, metaLaptop, deps)).ok).toBe(false);
+    expect(
+      (
+        await verifyEmailToken(
+          { token: verifyToken, password: "Emulator-Strong-Password-2!" },
+          metaLaptop,
+          deps,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await verifyEmailToken(
+          { token: verifyToken, password: "Emulator-Strong-Password-2!" },
+          metaLaptop,
+          deps,
+        )
+      ).ok,
+    ).toBe(false);
 
     // 4. Login -> mandatory mfa_setup -> confirm TOTP -> full session
     const loginNoMfa = await loginWithPassword(

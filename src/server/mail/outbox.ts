@@ -106,8 +106,8 @@ export function renderAuthEmailTemplate(
       case "verify_email":
         return {
           subject: "SentinelDesk — ยืนยันอีเมลสำหรับบัญชีของคุณ",
-          html: `<p>สวัสดี ${safeName}</p><p>กรุณายืนยันอีเมลภายใน 24 ชั่วโมงผ่านลิงก์ด้านล่าง:</p><p><a href="${safeUrl}">${safeUrl}</a></p><p>หากคุณไม่ได้สมัครบัญชีนี้ สามารถละเว้นอีเมลนี้ได้อย่างปลอดภัย</p>`,
-          text: `สวัสดี ${payload.displayName ?? "Operator"}\nยืนยันอีเมลของคุณ: ${rawUrl}\nหากคุณไม่ได้สมัครบัญชีนี้ สามารถละเว้นอีเมลนี้ได้อย่างปลอดภัย`,
+          html: `<p>กรุณายืนยันอีเมลภายใน 24 ชั่วโมงผ่านลิงก์ด้านล่าง:</p><p><a href="${safeUrl}">${safeUrl}</a></p><p>หากคุณไม่ได้สมัครบัญชีนี้ สามารถละเว้นอีเมลนี้ได้อย่างปลอดภัย</p>`,
+          text: `ยืนยันอีเมลของคุณ: ${rawUrl}\nหากคุณไม่ได้สมัครบัญชีนี้ สามารถละเว้นอีเมลนี้ได้อย่างปลอดภัย`,
         };
       case "reset_password":
         return {
@@ -140,8 +140,8 @@ export function renderAuthEmailTemplate(
     case "verify_email":
       return {
         subject: "SentinelDesk — Verify your email address",
-        html: `<p>Hello ${safeName},</p><p>Confirm your email within 24 hours using the link below:</p><p><a href="${safeUrl}">${safeUrl}</a></p><p>If you did not create this account, you can safely ignore this email.</p>`,
-        text: `Hello ${payload.displayName ?? "Operator"}, verify your email: ${rawUrl}\nIf you did not create this account, you can safely ignore this email.`,
+        html: `<p>Confirm your email within 24 hours using the link below:</p><p><a href="${safeUrl}">${safeUrl}</a></p><p>If you did not create this account, you can safely ignore this email.</p>`,
+        text: `Verify your email: ${rawUrl}\nIf you did not create this account, you can safely ignore this email.`,
       };
     case "reset_password":
       return {
