@@ -717,14 +717,14 @@ export async function verifyAllAuditShards(
   const pageSize = deps.pageSize ?? AUDIT_VERIFY_PAGE_SIZE;
   const nowMs = (deps.now ?? (() => new Date()))().getTime();
 
-  const [cpLoad, headSnaps] = await Promise.all([
-    loadVerifiedCheckpoints(db, keyRing),
-    Promise.all(
-      Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) =>
-        db.collection("audit_heads").doc(`shard_${shard}`).get(),
-      ),
+  // The log keeps growing while we read. Checkpoints first, then heads, then rows up to that head: every
+  // later read can only be ahead of the earlier one, so honest appends never look like tampering.
+  const cpLoad = await loadVerifiedCheckpoints(db, keyRing);
+  const headSnaps = await Promise.all(
+    Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) =>
+      db.collection("audit_heads").doc(`shard_${shard}`).get(),
     ),
-  ]);
+  );
   const verifiedCheckpoints = cpLoad.checkpoints;
 
   let totalChecked = 0;
@@ -807,7 +807,11 @@ export async function verifyAllAuditShards(
     let shardFailed = false;
 
     while (true) {
-      let query = db.collection("audit_logs").where("shard", "==", shard).orderBy("seq", "asc");
+      let query = db
+        .collection("audit_logs")
+        .where("shard", "==", shard)
+        .where("seq", "<=", headSeq)
+        .orderBy("seq", "asc");
       if (lastLogDoc !== undefined) {
         query = query.startAfter(lastLogDoc);
       }
@@ -936,14 +940,29 @@ export async function verifyAllAuditShards(
         });
         continue;
       }
-    } else if (postChecked > 0) {
-      // Entries exist past headSeq (head regression / orphaned entries)
-      failedShards.push({
-        shard,
-        failedIndex: Math.max(0, shardChecked - 1),
-        reason: "HEAD_TAIL_MISMATCH",
-      });
-      continue;
+    }
+
+    // Rows above the head we started from are fine only if the head has moved past them since;
+    // otherwise the head was rewound or the rows were planted.
+    const beyondSnap = await db
+      .collection("audit_logs")
+      .where("shard", "==", shard)
+      .where("seq", ">", headSeq)
+      .orderBy("seq", "asc")
+      .limit(1)
+      .get();
+    const beyond = beyondSnap.docs[0]?.data() as SignedAuditEntry | undefined;
+    if (beyond) {
+      const freshHead = await db.collection("audit_heads").doc(`shard_${shard}`).get();
+      const freshSeq = (freshHead.data() as { lastSeq?: number } | undefined)?.lastSeq ?? 0;
+      if (freshSeq < beyond.seq) {
+        failedShards.push({
+          shard,
+          failedIndex: Math.max(0, shardChecked - 1),
+          reason: "HEAD_TAIL_MISMATCH",
+        });
+        continue;
+      }
     }
 
     totalChecked += shardChecked;
