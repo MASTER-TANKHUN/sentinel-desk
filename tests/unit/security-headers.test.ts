@@ -204,6 +204,7 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
     });
     expect(tokenHeaders.get("Referrer-Policy")).toBe("no-referrer");
     expect(tokenHeaders.get("Cache-Control")).toBe("no-store, private");
+    expect(tokenHeaders.get("X-Robots-Tag")).toBe("noindex, nofollow");
     expect(tokenHeaders.get("Strict-Transport-Security")).toBe(
       "max-age=63072000; includeSubDomains; preload",
     );
@@ -215,6 +216,22 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
     expect(tokenHeaders.get("Permissions-Policy")).toBe(
       "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()",
     );
+
+    const authHeaders = buildSecurityHeaders({
+      zone: "auth",
+      nonce,
+      isDev: false,
+      isHttps: false,
+    });
+    expect(authHeaders.get("X-Robots-Tag")).toBe("noindex, nofollow");
+
+    const privateHeaders = buildSecurityHeaders({
+      zone: "private",
+      nonce,
+      isDev: false,
+      isHttps: false,
+    });
+    expect(privateHeaders.get("X-Robots-Tag")).toBe("noindex, nofollow");
 
     const apiHeaders = buildSecurityHeaders({ zone: "api", nonce, isDev: false, isHttps: false });
     expect(apiHeaders.get("Referrer-Policy")).toBe("no-referrer");
@@ -228,15 +245,16 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
     });
     expect(localPublicHeaders.get("Referrer-Policy")).toBe("strict-origin-when-cross-origin");
     expect(localPublicHeaders.get("Cache-Control")).toBe("no-store, private");
+    expect(localPublicHeaders.get("X-Robots-Tag")).toBeNull();
     expect(localPublicHeaders.get("Strict-Transport-Security")).toBeNull();
   });
 
   it("matches dynamic/API extension paths in proxy matcher while skipping only Next internals and anchored root static files (F03)", () => {
     const expectedPattern =
-      "/((?!_next/static/|_next/image(?:/|$)|(?:favicon\\.ico|robots\\.txt|sitemap\\.xml)$).*)";
+      "/((?!_next/static/|_next/image(?:/|$)|(?:favicon\\.ico|robots\\.txt|sitemap\\.xml|opengraph-image)$).*)";
     expect(proxyConfig.matcher[0]).toBe(expectedPattern);
     const re =
-      /^\/((?!_next\/static\/|_next\/image(?:\/|$)|(?:favicon\.ico|robots\.txt|sitemap\.xml)$).*)$/;
+      /^\/((?!_next\/static\/|_next\/image(?:\/|$)|(?:favicon\.ico|robots\.txt|sitemap\.xml|opengraph-image)$).*)$/;
 
     // Must be intercepted by proxy.ts
     for (const mustMatch of [
@@ -247,6 +265,7 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
       "/robots.txt/anything",
       "/sitemap.xml/evil",
       "/favicon.ico/evil",
+      "/opengraph-image/evil",
       "/en",
       "/.well-known/security.txt",
     ]) {
@@ -260,6 +279,7 @@ describe("security headers and Split CSP policy (ADR-01 / ASVS 5.0 V3 & V14)", (
       "/favicon.ico",
       "/robots.txt",
       "/sitemap.xml",
+      "/opengraph-image",
     ]) {
       const pathOnly = mustSkip.split("?")[0] ?? mustSkip;
       expect(re.test(pathOnly), `Expected proxy matcher to skip: ${pathOnly}`).toBe(false);

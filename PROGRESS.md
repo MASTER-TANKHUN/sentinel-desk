@@ -1,11 +1,11 @@
 # SentinelDesk — Project Progress & Cold-Start Handoff
 
 > **Last Updated:** 2026-12-25
-> **Current Milestone:** **PHASE 4 (MODULES 8, 9, 11 + M15 DUAL DOUBT GATE `DG4-01`–`DG4-16`) COMPLETE ON `feat/phase4-settings-admin` — ALL GATES EXIT 0 (`365/365` UNIT/PBT/DST, `3/3` FIRESTORE RULES, `3/3` REAL EMULATOR, `189.29 KB` BUNDLE, `7/7` PLAYWRIGHT E2E + AXE WCAG AA)**
-> **Plan Mutations Recorded:** **M1–M3** (Doubt Gate 1), **M4–M6** (Doubt Gate 2), **M7–M10** (Opus 5.5 + Extra rev 2, Locked Decisions **D1–D7**), **M11** (Phase 4 Ultra-Hardened Super-Admin & Audit Console + Phases 3 & 6 Anti-Outage Resilience), **M12** (Phase 3 Core Domain & Doubt Gate Hardening), **M13** (Phase 3.5 Relentless Breaker Remediation — 13/13 Bugs Fixed), **M14** (Opus 5.6 Principal AppSec Audit + Findings #11–#17 + Locked Decisions **D8–D14** + Doubt Gate #1 & #2 11 Verified Fixes), **M15** (Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate `DG4-01`–`DG4-16` 16 Verified Fixes).
+> **Current Milestone:** **PHASE 5 (MODULES 10 & 12 + M16 DUAL DOUBT GATE `DG5-01`–`DG5-16`) COMPLETE ON `feat/phase5-seo-landing` — ALL GATES EXIT 0 (`371/371` UNIT/PBT/DST, `3/3` FIRESTORE RULES, `3/3` REAL EMULATOR, `187.34 KB` BUNDLE, `10/10` PLAYWRIGHT E2E + AXE WCAG 2.2 AA DESKTOP/MOBILE/DARK + `break-ui` 320–1440px & 200% ZOOM)**
+> **Plan Mutations Recorded:** **M1–M3** (Doubt Gate 1), **M4–M6** (Doubt Gate 2), **M7–M10** (Opus 5.5 + Extra rev 2, Locked Decisions **D1–D7**), **M11** (Phase 4 Ultra-Hardened Super-Admin & Audit Console + Phases 3 & 6 Anti-Outage Resilience), **M12** (Phase 3 Core Domain & Doubt Gate Hardening), **M13** (Phase 3.5 Relentless Breaker Remediation — 13/13 Bugs Fixed), **M14** (Opus 5.6 Principal AppSec Audit + Findings #11–#17 + Locked Decisions **D8–D14** + Doubt Gate #1 & #2 11 Verified Fixes), **M15** (Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate `DG4-01`–`DG4-16` 16 Verified Fixes), **M16** (Phase 5 Modules 10 & 12 Public SEO + Dual Doubt Gate `DG5-01`–`DG5-16` 16 Verified Fixes).
 > **Next Steps:**
-> 1. Await Master T's approval to merge `feat/phase4-settings-admin` → `main`.
-> 2. Remaining phases on roadmap: **2 phases left** — **Phase 5** (Public SEO Landing + Credits `Master T` + `break-ui` visual/i18n/a11y polish), **Phase 6** (Final Red-Team, `/api/health` + Fault-Injection Suite, Staging `NV-1..3`, Production Launch / GitHub release `sentinel-desk`).
+> 1. Await Master T's visual sign-off & approval to merge `feat/phase5-seo-landing` → `main`.
+> 2. Remaining phases on roadmap: **1 phase left** — **Phase 6** (`scripts/seed-local.ts`, `/api/health` + `/api/internal/health` + Fault-Injection Suite, 40+ Red-Team & Concurrency Playwright E2E, `spec-to-code-compliance`, Ops/Pentest Docs, Production Launch / GitHub release `sentinel-desk`).
 
 ---
 
@@ -19,6 +19,7 @@
   - [docs/OPUS-AUDIT-RECONCILIATION.md](./docs/OPUS-AUDIT-RECONCILIATION.md) — Opus 5.5 + Extra (`OPUS-01..24`, `F-03/04`, `X-01..04`, `SD-08/11`, `EX-*`, `CQ-*`) & Doubt Gate 3 (`DG-H1/H2`, `DG-M1..M7`) full remediation table & PoC proof.
   - [docs/PHASE3-AUDIT-RECONCILIATION.md](./docs/PHASE3-AUDIT-RECONCILIATION.md) — Phase 3 Core Domain, Doubt Gate (`DG3-B-H1..L1`, `DG3-F-H1..L4`, **M12**) & Phase 3.5 Relentless Breaker Remediation (`#1`–`#13`, **M13**) full remediation table & gate proof.
   - [docs/PHASE4-AUDIT-RECONCILIATION.md](./docs/PHASE4-AUDIT-RECONCILIATION.md) — Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate Remediation (`DG4-01`–`DG4-16`, **M15**) full remediation table & gate proof.
+  - [docs/PHASE5-AUDIT-RECONCILIATION.md](./docs/PHASE5-AUDIT-RECONCILIATION.md) — Phase 5 Modules 10 & 12 Bilingual Public SEO, Pure-RSC Landing/Credits, `break-ui` + Dual Doubt Gate Remediation (`DG5-01`–`DG5-16`, **M16**) full remediation table & gate proof.
   - [docs/VERCEL-PROD-CHECKLIST.md](./docs/VERCEL-PROD-CHECKLIST.md) — Out-of-band Firestore TTL index deploy, 7 distinct secrets (`CRON_SECRET`), Vercel Crons, Cloud KMS CRC-32C, Upstash timeout alerting, key rotation runbook, and `NV-1..3` staging checks.
 - **Reference Security Baseline:** [MASTER-TANKHUN/SecureAuth](https://github.com/MASTER-TANKHUN/SecureAuth).
 
@@ -63,15 +64,15 @@ All **7 batches (`B0`–`B7`)** from `RECONCILIATION_PLAN.md` rev 2 + **Doubt Ga
 
 ---
 
-## 5. Fresh Verification Gate Results (2026-12-25 — Post Phase 4 / M15 Dual Doubt Gate Remediation)
+## 5. Fresh Verification Gate Results (2026-12-25 — Post Phase 5 / M16 Dual Doubt Gate Remediation)
 
 | Gate | Command | Verified Result |
 |---|---|---|
-| **1. Format + Typecheck + Lint** | `npx biome lint .` (`273` files) + `tsc --noEmit` + `eslint .` | **Exit 0** — 0 errors, 0 warnings |
-| **2. Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **Exit 0** — **`62/62` files, `365/365` tests** (`6.99s`, incl. Step-Up, Profile/Change-Email, Settings/MFA/Sessions/PDPA, Super-Admin/Audit, Route Guards, & all 16 Doubt Gate fixes `DG4-01`–`DG4-16`) |
+| **1. Format + Typecheck + Lint** | `npx biome lint .` (`282` files) + `tsc --noEmit` + `eslint .` | **Exit 0** — 0 errors, 0 warnings |
+| **2. Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **Exit 0** — **`63/63` files, `371/371` tests** (incl. Phase 5 SEO/JSON-LD/`robots`/`sitemap`/`security.txt`, WCAG 1.4.11 `--line-strong`, `X-Robots-Tag` on `auth`/`auth_token`, & on-disk control path check) |
 | **3. Firestore Rules** | `firebase emulators:exec --only firestore "pnpm exec vitest run --config vitest.rules.config.ts tests/rules/firestore.rules.test.ts"` | **Exit 0** — **`1/1` file, `3/3` tests** (100% deny-all; `storage.rules` unchanged, port `9199` occupied by user process) |
-| **4. Real Firestore Emulator Integration** | `firebase emulators:exec --only firestore "pnpm exec vitest run --config vitest.integration.config.ts"` | **Exit 0** — **`3/3` files, `3/3` passed** (`18.69s`: Auth, Core Domain, & Phase 4 composite indexes + 16-shard fan-out benchmark) |
-| **5. Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — **`189.29 KB` gzipped** (`<= 190 KB` budget), 0 Firebase keys, 0 secrets, 0 `.map` |
-| **6. Playwright E2E + Real Emulator** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **Exit 0** — **`7/7` passed** (`53.1s`, Axe WCAG AA 0 critical/serious violations across EN/TH Auth, Core Domain, Profile, Settings, Admin 403/200 & Audit Console, 0 CSP violations) |
+| **4. Real Firestore Emulator Integration** | `pnpm test:integration` | **Exit 0** — **`3/3` files, `3/3` passed** (`20.98s`: Auth, Core Domain, & Phase 4 composite indexes + 16-shard fan-out benchmark) |
+| **5. Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — **`187.34 KB` gzipped** (`<= 190 KB` budget — down from `189.29 KB` via Pure RSC `0 KB` public pages + ADR-01 `not-found.tsx`), 0 Firebase keys, 0 secrets, 0 `.map` |
+| **6. Playwright E2E + Real Emulator** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **Exit 0** — **`10/10` passed** (`1.2m`, Desktop + `320px` Mobile + OS Dark Mode Axe WCAG 2.2 AA `0` critical/serious, `break-ui` `320–1440px` + 200% zoom `0` overflow, `0` CSP violations) |
 
 > **Pre-Deploy Index Requirement (M14 + M15):** Deploy **7 composite indexes** to `READY` before rolling out code: M14 (`audit_outbox(status, shard, createdAt)`, `email_outbox(status, nextAttemptAt)`, `audit_logs(actorUid, eventType, createdAt)`, `audit_logs(shard, seq DESC)`) + M15 (`users(status, createdAt DESC)`, `users(role, createdAt DESC)`, `session_families(uid, revokedAt, updatedAt DESC)`).

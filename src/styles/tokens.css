@@ -10,7 +10,7 @@
   --ink: #121311;
   --muted: #5a5952;
   --line: color-mix(in srgb, var(--ink) 16%, transparent);
-  --line-strong: color-mix(in srgb, var(--ink) 36%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 48%, transparent);
 
   /* Domain Signal: Security Seal Vermilion (split roles) */
   --accent: #c93b1f;
@@ -51,7 +51,7 @@
   --ink: #efede5;
   --muted: #9f9d94;
   --line: color-mix(in srgb, var(--ink) 16%, transparent);
-  --line-strong: color-mix(in srgb, var(--ink) 34%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 40%, transparent);
 
   --accent: #e85a3c;
   --accent-fill: #c93b1f;
@@ -64,4 +64,29 @@
   --sev-medium: #e0b24c;
   --sev-low: #7cb2f5;
   --status-verified: #56c993;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --paper: #0d0e0d;
+    --surface: #151715;
+    --paper-2: #1d201d;
+    --ink: #efede5;
+    --muted: #9f9d94;
+    --line: color-mix(in srgb, var(--ink) 16%, transparent);
+    --line-strong: color-mix(in srgb, var(--ink) 40%, transparent);
+
+    --accent: #e85a3c;
+    --accent-fill: #c93b1f;
+    --accent-ink: #f28068;
+    --accent-contrast: #faf9f5;
+
+    --sev-critical: #f0757c;
+    --sev-high: #f0945e;
+    --sev-medium: #e0b24c;
+    --sev-low: #7cb2f5;
+    --status-verified: #56c993;
+  }
 }

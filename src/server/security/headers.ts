@@ -223,8 +223,8 @@ export function buildSecurityHeaders(options: CspBuildOptions): Headers {
   // Per ADR-01 Mutation M1: every per-request nonced HTML / API response MUST be non-cacheable
   headers.set("Cache-Control", "no-store, private");
 
-  // M11: Prevent search engine indexing on all private workspace & Super-Admin routes
-  if (options.zone === "private") {
+  // M11 / DG5-04: Prevent search engine indexing on all private workspace, Super-Admin, and Auth routes
+  if (options.zone === "private" || options.zone === "auth" || options.zone === "auth_token") {
     headers.set("X-Robots-Tag", "noindex, nofollow");
   }
 

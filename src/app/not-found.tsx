@@ -1,5 +1,3 @@
-import Link from "next/link";
-
 export default function RootNotFound() {
   return (
     <html lang="en">
@@ -13,12 +11,14 @@ export default function RootNotFound() {
             The requested route does not exist or is unavailable.
           </p>
           <div className="mt-6">
-            <Link
+            {/* ADR-01: Full-document navigation crossing private/404 -> public CSP boundary */}
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- ADR-01 intentional full-document CSP zone reload */}
+            <a
               href="/en"
               className="btn-press inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--accent-fill)] px-4 py-2 text-sm font-medium text-[var(--accent-contrast)]"
             >
               Return to SentinelDesk
-            </Link>
+            </a>
           </div>
         </main>
       </body>

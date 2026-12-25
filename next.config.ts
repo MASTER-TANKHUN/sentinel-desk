@@ -33,6 +33,10 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      {
+        source: "/opengraph-image",
+        headers: [{ key: "Cross-Origin-Resource-Policy", value: "cross-origin" }],
+      },
     ];
   },
 };

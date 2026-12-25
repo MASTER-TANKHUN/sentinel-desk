@@ -12,6 +12,7 @@ import { hasLocale } from "next-intl";
 import { getTranslations, setRequestLocale } from "next-intl/server";
 import type { ReactNode } from "react";
 import { routing } from "@/i18n/routing";
+import { getCanonicalSiteOrigin } from "@/lib/seo";
 
 const fontDisplay = Archivo({
   subsets: ["latin"],
@@ -60,6 +61,7 @@ export async function generateMetadata({
   const t = await getTranslations({ locale: resolvedLocale, namespace: "meta" });
 
   return {
+    metadataBase: new URL(getCanonicalSiteOrigin()),
     title: {
       default: t("title"),
       template: "%s | SentinelDesk",
