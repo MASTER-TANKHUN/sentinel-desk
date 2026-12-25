@@ -626,7 +626,9 @@
     "footerLead": "SentinelDesk — Forensic vulnerability, findings, and remediation triage on a zero-client-DB Firestore architecture.",
     "footerCreatorPrefix": "Designed and built by",
     "footerBaseline": "OWASP ASVS 5.0 L2 + L3 Application Controls · Zero Client Firebase SDK",
-    "opensNewTab": " (opens in a new tab)"
+    "opensNewTab": " (opens in a new tab)",
+    "themeSwitchToDark": "Switch to dark mode",
+    "themeSwitchToLight": "Switch to light mode"
   },
   "landing": {
     "metaTitle": "SentinelDesk — Zero-Client-DB Vulnerability & Remediation Triage",

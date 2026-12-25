@@ -50,9 +50,19 @@ Two independent read-only auditors inspected security/routing/SEO and UX/WCAG 2.
 
 | Gate | Command | Result |
 |---|---|---|
-| **Biome + ESLint Security + Typecheck** | `npx biome lint .` (`282` files) + `pnpm lint:security` + `pnpm typecheck` | **Exit 0** — 0 errors, 0 warnings |
+| **Biome + ESLint Security + Typecheck** | `npx biome lint .` (`283` files) + `pnpm lint:security` + `pnpm typecheck` | **Exit 0** — 0 errors, 0 warnings |
 | **Unit + PBT + DST + Copy/Contrast Lint** | `pnpm test:unit` | **Exit 0** — **`63/63` files, `371/371` tests** |
 | **Firestore Security Rules** | `firebase emulators:exec --only firestore "... firestore.rules.test.ts"` | **Exit 0** — **`1/1` file, `3/3` tests** (`storage.rules` untouched; port `9199` busy) |
 | **Real Firestore Emulator Integration** | `pnpm test:integration` | **Exit 0** — **`3/3` suites PASS** (`20.98s`) |
-| **Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — **`187.34 KB` gzipped** (`<= 190 KB`), 0 secrets, 0 `.map`, 0 Firebase client keys |
-| **Playwright E2E + Axe WCAG 2.2 AA + `break-ui`** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **Exit 0** — **`10/10` passed** (`1.2m`, Desktop + 320px Mobile + OS Dark Mode Axe 0 critical/serious, `320–1440px` + 200% zoom 0 overflow, 0 CSP violations) |
+| **Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — **`188.48 KB` gzipped** (`<= 190 KB`, incl. SSR-persisted `ThemeToggle`), 0 secrets, 0 `.map`, 0 Firebase client keys |
+| **Playwright E2E + Axe WCAG 2.2 AA + `break-ui`** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **Exit 0** — **`10/10` passed** (`1.2m`, Desktop + 320px Mobile + OS Dark Mode + ThemeToggle cookie persistence Axe 0 critical/serious, `320–1440px` + 200% zoom 0 overflow, 0 CSP violations) |
+
+---
+
+## 4. Visual Craft De-Slop Redesign (Post-Screenshot Human Review)
+
+Following visual inspection of the initial archival-paper build, the design system was rebuilt to eliminate **Wave-2 AI Slop** (muddy cream `#f3f1ea`, terracotta primary CTAs clashing with severity colors, gratuitous `Instrument Serif` italic accents, and repetitive `01–06` rounded bento cards):
+- **Palette:** Crisp neutral monochrome Light (`#ffffff` / `#f6f8fa` / `#eaeef2`) and deep carbon-slate Dark (`#0b0d11` / `#12161d` / `#1b212b`), high-contrast monochrome CTAs (`#0f172a` ↔ `#f1f5f9`), and cool Cobalt Blue (`#0969da` / `#58a6ff`) technical signals so red/orange/amber/green remain 100% exclusive to security severity & verification states.
+- **Zero-FOUC Theme Toggle:** Added `src/components/public/ThemeToggle.tsx` persisted via allowlisted `sd_theme` cookie read in SSR `src/app/[locale]/layout.tsx` (zero inline scripts, Strict CSP compliant).
+- **Layout:** Replaced boxed cards with an open horizontal hairline Verification Spec Strip, GitHub-Security-style open Findings ledger, full-width hairline `TRACE-01`..`TRACE-05` Attack Trace Inspector, and open 2-column Structural Boundaries specification ledger.
+

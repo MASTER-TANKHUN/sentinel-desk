@@ -626,7 +626,9 @@
     "footerLead": "SentinelDesk — ระบบคัดแยกช่องโหว่ หลักฐาน และงานแก้ไขบนสถาปัตยกรรม Firestore แบบไม่เปิดฝั่งไคลเอนต์",
     "footerCreatorPrefix": "ออกแบบและพัฒนาโดย",
     "footerBaseline": "OWASP ASVS 5.0 L2 + L3 ระดับแอปพลิเคชัน · ปิด Firebase SDK ฝั่งไคลเอนต์ทั้งหมด",
-    "opensNewTab": " (เปิดในแท็บใหม่)"
+    "opensNewTab": " (เปิดในแท็บใหม่)",
+    "themeSwitchToDark": "สลับเป็นโหมดมืด",
+    "themeSwitchToLight": "สลับเป็นโหมดสว่าง"
   },
   "landing": {
     "metaTitle": "SentinelDesk — ระบบจัดการช่องโหว่และงานแก้ไขบน Firestore ปิดตายฝั่งไคลเอนต์",

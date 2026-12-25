@@ -110,10 +110,28 @@ test.describe("Phase 5: Bilingual Public SEO, Static Demo Ledger, Attack Trace, 
       expect(violations, `CSP violations on ${route}`).toEqual([]);
     }
 
-    // Interactive Defense-in-Depth Attack Trace Inspector (click + keyboard Enter) + skip-to-main on /en
+    // Interactive Light/Dark ThemeToggle + cookie persistence across reload (0-FOUC, 0 CSP violations)
+    await page.emulateMedia({ colorScheme: "light" });
     await page.goto("/en", { waitUntil: "networkidle" });
     await expect(page.getByText("SD-DEMO-014")).toBeVisible();
     await expect(page.getByText("SD-DEMO-033")).toBeVisible();
+
+    const toggle = page.getByTestId("theme-toggle");
+    await toggle.click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    const persistedDarkBg = await page.evaluate(
+      () => window.getComputedStyle(document.documentElement).backgroundColor,
+    );
+    expect(persistedDarkBg).toBe("rgb(11, 13, 17)");
+
+    // Toggle back to light and verify persistence
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page.context().clearCookies();
 
     const skipLink = page.locator('a[href="#main"]');
     await skipLink.focus();
@@ -219,8 +237,8 @@ test.describe("Phase 5: Bilingual Public SEO, Static Demo Ledger, Attack Trace, 
       const darkBg = await page.evaluate(
         () => window.getComputedStyle(document.documentElement).backgroundColor,
       );
-      expect(darkBg, `OS dark mode must activate obsidian background on ${route}`).toBe(
-        "rgb(13, 14, 13)",
+      expect(darkBg, `OS dark mode must activate carbon-slate background on ${route}`).toBe(
+        "rgb(11, 13, 17)",
       );
       const darkAxe = await new AxeBuilder({ page })
         .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])

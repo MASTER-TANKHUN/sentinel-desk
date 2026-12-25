@@ -1,6 +1,8 @@
-import { ArrowUpRight, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, Shield } from "lucide-react";
+import { cookies } from "next/headers";
 import { getTranslations } from "next-intl/server";
 import type { ReactNode } from "react";
+import { ThemeToggle } from "@/components/public/ThemeToggle";
 import { CREATOR_GITHUB_URL, CREATOR_HANDLE } from "@/lib/seo";
 
 interface PublicShellProps {
@@ -15,7 +17,14 @@ interface PublicShellProps {
  * always receive fresh route-zone Content-Security-Policy headers.
  */
 export async function PublicShell({ locale, activeRoute, children }: PublicShellProps) {
-  const t = await getTranslations({ locale, namespace: "publicNav" });
+  const [t, cookieStore] = await Promise.all([
+    getTranslations({ locale, namespace: "publicNav" }),
+    cookies(),
+  ]);
+
+  const rawTheme = cookieStore.get("sd_theme")?.value;
+  const initialTheme = rawTheme === "light" || rawTheme === "dark" ? rawTheme : null;
+
   const altLocale: "en" | "th" = locale === "en" ? "th" : "en";
   const switchHref = `/${altLocale}${activeRoute}`;
   const isHome = activeRoute === "";
@@ -30,18 +39,15 @@ export async function PublicShell({ locale, activeRoute, children }: PublicShell
         {t("skipToMain")}
       </a>
 
-      <header className="border-b border-[var(--line-strong)] bg-[var(--surface)]">
-        <div className="mx-auto max-w-[var(--max-width)] px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 min-w-0">
+      <header className="border-b border-[var(--line)] bg-[var(--paper)]">
+        <div className="mx-auto max-w-[var(--max-width)] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 min-w-0">
             <a
               href={`/${locale}`}
-              className="inline-flex shrink-0 items-center gap-2.5 text-[var(--ink)] hover:text-[var(--accent-ink)]"
+              className="inline-flex shrink-0 items-center gap-2 text-[var(--ink)] hover:opacity-80"
             >
-              <span
-                className="inline-block h-3.5 w-3.5 shrink-0 bg-[var(--accent)]"
-                aria-hidden="true"
-              />
-              <span className="font-display text-base font-bold">SentinelDesk</span>
+              <Shield className="h-4 w-4 shrink-0 text-[var(--ink)]" aria-hidden="true" />
+              <span className="font-display text-sm sm:text-base font-bold">SentinelDesk</span>
             </a>
 
             <nav
@@ -53,7 +59,7 @@ export async function PublicShell({ locale, activeRoute, children }: PublicShell
                 aria-current={isHome ? "page" : undefined}
                 className={`inline-flex items-center py-1.5 text-sm font-medium ${
                   isHome
-                    ? "text-[var(--ink)] underline decoration-[var(--accent)] decoration-2 underline-offset-4"
+                    ? "text-[var(--ink)] underline decoration-[var(--ink)] decoration-2 underline-offset-4"
                     : "text-[var(--muted)] hover:text-[var(--ink)]"
                 }`}
               >
@@ -64,7 +70,7 @@ export async function PublicShell({ locale, activeRoute, children }: PublicShell
                 aria-current={isCredits ? "page" : undefined}
                 className={`inline-flex items-center py-1.5 text-sm font-medium ${
                   isCredits
-                    ? "text-[var(--ink)] underline decoration-[var(--accent)] decoration-2 underline-offset-4"
+                    ? "text-[var(--ink)] underline decoration-[var(--ink)] decoration-2 underline-offset-4"
                     : "text-[var(--muted)] hover:text-[var(--ink)]"
                 }`}
               >
@@ -79,26 +85,31 @@ export async function PublicShell({ locale, activeRoute, children }: PublicShell
             </nav>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0 max-w-full">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+            <ThemeToggle
+              initialTheme={initialTheme}
+              switchToDarkLabel={t("themeSwitchToDark")}
+              switchToLightLabel={t("themeSwitchToLight")}
+            />
             <a
               href={switchHref}
               hrefLang={altLocale}
               lang={altLocale}
               title={t("switchLocaleAria")}
-              className="inline-flex items-center rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--paper-2)]"
+              className="inline-flex h-8 items-center rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper)] px-2.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface)]"
             >
               {t("switchLocale")}
             </a>
             {/* ADR-01: Full document <a> navigation across Public -> Auth CSP boundary */}
             <a
               href={`/${locale}/auth/login`}
-              className="inline-flex items-center rounded-[4px] border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs sm:text-sm font-medium text-[var(--ink)] hover:bg-[var(--paper-2)]"
+              className="inline-flex h-8 items-center rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper)] px-3 text-xs sm:text-sm font-medium text-[var(--ink)] hover:bg-[var(--surface)]"
             >
               {t("signIn")}
             </a>
             <a
               href={`/${locale}/auth/signup`}
-              className="btn-press inline-flex items-center rounded-[4px] bg-[var(--accent-fill)] px-3 py-1.5 text-xs sm:text-sm font-semibold text-[var(--accent-contrast)] hover:opacity-95"
+              className="btn-press inline-flex h-8 items-center rounded-[4px] bg-[var(--accent-fill)] px-3 text-xs sm:text-sm font-semibold text-[var(--accent-contrast)] hover:opacity-90"
             >
               {t("createAccount")}
             </a>
@@ -110,13 +121,12 @@ export async function PublicShell({ locale, activeRoute, children }: PublicShell
         {children}
       </main>
 
-      <footer className="border-t border-[var(--line-strong)] bg-[var(--surface)]">
+      <footer className="border-t border-[var(--line)] bg-[var(--surface)]">
         <div className="mx-auto max-w-[var(--max-width)] px-4 sm:px-6 py-8 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
           <div className="min-w-0 max-w-xl space-y-2">
-            <div className="inline-flex items-center gap-2 text-xs font-medium text-[var(--accent-ink)]">
-              <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="font-mono-data [overflow-wrap:anywhere]">{t("footerBaseline")}</span>
-            </div>
+            <p className="font-mono-data text-xs text-[var(--muted)] [overflow-wrap:anywhere]">
+              {t("footerBaseline")}
+            </p>
             <p className="text-sm text-[var(--muted)]">{t("footerLead")}</p>
             <p className="text-xs text-[var(--muted)]">
               {t("footerCreatorPrefix")}{" "}

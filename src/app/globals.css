@@ -69,10 +69,6 @@ html[lang="th"] .font-display {
   font-family: var(--font-thai, system-ui), var(--font-display, system-ui), system-ui, sans-serif;
 }
 
-.font-serif-accent {
-  font-family: var(--font-serif, Georgia), Georgia, serif;
-}
-
 .font-mono-data {
   font-family: var(--font-mono, ui-monospace), ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;

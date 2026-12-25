@@ -1,7 +1,7 @@
 # SentinelDesk — Project Progress & Cold-Start Handoff
 
 > **Last Updated:** 2026-12-25
-> **Current Milestone:** **PHASE 5 (MODULES 10 & 12 + M16 DUAL DOUBT GATE `DG5-01`–`DG5-16`) COMPLETE ON `feat/phase5-seo-landing` — ALL GATES EXIT 0 (`371/371` UNIT/PBT/DST, `3/3` FIRESTORE RULES, `3/3` REAL EMULATOR, `187.34 KB` BUNDLE, `10/10` PLAYWRIGHT E2E + AXE WCAG 2.2 AA DESKTOP/MOBILE/DARK + `break-ui` 320–1440px & 200% ZOOM)**
+> **Current Milestone:** **PHASE 5 (MODULES 10 & 12 + M16 DUAL DOUBT GATE + CRISP MONOCHROME TECH DE-SLOP REDESIGN) COMPLETE ON `feat/phase5-seo-landing` — ALL GATES EXIT 0 (`371/371` UNIT/PBT/DST, `3/3` FIRESTORE RULES, `3/3` REAL EMULATOR, `188.48 KB` BUNDLE, `10/10` PLAYWRIGHT E2E + AXE WCAG 2.2 AA DESKTOP/MOBILE/DARK + THEME TOGGLE + `break-ui` 320–1440px & 200% ZOOM)**
 > **Plan Mutations Recorded:** **M1–M3** (Doubt Gate 1), **M4–M6** (Doubt Gate 2), **M7–M10** (Opus 5.5 + Extra rev 2, Locked Decisions **D1–D7**), **M11** (Phase 4 Ultra-Hardened Super-Admin & Audit Console + Phases 3 & 6 Anti-Outage Resilience), **M12** (Phase 3 Core Domain & Doubt Gate Hardening), **M13** (Phase 3.5 Relentless Breaker Remediation — 13/13 Bugs Fixed), **M14** (Opus 5.6 Principal AppSec Audit + Findings #11–#17 + Locked Decisions **D8–D14** + Doubt Gate #1 & #2 11 Verified Fixes), **M15** (Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate `DG4-01`–`DG4-16` 16 Verified Fixes), **M16** (Phase 5 Modules 10 & 12 Public SEO + Dual Doubt Gate `DG5-01`–`DG5-16` 16 Verified Fixes).
 > **Next Steps:**
 > 1. Await Master T's visual sign-off & approval to merge `feat/phase5-seo-landing` → `main`.
@@ -68,11 +68,11 @@ All **7 batches (`B0`–`B7`)** from `RECONCILIATION_PLAN.md` rev 2 + **Doubt Ga
 
 | Gate | Command | Verified Result |
 |---|---|---|
-| **1. Format + Typecheck + Lint** | `npx biome lint .` (`282` files) + `tsc --noEmit` + `eslint .` | **Exit 0** — 0 errors, 0 warnings |
-| **2. Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **Exit 0** — **`63/63` files, `371/371` tests** (incl. Phase 5 SEO/JSON-LD/`robots`/`sitemap`/`security.txt`, WCAG 1.4.11 `--line-strong`, `X-Robots-Tag` on `auth`/`auth_token`, & on-disk control path check) |
+| **1. Format + Typecheck + Lint** | `npx biome lint .` (`283` files) + `tsc --noEmit` + `eslint .` | **Exit 0** — 0 errors, 0 warnings |
+| **2. Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **Exit 0** — **`63/63` files, `371/371` tests** (incl. Crisp Monochrome Tech WCAG 2.2 AA contrast `>= 4.5:1` / `>= 3.0:1`, Phase 5 SEO/JSON-LD/`robots`/`sitemap`/`security.txt`, `X-Robots-Tag` on `auth`/`auth_token`, & on-disk control path check) |
 | **3. Firestore Rules** | `firebase emulators:exec --only firestore "pnpm exec vitest run --config vitest.rules.config.ts tests/rules/firestore.rules.test.ts"` | **Exit 0** — **`1/1` file, `3/3` tests** (100% deny-all; `storage.rules` unchanged, port `9199` occupied by user process) |
 | **4. Real Firestore Emulator Integration** | `pnpm test:integration` | **Exit 0** — **`3/3` files, `3/3` passed** (`20.98s`: Auth, Core Domain, & Phase 4 composite indexes + 16-shard fan-out benchmark) |
-| **5. Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — **`187.34 KB` gzipped** (`<= 190 KB` budget — down from `189.29 KB` via Pure RSC `0 KB` public pages + ADR-01 `not-found.tsx`), 0 Firebase keys, 0 secrets, 0 `.map` |
-| **6. Playwright E2E + Real Emulator** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **Exit 0** — **`10/10` passed** (`1.2m`, Desktop + `320px` Mobile + OS Dark Mode Axe WCAG 2.2 AA `0` critical/serious, `break-ui` `320–1440px` + 200% zoom `0` overflow, `0` CSP violations) |
+| **5. Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — **`188.48 KB` gzipped** (`<= 190 KB` budget, incl. SSR-persisted Light/Dark `ThemeToggle`), 0 Firebase keys, 0 secrets, 0 `.map` |
+| **6. Playwright E2E + Real Emulator** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **Exit 0** — **`10/10` passed** (`1.2m`, Desktop + `320px` Mobile + OS Dark Mode + ThemeToggle reload persistence Axe WCAG 2.2 AA `0` critical/serious, `break-ui` `320–1440px` + 200% zoom `0` overflow, `0` CSP violations) |
 
 > **Pre-Deploy Index Requirement (M14 + M15):** Deploy **7 composite indexes** to `READY` before rolling out code: M14 (`audit_outbox(status, shard, createdAt)`, `email_outbox(status, nextAttemptAt)`, `audit_logs(actorUid, eventType, createdAt)`, `audit_logs(shard, seq DESC)`) + M15 (`users(status, createdAt DESC)`, `users(role, createdAt DESC)`, `session_families(uid, revokedAt, updatedAt DESC)`).
