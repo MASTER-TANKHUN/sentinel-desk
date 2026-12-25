@@ -14,11 +14,16 @@
     text-rendering: optimizeLegibility;
   }
 
-  /* Thai script protection: never clip tone marks or force Latin letter-spacing/uppercase */
+  /* Thai script protection: never clip tone marks or force Latin letter-spacing/uppercase/faux-italic */
   html[lang="th"],
   html[lang="th"] :is(h1, h2, h3, h4, .font-display) {
     letter-spacing: 0;
     text-transform: none;
+  }
+
+  html[lang="th"] :is(em, i) {
+    font-style: normal;
+    font-weight: 600;
   }
 
   html[lang="en"] :is(h1, h2, .font-display) {

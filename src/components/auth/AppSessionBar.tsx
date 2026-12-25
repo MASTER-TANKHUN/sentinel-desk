@@ -62,7 +62,7 @@ export function AppSessionBar({
       </button>
 
       {status ? (
-        <span role="status" className="font-mono-data text-xs text-[var(--muted)]">
+        <span role="status" className="text-xs text-[var(--muted)]">
           {status}
         </span>
       ) : null}

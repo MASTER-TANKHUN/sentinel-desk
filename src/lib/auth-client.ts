@@ -104,20 +104,26 @@ export function resolveAuthErrorMessage(errors: Record<string, string>, code?: s
   return errors.GENERIC || "Request failed";
 }
 
-export async function authPostJson<T = Record<string, unknown>>(
+export async function authRequestJson<T = Record<string, unknown>>(
+  method: "POST" | "PATCH" | "DELETE",
   path: string,
-  payload: Record<string, unknown> = {},
-  options: { refreshCsrf?: boolean; retryOnCsrf?: boolean } = {},
+  payload?: Record<string, unknown>,
+  options: { refreshCsrf?: boolean; retryOnCsrf?: boolean; retryOnAuth?: boolean } = {},
 ): Promise<ApiJsonResponse<T>> {
   const csrf = await ensureCsrfToken(options.refreshCsrf ?? false);
+  const headers: Record<string, string> = {
+    "X-CSRF-Token": csrf,
+  };
+  let body: string | undefined;
+  if (payload !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(payload);
+  }
   const res = await fetch(path, {
-    method: "POST",
+    method,
     credentials: "same-origin",
-    headers: {
-      "Content-Type": "application/json",
-      "X-CSRF-Token": csrf,
-    },
-    body: JSON.stringify(payload),
+    headers,
+    body,
   });
 
   let data = {} as T & { ok?: boolean; code?: string; reasons?: string[] };
@@ -127,17 +133,40 @@ export async function authPostJson<T = Record<string, unknown>>(
     // Non-JSON error body fallback
   }
 
-  // If a session expired or rotated on another tab leaving a stale CSRF binding, refresh CSRF once and retry
+  // DG3-F-M2: Seamlessly rotate expired 15m sd_access once on non-auth mutations so unsaved form drafts are never lost
+  if (res.status === 401 && options.retryOnAuth !== false && !path.startsWith("/api/auth/")) {
+    const refreshed = await coordinatedRefreshSession();
+    if (refreshed.ok) {
+      return authRequestJson<T>(method, path, payload, {
+        refreshCsrf: true,
+        retryOnCsrf: false,
+        retryOnAuth: false,
+      });
+    }
+  }
+
   if (
     res.status === 403 &&
     options.retryOnCsrf !== false &&
     typeof data.code === "string" &&
     data.code.includes("CSRF")
   ) {
-    return authPostJson<T>(path, payload, { refreshCsrf: true, retryOnCsrf: false });
+    return authRequestJson<T>(method, path, payload, {
+      refreshCsrf: true,
+      retryOnCsrf: false,
+      retryOnAuth: options.retryOnAuth,
+    });
   }
 
   return { ok: res.ok, status: res.status, data };
+}
+
+export async function authPostJson<T = Record<string, unknown>>(
+  path: string,
+  payload: Record<string, unknown> = {},
+  options: { refreshCsrf?: boolean; retryOnCsrf?: boolean } = {},
+): Promise<ApiJsonResponse<T>> {
+  return authRequestJson<T>("POST", path, payload, options);
 }
 
 interface RefreshBroadcastMsg {

@@ -96,9 +96,45 @@ export function proxy(request: NextRequest): NextResponse {
   });
   sanitizedRequestHeaders.set("x-nonce", nonce);
   sanitizedRequestHeaders.set("x-request-id", requestId);
+  sanitizedRequestHeaders.set("x-sd-pathname", pathname);
 
   if (rawZone === "api") {
     const apiSecHeaders = buildSecurityHeaders({ zone: "api", nonce, isDev, isHttps });
+    // DG3-B-M4: Central API edge guard against query-string token leakage & PATs on non-/api/v1/* routes
+    let queryHasForbiddenToken = false;
+    for (const [qKey, qVal] of request.nextUrl.searchParams.entries()) {
+      const k = qKey.trim().toLowerCase();
+      if (
+        k === "token" ||
+        k === "api_key" ||
+        k === "api-key" ||
+        k === "apikey" ||
+        k === "access_token" ||
+        k === "access-token" ||
+        k === "pat" ||
+        k === "bearer" ||
+        k === "authorization" ||
+        qVal.trim().startsWith("sd_live_")
+      ) {
+        queryHasForbiddenToken = true;
+        break;
+      }
+    }
+    if (queryHasForbiddenToken) {
+      const blocked = NextResponse.json(
+        { ok: false, code: "TOKEN_IN_QUERY_FORBIDDEN" },
+        { status: 400 },
+      );
+      applySecurityHeaders(blocked, apiSecHeaders, requestId);
+      return blocked;
+    }
+    const authHeader = request.headers.get("authorization") ?? "";
+    if (/^Bearer\s+sd_live_/i.test(authHeader.trim()) && !pathname.startsWith("/api/v1/")) {
+      const blocked = NextResponse.json({ ok: false, code: "PAT_NOT_ALLOWED" }, { status: 403 });
+      applySecurityHeaders(blocked, apiSecHeaders, requestId);
+      return blocked;
+    }
+
     sanitizedRequestHeaders.set(
       "content-security-policy",
       apiSecHeaders.get("Content-Security-Policy") ?? "",

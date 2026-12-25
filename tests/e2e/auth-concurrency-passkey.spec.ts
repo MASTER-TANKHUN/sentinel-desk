@@ -190,7 +190,7 @@ test.describe("Phase 2 Auth E2E: Signup, Mandatory MFA, FIDO2 Passkey Virtual Au
     await page.waitForURL("**/en/auth/login");
     await page.click('button:has-text("Sign in with Passkey")');
     await page.waitForURL("**/en/app");
-    await expect(page.getByText("PASSKEY")).toBeVisible();
+    await expect(page.getByText("PASSKEY", { exact: true })).toBeVisible();
 
     // 6. Forgot Password -> Outbox -> Reset Password -> rejects reuse -> updates -> revokes session
     await page.goto("/en/auth/forgot-password", { waitUntil: "networkidle" });
