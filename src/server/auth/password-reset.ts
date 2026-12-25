@@ -33,6 +33,7 @@ export const PASSWORD_HISTORY_LIMIT = 5;
 interface ResetTokenDoc {
   uid: string;
   purpose: string;
+  sessionVersion?: number;
   attempts?: number;
   expiresAt: string;
   usedAt: string | null;
@@ -143,7 +144,11 @@ export async function requestPasswordReset(
         return null;
       }
       const user = userSnap.data() as UserDocument;
-      if (user.status !== "active") {
+      if (
+        user.status !== "active" ||
+        user.email !== preUser.email ||
+        user.sessionVersion !== preUser.sessionVersion
+      ) {
         return null;
       }
 
@@ -161,6 +166,7 @@ export async function requestPasswordReset(
       tx.create(deps.db.collection("auth_tokens").doc(tokenHash), {
         uid,
         purpose: "reset_password",
+        sessionVersion: user.sessionVersion,
         attempts: 0,
         expiresAt: new Date(resetExpiresMs).toISOString(),
         ttlAt: ttlAtFromMs(resetExpiresMs),
@@ -277,9 +283,9 @@ export async function confirmPasswordReset(
   const user = userSnap.data() as UserDocument;
   if (
     user.status !== "active" ||
-    (user.activeResetTokenHash !== undefined &&
-      user.activeResetTokenHash !== null &&
-      user.activeResetTokenHash !== tokenHash)
+    user.activeResetTokenHash === null ||
+    (user.activeResetTokenHash !== undefined && user.activeResetTokenHash !== tokenHash) ||
+    (tokenData.sessionVersion !== undefined && tokenData.sessionVersion !== user.sessionVersion)
   ) {
     return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
   }
@@ -373,13 +379,15 @@ export async function confirmPasswordReset(
     }
 
     const freshUser = freshUserSnap.data() as UserDocument;
-    // P2-11: Re-check status, passwordHash (blocks concurrent history bypass), and active token
+    // P2-11 & DG4-01: Re-check status, passwordHash, activeResetTokenHash (null rejects!), and sessionVersion
     if (
       freshUser.status !== "active" ||
       freshUser.passwordHash !== user.passwordHash ||
+      freshUser.activeResetTokenHash === null ||
       (freshUser.activeResetTokenHash !== undefined &&
-        freshUser.activeResetTokenHash !== null &&
-        freshUser.activeResetTokenHash !== tokenHash)
+        freshUser.activeResetTokenHash !== tokenHash) ||
+      (freshToken.sessionVersion !== undefined &&
+        freshToken.sessionVersion !== freshUser.sessionVersion)
     ) {
       return null;
     }

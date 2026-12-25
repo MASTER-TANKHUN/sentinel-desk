@@ -10,7 +10,11 @@ export type WorkspaceNavIconKey =
   | "findings"
   | "remediations"
   | "checklists"
-  | "tokens";
+  | "tokens"
+  | "profile"
+  | "settings"
+  | "admin"
+  | "audit";
 
 export interface WorkspaceNavItem {
   href: string;
@@ -34,6 +38,14 @@ function NavIcon({ kind }: { kind: WorkspaceNavIconKey }) {
       return <CheckSquare className={cls} aria-hidden="true" />;
     case "tokens":
       return <KeyRound className={cls} aria-hidden="true" />;
+    case "profile":
+      return <LayoutDashboard className={cls} aria-hidden="true" />;
+    case "settings":
+      return <Wrench className={cls} aria-hidden="true" />;
+    case "admin":
+      return <ShieldAlert className={cls} aria-hidden="true" />;
+    case "audit":
+      return <CheckSquare className={cls} aria-hidden="true" />;
   }
 }
 

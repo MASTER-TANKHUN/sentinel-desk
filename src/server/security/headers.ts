@@ -94,7 +94,11 @@ export function classifyRouteZone(pathname: string): RouteZone {
     stripped === "/auth/reset-password" ||
     stripped.startsWith("/auth/reset-password/") ||
     stripped === "/auth/verify-email" ||
-    stripped.startsWith("/auth/verify-email/")
+    stripped.startsWith("/auth/verify-email/") ||
+    stripped === "/auth/confirm-email-change" ||
+    stripped.startsWith("/auth/confirm-email-change/") ||
+    stripped === "/auth/confirm-mfa-disable" ||
+    stripped.startsWith("/auth/confirm-mfa-disable/")
   ) {
     return "auth_token";
   }
@@ -218,6 +222,11 @@ export function buildSecurityHeaders(options: CspBuildOptions): Headers {
 
   // Per ADR-01 Mutation M1: every per-request nonced HTML / API response MUST be non-cacheable
   headers.set("Cache-Control", "no-store, private");
+
+  // M11: Prevent search engine indexing on all private workspace & Super-Admin routes
+  if (options.zone === "private") {
+    headers.set("X-Robots-Tag", "noindex, nofollow");
+  }
 
   if (options.isHttps) {
     headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");

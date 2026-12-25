@@ -15,6 +15,9 @@ export interface AppShellCopy {
   navRemediations: string;
   navChecklists: string;
   navTokens: string;
+  navProfile: string;
+  navSettings: string;
+  navAdmin: string;
   switchLocale: string;
   roleLabel: string;
   refreshSession: string;
@@ -43,7 +46,12 @@ export function AppWorkspaceShell({
     { href: `/${locale}/app/remediations`, label: copy.navRemediations, icon: "remediations" },
     { href: `/${locale}/app/checklists`, label: copy.navChecklists, icon: "checklists" },
     { href: `/${locale}/app/tokens`, label: copy.navTokens, icon: "tokens" },
+    { href: `/${locale}/app/profile`, label: copy.navProfile, icon: "profile" },
+    { href: `/${locale}/app/settings`, label: copy.navSettings, icon: "settings" },
   ];
+  if (session.role === "admin") {
+    navItems.push({ href: `/${locale}/admin`, label: copy.navAdmin, icon: "admin" });
+  }
 
   return (
     <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)] flex flex-col">

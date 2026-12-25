@@ -661,7 +661,7 @@ export async function verifyMfaChallenge(
           uid: user.uid,
           hmacKey: deps.getTotpReplayKey(),
           usedHashes: user.totpUsedHashes ?? [],
-          lastAcceptedStep: user.totpLastAcceptedStep,
+          lastAcceptedStep: user.totpLastAcceptedStep ?? undefined,
           nowMs,
         });
 

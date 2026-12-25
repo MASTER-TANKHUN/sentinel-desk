@@ -324,3 +324,11 @@ export function clearAllAuthCookies(
   setAuthCookie(response, "webauthnChallenge", "", 0, secure);
   setAuthCookie(response, "csrf", "", 0, secure);
 }
+
+/** Used on PDPA account deletion so no browser cookie outlives a deleted account. */
+export function clearDeviceCookie(
+  response: NextResponse,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): void {
+  setAuthCookie(response, "device", "", 0, shouldUseSecureCookies(env));
+}

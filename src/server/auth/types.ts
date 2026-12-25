@@ -14,6 +14,12 @@ import { getSecurityLogger } from "@/server/security/logger";
 import type { RateLimiter } from "@/server/security/rate-limit";
 import { deriveServerPurposeKey, getKmsProvider, getRateLimiter } from "@/server/security/runtime";
 
+export type IssuedAuthTokenPurpose =
+  | "verify_email"
+  | "reset_password"
+  | "change_email"
+  | "mfa_disable";
+
 export interface AuthServiceDeps {
   db?: Firestore;
   kms?: KmsProvider;
@@ -39,7 +45,7 @@ export interface AuthServiceDeps {
   /** Optional async drain scheduler (e.g. Next.js `after()`). If omitted, drains best-effort inline without throwing. */
   scheduleAuditDrain?: (outboxId: string) => void;
   /** OPUS-24: Test/harness callback receiving raw issued tokens instead of returning them in service results. */
-  onTokenIssued?: (purpose: "verify_email" | "reset_password", token: string) => void;
+  onTokenIssued?: (purpose: IssuedAuthTokenPurpose, token: string) => void;
 }
 
 export interface ResolvedAuthDeps {
@@ -66,7 +72,7 @@ export interface ResolvedAuthDeps {
   constantTimeFloorMs: number;
   now: () => number;
   scheduleAuditDrain?: (outboxId: string) => void;
-  onTokenIssued?: (purpose: "verify_email" | "reset_password", token: string) => void;
+  onTokenIssued?: (purpose: IssuedAuthTokenPurpose, token: string) => void;
 }
 
 export function resolveAuthDeps(deps: AuthServiceDeps = {}): ResolvedAuthDeps {

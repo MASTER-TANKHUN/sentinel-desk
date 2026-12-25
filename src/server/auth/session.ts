@@ -6,7 +6,7 @@ import { getServerEnv } from "@/env";
 import { getAdminDb, ttlAtFromMs } from "@/server/firebase/admin";
 import { generateCsrfToken } from "@/server/security/csrf";
 import type { EnvelopeCiphertext } from "@/server/security/envelope";
-import { HKDF_PURPOSES, timingSafeEqualHex } from "@/server/security/hkdf";
+import { HKDF_PURPOSES, hmacHex, timingSafeEqualHex } from "@/server/security/hkdf";
 import {
   signAccessToken,
   type UserRole,
@@ -63,11 +63,13 @@ export interface UserDocument {
   mfaEnabled: boolean;
   mfaFailedCount?: number;
   mfaLockedUntil?: string | null;
-  totpSecretEnc?: EnvelopeCiphertext;
-  totpLastAcceptedStep?: number;
+  totpSecretEnc?: EnvelopeCiphertext | null;
+  totpLastAcceptedStep?: number | null;
   totpUsedHashes?: Array<{ hash: string; expiresAtMs: number }>;
   backupCodeHashes?: string[];
   activeResetTokenHash?: string | null;
+  activeChangeEmailTokenHash?: string | null;
+  activeMfaDisableTokenHash?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -115,12 +117,14 @@ export interface SessionDocument {
 export class AuthError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly retryAfterSeconds?: number;
 
-  constructor(code: string, status = 401, message?: string) {
+  constructor(code: string, status = 401, message?: string, retryAfterSeconds?: number) {
     super(message ?? code);
     this.name = "AuthError";
     this.code = code;
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -714,6 +718,8 @@ export async function revokeAllUserSessions(
     now?: () => number;
     bumpSessionVersion?: boolean;
     reason?: SessionRevokeReason;
+    emailHmacSecretHex?: string;
+    excludeFamilyId?: string;
   } = {},
 ): Promise<number> {
   const db = deps.db ?? getAdminDb();
@@ -732,7 +738,26 @@ export async function revokeAllUserSessions(
       }
       const user = snap.data() as UserDocument;
       const bumped = (user.sessionVersion ?? 1) + 1;
+
+      // DG1-M2: Mirror sessionVersion onto email_index so device cookies are invalidated atomically too
+      let emailIndexRef: FirebaseFirestore.DocumentReference | null = null;
+      let shouldMirrorIndex = false;
+      if (deps.emailHmacSecretHex && user.email) {
+        const emailHash = hmacHex(
+          Buffer.from(deps.emailHmacSecretHex, "hex"),
+          `email:v1:${user.email.trim().toLowerCase()}`,
+        );
+        emailIndexRef = db.collection("email_index").doc(emailHash);
+        const idxSnap = await tx.get(emailIndexRef);
+        if (idxSnap.exists && (idxSnap.data() as { uid?: string }).uid === uid) {
+          shouldMirrorIndex = true;
+        }
+      }
+
       tx.update(userRef, { sessionVersion: bumped, updatedAt: nowIso });
+      if (emailIndexRef && shouldMirrorIndex) {
+        tx.update(emailIndexRef, { sessionVersion: bumped, updatedAt: nowIso });
+      }
       return bumped;
     });
   } else {
@@ -757,7 +782,13 @@ export async function revokeAllUserSessions(
 
   if (!familiesSnap.empty) {
     const openFamilies = familiesSnap.docs
-      .filter((doc) => !(doc.data() as SessionFamilyDocument).revokedAt)
+      .filter((doc) => {
+        const fam = doc.data() as SessionFamilyDocument;
+        if (deps.excludeFamilyId && fam.familyId === deps.excludeFamilyId) {
+          return false;
+        }
+        return !fam.revokedAt;
+      })
       .map((doc) => doc.ref);
     if (openFamilies.length > 0) {
       await commitUpdatesInChunks(db, openFamilies, {
@@ -774,6 +805,9 @@ export async function revokeAllUserSessions(
     const openSessions = sessionsSnap.docs
       .filter((doc) => {
         const s = doc.data() as SessionDocument;
+        if (deps.excludeFamilyId && s.familyId === deps.excludeFamilyId) {
+          return false;
+        }
         return !s.revokedAt && !s.rotatedAt;
       })
       .map((doc) => doc.ref);

@@ -1,9 +1,13 @@
 "use client";
 
 import type { PublicKeyCredentialCreationOptionsJSON } from "@simplewebauthn/browser";
-import { CheckCircle2, KeyRound, QrCode, ShieldAlert } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, lazy, Suspense, useRef, useState } from "react";
+import type { StepUpBoxCopy } from "@/components/account/StepUpBox";
 import { authPostJson, isSafeClientPath, resolveAuthErrorMessage } from "@/lib/auth-client";
+
+const LazyStepUpBox = lazy(() =>
+  import("@/components/account/StepUpBox").then((m) => ({ default: m.StepUpBox })),
+);
 
 export interface MfaSetupCopy {
   tabTotp: string;
@@ -23,6 +27,7 @@ export interface MfaSetupCopy {
   enterWorkspace: string;
   working: string;
   errors: Record<string, string>;
+  stepUp?: StepUpBoxCopy;
 }
 
 export function MfaSetupForm({
@@ -42,6 +47,7 @@ export function MfaSetupForm({
   const [passkeyName, setPasskeyName] = useState(copy.defaultPasskeyName);
   const [backupCodes, setBackupCodes] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [needsStepUp, setNeedsStepUp] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const tabRefs = useRef<Partial<Record<"totp" | "passkey", HTMLButtonElement | null>>>({});
 
@@ -87,6 +93,7 @@ export function MfaSetupForm({
         secretBase32?: string;
       }>("/api/auth/mfa/totp/setup", {});
       if (!res.ok || !res.data.setupToken || !res.data.qrSvg) {
+        if (res.data.code === "STEP_UP_REQUIRED") setNeedsStepUp(true);
         setErrorMsg(mapError(res.data.code));
         return;
       }
@@ -139,6 +146,7 @@ export function MfaSetupForm({
         {},
       );
       if (!optRes.ok || !optRes.data.options) {
+        if (optRes.data.code === "STEP_UP_REQUIRED") setNeedsStepUp(true);
         setErrorMsg(mapError(optRes.data.code));
         return;
       }
@@ -169,8 +177,7 @@ export function MfaSetupForm({
     return (
       <div className="space-y-4">
         <div className="rounded-[4px] border border-[var(--status-verified)] bg-[var(--paper-2)] p-4">
-          <div className="flex items-center gap-2 font-semibold text-[var(--status-verified)]">
-            <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <div className="font-semibold text-[var(--status-verified)]">
             <h2>{copy.backupReadyTitle}</h2>
           </div>
           <p className="mt-1 text-sm text-[var(--ink)]">{copy.backupReadyBody}</p>
@@ -220,8 +227,7 @@ export function MfaSetupForm({
               : "text-[var(--muted)]"
           }`}
         >
-          <QrCode className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{copy.tabTotp}</span>
+          {copy.tabTotp}
         </button>
         <button
           ref={(el) => {
@@ -235,25 +241,37 @@ export function MfaSetupForm({
           tabIndex={tab === "passkey" ? 0 : -1}
           onClick={() => selectSetupTab("passkey")}
           onKeyDown={(e) => onTabKeyDown(e, 1)}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-[4px] px-3 py-2 text-xs font-semibold ${
+          className={`inline-flex items-center justify-center rounded-[4px] px-3 py-2 text-xs font-semibold ${
             tab === "passkey"
               ? "bg-[var(--surface)] text-[var(--ink)] border border-[var(--line-strong)]"
               : "text-[var(--muted)]"
           }`}
         >
-          <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{copy.tabPasskey}</span>
+          {copy.tabPasskey}
         </button>
       </div>
 
       {errorMsg ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-[4px] border border-[var(--sev-critical)] bg-[var(--paper-2)] px-3 py-2 text-sm text-[var(--sev-critical)]"
+          className="rounded-[4px] border border-[var(--sev-critical)] bg-[var(--paper-2)] px-3 py-2 text-sm text-[var(--sev-critical)]"
         >
-          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{errorMsg}</span>
+          {errorMsg}
         </div>
+      ) : null}
+
+      {needsStepUp && copy.stepUp ? (
+        <Suspense fallback={null}>
+          <LazyStepUpBox
+            hasTotp
+            hasPasskey
+            onVerified={() => {
+              setNeedsStepUp(false);
+              setErrorMsg(null);
+            }}
+            copy={copy.stepUp}
+          />
+        </Suspense>
       ) : null}
 
       <div id={`mfa-setup-panel-${tab}`} role="tabpanel" aria-labelledby={`mfa-setup-tab-${tab}`}>
@@ -263,10 +281,9 @@ export function MfaSetupForm({
               type="button"
               disabled={busy}
               onClick={onStartTotp}
-              className="btn-press inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
+              className="btn-press inline-flex w-full items-center justify-center rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
             >
-              <QrCode className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{busy ? copy.working : copy.startTotp}</span>
+              {busy ? copy.working : copy.startTotp}
             </button>
           ) : (
             <form onSubmit={onConfirmTotp} className="space-y-4">
@@ -341,10 +358,9 @@ export function MfaSetupForm({
             <button
               type="submit"
               disabled={busy}
-              className="btn-press inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
+              className="btn-press inline-flex w-full items-center justify-center rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
             >
-              <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{busy ? copy.working : copy.registerPasskey}</span>
+              {busy ? copy.working : copy.registerPasskey}
             </button>
           </form>
         )}

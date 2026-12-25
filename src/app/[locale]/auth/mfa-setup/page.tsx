@@ -3,6 +3,7 @@ import { getTranslations } from "next-intl/server";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { MfaSetupForm } from "@/components/auth/MfaSetupForm";
 import { getAuthErrorMessages } from "@/lib/auth-messages";
+import { getStepUpBoxCopy } from "@/lib/step-up-copy";
 import { requireMfaSetupSession, requireSession } from "@/server/auth/session";
 import { sanitizeRedirectPath } from "@/server/security/redirect";
 
@@ -37,6 +38,7 @@ export default async function MfaSetupPage({
     getTranslations({ locale, namespace: "auth" }),
     getAuthErrorMessages(locale),
   ]);
+  const stepUpCopy = await getStepUpBoxCopy(locale, errors);
   const safeNext = query.next ? sanitizeRedirectPath(query.next, `/${locale}/app`) : undefined;
 
   return (
@@ -71,6 +73,7 @@ export default async function MfaSetupPage({
           enterWorkspace: t("mfaSetup.enterWorkspace"),
           working: t("working"),
           errors,
+          stepUp: stepUpCopy,
         }}
       />
     </AuthShell>

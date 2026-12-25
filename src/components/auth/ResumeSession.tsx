@@ -1,6 +1,5 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { coordinatedRefreshSession, isSafeClientPath } from "@/lib/auth-client";
 
@@ -84,13 +83,9 @@ export function ResumeSession({
       <div
         role="status"
         aria-live="polite"
-        className="flex items-center gap-2 rounded-[4px] border border-[var(--line)] bg-[var(--paper-2)] px-3 py-2.5 text-sm text-[var(--ink)]"
+        className="rounded-[4px] border border-[var(--line)] bg-[var(--paper-2)] px-3 py-2.5 text-sm text-[var(--ink)]"
       >
-        <RefreshCw
-          className="h-4 w-4 shrink-0 animate-spin text-[var(--accent)]"
-          aria-hidden="true"
-        />
-        <span>{copy.status}</span>
+        {copy.status}
       </div>
       <a
         href={loginUrl}

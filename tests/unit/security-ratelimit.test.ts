@@ -291,8 +291,13 @@ describe("UpstashRateLimiter identifier encoding, bounds & retryAfter clamping (
 });
 
 describe("ROUTE_RATE_LIMITS definition", () => {
-  it("defines all 24 required route, NAT-safe IP, PAT, export, and per-email rate limiters with exact windows (Plan Mutations M5 + M7 + Phase 3 DG)", () => {
+  it("defines all 32 required route, NAT-safe IP, PAT, export, Phase 4 account/admin, and per-email rate limiters with exact windows", () => {
     expect(Object.keys(ROUTE_RATE_LIMITS).sort()).toEqual([
+      "accountDeleteUser",
+      "adminAuditExport",
+      "adminOpsUser",
+      "changeEmailTarget",
+      "changeEmailUser",
       "csrfIp",
       "domainReadUser",
       "domainWriteUser",
@@ -303,11 +308,13 @@ describe("ROUTE_RATE_LIMITS definition", () => {
       "loginEmail",
       "loginEmailIp",
       "loginIp",
+      "mfaMutationUser",
       "mfaSetupUser",
       "mfaVerify",
       "mfaVerifyIp",
       "passkeyOptionsIp",
       "passkeyVerifyIp",
+      "passwordChangeUser",
       "patApi",
       "patApiIp",
       "patCreateUser",
@@ -316,6 +323,7 @@ describe("ROUTE_RATE_LIMITS definition", () => {
       "resetPasswordIp",
       "signupEmail",
       "signupIp",
+      "stepUpUser",
       "verifyEmailIp",
     ]);
     expect(ROUTE_RATE_LIMITS.loginIp).toEqual({ limit: 60, windowMs: 900_000 });
@@ -342,5 +350,13 @@ describe("ROUTE_RATE_LIMITS definition", () => {
     expect(ROUTE_RATE_LIMITS.patCreateUser).toEqual({ limit: 20, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.evidenceReveal).toEqual({ limit: 20, windowMs: 900_000 });
     expect(ROUTE_RATE_LIMITS.findingsExport).toEqual({ limit: 15, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.stepUpUser).toEqual({ limit: 10, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.changeEmailUser).toEqual({ limit: 5, windowMs: 3_600_000 });
+    expect(ROUTE_RATE_LIMITS.changeEmailTarget).toEqual({ limit: 3, windowMs: 3_600_000 });
+    expect(ROUTE_RATE_LIMITS.passwordChangeUser).toEqual({ limit: 5, windowMs: 3_600_000 });
+    expect(ROUTE_RATE_LIMITS.mfaMutationUser).toEqual({ limit: 10, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.accountDeleteUser).toEqual({ limit: 3, windowMs: 3_600_000 });
+    expect(ROUTE_RATE_LIMITS.adminOpsUser).toEqual({ limit: 60, windowMs: 900_000 });
+    expect(ROUTE_RATE_LIMITS.adminAuditExport).toEqual({ limit: 10, windowMs: 900_000 });
   });
 });

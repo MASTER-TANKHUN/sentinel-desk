@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import { createEnv } from "@t3-oss/env-nextjs";
 import { z } from "zod";
+import { validateAdminAllowedCidrs } from "@/server/security/ip";
 
 const HEX_ONLY_RE = /^[0-9a-fA-F]+$/;
 
@@ -166,6 +167,7 @@ const serverSchema = {
   // Network & Bot Defense
   TRUST_PROXY_MODE: z.enum(["none", "vercel", "whitelist"]).default("none"),
   TRUST_PROXY_IPS: z.string().default(""),
+  ADMIN_ALLOWED_CIDRS: z.string().optional(),
   TURNSTILE_SECRET_KEY: z.string().optional(),
   ALLOW_INSECURE_LOCAL_COOKIES: z.enum(["true", "false"]).default("false"),
 };
@@ -189,6 +191,7 @@ export interface ProductionGuardInput {
   EMAIL_FROM: string;
   TRUST_PROXY_MODE: string;
   TRUST_PROXY_IPS?: string;
+  ADMIN_ALLOWED_CIDRS?: string;
   TURNSTILE_SECRET_KEY?: string;
   NEXT_PUBLIC_TURNSTILE_SITE_KEY?: string;
   CRON_SECRET?: string;
@@ -251,6 +254,14 @@ export function assertFailClosedProductionConfig(
         "FATAL: TRUST_PROXY_MODE=whitelist requires TRUST_PROXY_IPS with valid IP addresses.",
       );
     }
+  }
+
+  // DG4-09: Boot-time validation of optional ADMIN_ALLOWED_CIDRS so typos or comma-only strings never deploy
+  const adminCidrCheck = validateAdminAllowedCidrs(values.ADMIN_ALLOWED_CIDRS);
+  if (!adminCidrCheck.valid) {
+    throw new Error(
+      `FATAL: Invalid ADMIN_ALLOWED_CIDRS entry: "${adminCidrCheck.invalidEntry}". Provide comma-separated IPv4/IPv6 CIDRs or leave unset.`,
+    );
   }
 
   const isVercel = values.VERCEL === "1" || Boolean(values.VERCEL_ENV);
@@ -408,6 +419,7 @@ export function getServerEnv(): ServerEnv {
       EMAIL_FROM: process.env.EMAIL_FROM,
       TRUST_PROXY_MODE: process.env.TRUST_PROXY_MODE,
       TRUST_PROXY_IPS: process.env.TRUST_PROXY_IPS,
+      ADMIN_ALLOWED_CIDRS: process.env.ADMIN_ALLOWED_CIDRS,
       TURNSTILE_SECRET_KEY: process.env.TURNSTILE_SECRET_KEY,
       ALLOW_INSECURE_LOCAL_COOKIES: process.env.ALLOW_INSECURE_LOCAL_COOKIES,
       NEXT_PUBLIC_TURNSTILE_SITE_KEY: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,

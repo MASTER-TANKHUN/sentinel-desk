@@ -33,7 +33,10 @@ export function verifyRouteCsrf(
   });
 
   if (!check.ok) {
-    return NextResponse.json({ ok: false, code: check.reason }, { status: 403 });
+    return NextResponse.json(
+      { ok: false, code: check.reason },
+      { status: 403, headers: { "Cache-Control": "no-store, private" } },
+    );
   }
   return null;
 }
@@ -223,7 +226,10 @@ export function jsonAuthError(result: {
 
 export function handleAuthRouteError(err: unknown, route: string): NextResponse {
   if (err instanceof AuthError) {
-    return NextResponse.json({ ok: false, code: err.code }, { status: err.status });
+    const headers: HeadersInit = err.retryAfterSeconds
+      ? { "Retry-After": String(err.retryAfterSeconds) }
+      : {};
+    return NextResponse.json({ ok: false, code: err.code }, { status: err.status, headers });
   }
   getSecurityLogger().error({ err, route }, "unexpected auth route error");
   return NextResponse.json({ ok: false, code: "INTERNAL_ERROR" }, { status: 500 });

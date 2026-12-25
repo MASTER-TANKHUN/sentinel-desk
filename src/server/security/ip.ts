@@ -256,3 +256,190 @@ export function hashIp(ip: string, secretHex: string): string {
     .update(normalized, "utf8")
     .digest("hex");
 }
+
+function ipv4ToUint32(ip: string): number | null {
+  if (!net.isIPv4(ip)) {
+    return null;
+  }
+  const parts = ip.split(".").map((n) => Number.parseInt(n, 10));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+    return null;
+  }
+  return (
+    (((parts[0] ?? 0) << 24) |
+      ((parts[1] ?? 0) << 16) |
+      ((parts[2] ?? 0) << 8) |
+      (parts[3] ?? 0)) >>>
+    0
+  );
+}
+
+function ipv6ToBigInt(ip: string): bigint | null {
+  const hextets = expandIpv6ToHextets(ip);
+  if (hextets?.length !== 8) {
+    return null;
+  }
+  let acc = 0n;
+  for (const h of hextets) {
+    acc = (acc << 16n) | BigInt(h);
+  }
+  return acc;
+}
+
+const STRICT_PREFIX_RE = /^(?:0|[1-9][0-9]*)$/;
+
+interface ParsedCidr {
+  family: 4 | 6;
+  network: bigint;
+  prefixLen: number;
+}
+
+function parseSingleCidr(entry: string): ParsedCidr | null {
+  const trimmed = entry.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const slashIdx = trimmed.indexOf("/");
+  const ipPart = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
+  const prefixPart = slashIdx === -1 ? null : trimmed.slice(slashIdx + 1);
+
+  // DG4-09: Inspect raw IP family BEFORE unwrapping IPv4-mapped IPv6 (::ffff:a.b.c.d)
+  const rawStrict = parseStrictIp(ipPart);
+  if (!rawStrict) {
+    return null;
+  }
+  const rawWasIpv6 = net.isIPv6(rawStrict);
+  const canonical = canonicalizeExactIp(rawStrict);
+  if (!canonical) {
+    return null;
+  }
+
+  if (net.isIPv4(canonical)) {
+    let prefixLen: number;
+    if (rawWasIpv6) {
+      // RFC 4291 IPv4-mapped IPv6 CIDR (::ffff:a.b.c.d/96..128) -> IPv4 prefix (len - 96)
+      const v6Prefix =
+        prefixPart === null ? 128 : STRICT_PREFIX_RE.test(prefixPart) ? Number(prefixPart) : -1;
+      if (v6Prefix < 96 || v6Prefix > 128) {
+        return null;
+      }
+      prefixLen = v6Prefix - 96;
+    } else {
+      prefixLen =
+        prefixPart === null ? 32 : STRICT_PREFIX_RE.test(prefixPart) ? Number(prefixPart) : -1;
+      if (prefixLen < 0 || prefixLen > 32) {
+        return null;
+      }
+    }
+    const v4 = ipv4ToUint32(canonical);
+    if (v4 === null) {
+      return null;
+    }
+    const shift = BigInt(32 - prefixLen);
+    const mask = prefixLen === 0 ? 0n : (0xffffffffn >> shift) << shift;
+    return { family: 4, network: BigInt(v4) & mask, prefixLen };
+  }
+
+  const prefixLen =
+    prefixPart === null ? 128 : STRICT_PREFIX_RE.test(prefixPart) ? Number(prefixPart) : -1;
+  if (prefixLen < 0 || prefixLen > 128) {
+    return null;
+  }
+  const v6 = ipv6ToBigInt(canonical);
+  if (v6 === null) {
+    return null;
+  }
+  const shift = BigInt(128 - prefixLen);
+  const fullMask = (1n << 128n) - 1n;
+  const mask = prefixLen === 0 ? 0n : (fullMask >> shift) << shift;
+  return { family: 6, network: v6 & mask, prefixLen };
+}
+
+/**
+ * DG4-09: Validates an optional `ADMIN_ALLOWED_CIDRS` string at boot time.
+ * Unset/blank is valid (opt-in); non-empty with zero entries (e.g. `","`) or any invalid CIDR is rejected.
+ */
+export function validateAdminAllowedCidrs(
+  rawCidrs: string | undefined,
+): { valid: true } | { valid: false; invalidEntry: string } {
+  if (!rawCidrs || rawCidrs.trim().length === 0) {
+    return { valid: true };
+  }
+  const entries = rawCidrs
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (entries.length === 0) {
+    return { valid: false, invalidEntry: rawCidrs };
+  }
+  for (const entry of entries) {
+    if (!parseSingleCidr(entry)) {
+      return { valid: false, invalidEntry: entry };
+    }
+  }
+  return { valid: true };
+}
+
+/**
+ * M11: Optional `ADMIN_ALLOWED_CIDRS` IPv4/IPv6 CIDR allowlist.
+ * - Unset / blank allowlist allows all IPs (feature is opt-in).
+ * - Non-empty allowlist fails CLOSED if empty after splitting (e.g. `","`), ANY CIDR entry is malformed, or client IP is unparseable.
+ */
+export function isIpAllowedByCidrs(clientIp: string, rawCidrs: string | undefined): boolean {
+  if (!rawCidrs || rawCidrs.trim().length === 0) {
+    return true;
+  }
+  const entries = rawCidrs
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (entries.length === 0) {
+    return false;
+  }
+
+  const parsedCidrs: ParsedCidr[] = [];
+  for (const entry of entries) {
+    const parsed = parseSingleCidr(entry);
+    if (!parsed) {
+      return false;
+    }
+    parsedCidrs.push(parsed);
+  }
+
+  const canonicalClient = canonicalizeExactIp(clientIp);
+  if (!canonicalClient) {
+    return false;
+  }
+
+  if (net.isIPv4(canonicalClient)) {
+    const v4 = ipv4ToUint32(canonicalClient);
+    if (v4 === null) {
+      return false;
+    }
+    const clientBig = BigInt(v4);
+    for (const cidr of parsedCidrs) {
+      if (cidr.family !== 4) continue;
+      const shift = BigInt(32 - cidr.prefixLen);
+      const mask = cidr.prefixLen === 0 ? 0n : (0xffffffffn >> shift) << shift;
+      if ((clientBig & mask) === cidr.network) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const clientV6 = ipv6ToBigInt(canonicalClient);
+  if (clientV6 === null) {
+    return false;
+  }
+  const fullMask = (1n << 128n) - 1n;
+  for (const cidr of parsedCidrs) {
+    if (cidr.family !== 6) continue;
+    const shift = BigInt(128 - cidr.prefixLen);
+    const mask = cidr.prefixLen === 0 ? 0n : (fullMask >> shift) << shift;
+    if ((clientV6 & mask) === cidr.network) {
+      return true;
+    }
+  }
+  return false;
+}

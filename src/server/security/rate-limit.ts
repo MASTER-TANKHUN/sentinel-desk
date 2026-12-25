@@ -52,6 +52,14 @@ export const ROUTE_RATE_LIMITS = {
   patCreateUser: { limit: 20, windowMs: 15 * 60_000 },
   evidenceReveal: { limit: 20, windowMs: 15 * 60_000 },
   findingsExport: { limit: 15, windowMs: 15 * 60_000 },
+  stepUpUser: { limit: 10, windowMs: 15 * 60_000 },
+  changeEmailUser: { limit: 5, windowMs: 60 * 60_000 },
+  changeEmailTarget: { limit: 3, windowMs: 60 * 60_000 },
+  passwordChangeUser: { limit: 5, windowMs: 60 * 60_000 },
+  mfaMutationUser: { limit: 10, windowMs: 15 * 60_000 },
+  accountDeleteUser: { limit: 3, windowMs: 60 * 60_000 },
+  adminOpsUser: { limit: 60, windowMs: 15 * 60_000 },
+  adminAuditExport: { limit: 10, windowMs: 15 * 60_000 },
 } as const satisfies Record<string, RateLimitWindow>;
 
 export type RouteRateLimitBucket = keyof typeof ROUTE_RATE_LIMITS;

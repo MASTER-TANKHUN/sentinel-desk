@@ -133,8 +133,18 @@ export async function authRequestJson<T = Record<string, unknown>>(
     // Non-JSON error body fallback
   }
 
-  // DG3-F-M2: Seamlessly rotate expired 15m sd_access once on non-auth mutations so unsaved form drafts are never lost
-  if (res.status === 401 && options.retryOnAuth !== false && !path.startsWith("/api/auth/")) {
+  // DG3-F-M2 & DG4-10: Seamlessly rotate expired 15m sd_access once on non-auth mutations AND
+  // session-authenticated /api/auth/* routes (step-up, passkey enrollment, totp enrollment) when 401 UNAUTHORIZED
+  const isSessionAuthRoute =
+    path.startsWith("/api/auth/step-up") ||
+    path.startsWith("/api/auth/passkeys/register/") ||
+    path.startsWith("/api/auth/mfa/totp/");
+  const shouldRefreshOn401 =
+    res.status === 401 &&
+    options.retryOnAuth !== false &&
+    (!path.startsWith("/api/auth/") ||
+      (isSessionAuthRoute && (data.code === "UNAUTHORIZED" || data.code === "SESSION_EXPIRED")));
+  if (shouldRefreshOn401) {
     const refreshed = await coordinatedRefreshSession();
     if (refreshed.ok) {
       return authRequestJson<T>(method, path, payload, {
@@ -167,6 +177,30 @@ export async function authPostJson<T = Record<string, unknown>>(
   options: { refreshCsrf?: boolean; retryOnCsrf?: boolean } = {},
 ): Promise<ApiJsonResponse<T>> {
   return authRequestJson<T>("POST", path, payload, options);
+}
+
+export async function authGetJson<T = Record<string, unknown>>(
+  path: string,
+  retried = false,
+): Promise<ApiJsonResponse<T>> {
+  const res = await fetch(path, {
+    method: "GET",
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  if (res.status === 401 && !retried && !path.startsWith("/api/auth/")) {
+    const refreshed = await coordinatedRefreshSession();
+    if (refreshed.ok) {
+      return authGetJson<T>(path, true);
+    }
+  }
+  let data = {} as T & { ok?: boolean; code?: string; reasons?: string[] };
+  try {
+    data = (await res.json()) as typeof data;
+  } catch {
+    // Non-JSON fallback
+  }
+  return { ok: res.ok, status: res.status, data };
 }
 
 interface RefreshBroadcastMsg {

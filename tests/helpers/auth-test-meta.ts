@@ -37,24 +37,29 @@ export function makeTestRequestMeta(options: {
  * without exposing raw secret tokens in production service return values.
  */
 export function createTokenCapture() {
-  let verifyToken: string | undefined;
-  let resetToken: string | undefined;
+  const store = new Map<string, string>();
   return {
-    onTokenIssued: (purpose: "verify_email" | "reset_password", token: string) => {
-      if (purpose === "verify_email") {
-        verifyToken = token;
-      } else {
-        resetToken = token;
-      }
+    onTokenIssued: (
+      purpose: "verify_email" | "reset_password" | "change_email" | "mfa_disable",
+      token: string,
+    ) => {
+      store.set(purpose, token);
+    },
+    consumeToken: (
+      purpose: "verify_email" | "reset_password" | "change_email" | "mfa_disable",
+    ): string | undefined => {
+      const value = store.get(purpose);
+      store.delete(purpose);
+      return value;
     },
     consumeVerifyToken: (): string | undefined => {
-      const value = verifyToken;
-      verifyToken = undefined;
+      const value = store.get("verify_email");
+      store.delete("verify_email");
       return value;
     },
     consumeResetToken: (): string | undefined => {
-      const value = resetToken;
-      resetToken = undefined;
+      const value = store.get("reset_password");
+      store.delete("reset_password");
       return value;
     },
   };

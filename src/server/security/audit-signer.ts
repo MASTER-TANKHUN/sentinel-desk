@@ -5,7 +5,7 @@ import { timingSafeEqualHex } from "./hkdf";
 export const AUDIT_SHARD_COUNT = 16;
 export const AUDIT_GENESIS_HASH = "0".repeat(64);
 
-export type AuditSignatureDomain = "entry" | "checkpoint" | "finding-report";
+export type AuditSignatureDomain = "entry" | "checkpoint" | "finding-report" | "admin-audit-export";
 
 const MAX_CANONICAL_DEPTH = 32;
 const LOWERCASE_SHA256_HEX_RE = /^[0-9a-f]{64}$/;
@@ -22,6 +22,7 @@ const CRITICAL_EVENT_PREFIXES = [
 const CRITICAL_EVENT_EXACT = new Set([
   "auth.refresh.replay_detected",
   "auth.token_family.revoked",
+  "auth.email.changed",
   "finding.evidence.reveal",
 ]);
 

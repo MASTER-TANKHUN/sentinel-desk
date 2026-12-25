@@ -22,7 +22,11 @@ export type AuthEmailTemplate =
   | "reset_password"
   | "password_changed_alert"
   | "mfa_changed_alert"
-  | "mfa_locked_alert";
+  | "mfa_locked_alert"
+  | "change_email_confirm"
+  | "email_changed_alert"
+  | "mfa_disable_confirm"
+  | "account_deleted_alert";
 
 export type MailLocale = "en" | "th";
 
@@ -98,7 +102,7 @@ export function renderAuthEmailTemplate(
   payload: Record<string, string>,
 ): { subject: string; html: string; text: string } {
   const safeName = escapeHtml(payload.displayName ?? "Operator");
-  const rawUrl = payload.verifyUrl ?? payload.resetUrl ?? "";
+  const rawUrl = payload.verifyUrl ?? payload.resetUrl ?? payload.confirmUrl ?? "";
   const safeUrl = escapeHtml(rawUrl);
 
   if (locale === "th") {
@@ -133,6 +137,30 @@ export function renderAuthEmailTemplate(
           html: `<p>สวัสดี ${safeName}</p><p>พบความพยายามใส่รหัส MFA ผิดซ้ำหลายครั้ง ระบบจึงล็อกการยืนยัน MFA ชั่วคราว หากไม่ใช่คุณ โปรดรีเซ็ตรหัสผ่านทันที</p>`,
           text: `พบความพยายามใส่รหัส MFA ผิดซ้ำหลายครั้งบนบัญชี SentinelDesk ระบบจึงล็อกการยืนยัน MFA ชั่วคราว หากไม่ใช่คุณ โปรดรีเซ็ตรหัสผ่านทันที`,
         };
+      case "change_email_confirm":
+        return {
+          subject: "SentinelDesk — ยืนยันการเปลี่ยนอีเมลบัญชี",
+          html: `<p>มีคำขอเปลี่ยนอีเมลมาที่อีเมลนี้ ลิงก์นี้ใช้ได้ครั้งเดียวภายใน 30 นาที:</p><p><a href="${safeUrl}">${safeUrl}</a></p><p>หากคุณไม่ได้เป็นผู้ร้องขอ สามารถละเว้นอีเมลนี้ได้อย่างปลอดภัย</p>`,
+          text: `ยืนยันการเปลี่ยนอีเมลบัญชี (ใช้ได้ครั้งเดียวภายใน 30 นาที): ${rawUrl}\nหากคุณไม่ได้เป็นผู้ร้องขอ สามารถละเว้นอีเมลนี้ได้อย่างปลอดภัย`,
+        };
+      case "email_changed_alert":
+        return {
+          subject: "SentinelDesk — แจ้งเตือนความปลอดภัย: อีเมลบัญชีถูกเปลี่ยนแล้ว",
+          html: `<p>สวัสดี ${safeName}</p><p>อีเมลบัญชี SentinelDesk ของคุณถูกเปลี่ยนเรียบร้อยและตัดการเชื่อมต่อทุกอุปกรณ์แล้ว หากไม่ใช่คุณ โปรดติดต่อผู้ดูแลระบบทันที</p>`,
+          text: `อีเมลบัญชี SentinelDesk ของคุณถูกเปลี่ยนเรียบร้อยและตัดการเชื่อมต่อทุกอุปกรณ์แล้ว หากไม่ใช่คุณ โปรดติดต่อผู้ดูแลระบบทันที`,
+        };
+      case "mfa_disable_confirm":
+        return {
+          subject: "SentinelDesk — ยืนยันการปิดใช้งาน TOTP 2FA",
+          html: `<p>สวัสดี ${safeName}</p><p>มีคำขอปิดใช้งาน TOTP 2FA บนบัญชีของคุณ ลิงก์นี้ใช้ได้ครั้งเดียวภายใน 30 นาที (ต้องเข้าสู่ระบบที่ยืนยัน Step-Up แล้ว):</p><p><a href="${safeUrl}">${safeUrl}</a></p>`,
+          text: `ยืนยันการปิดใช้งาน TOTP 2FA (ใช้ได้ครั้งเดียวภายใน 30 นาที): ${rawUrl}`,
+        };
+      case "account_deleted_alert":
+        return {
+          subject: "SentinelDesk — ยืนยันการลบบัญชีและข้อมูลส่วนบุคคล",
+          html: `<p>สวัสดี ${safeName}</p><p>บัญชี SentinelDesk และข้อมูลพื้นที่ทำงานของคุณถูกลบตามคำขอแล้ว บันทึกความปลอดภัยแบบไม่ระบุตัวตนจะยังคงถูกเก็บรักษาตามระยะเวลานโยบาย</p>`,
+          text: `บัญชี SentinelDesk และข้อมูลพื้นที่ทำงานของคุณถูกลบตามคำขอแล้ว`,
+        };
     }
   }
 
@@ -166,6 +194,30 @@ export function renderAuthEmailTemplate(
         subject: "SentinelDesk — Security alert: MFA temporarily locked",
         html: `<p>Hello ${safeName},</p><p>Multiple failed multi-factor verification attempts triggered a temporary MFA lockout on your account. If this was not you, reset your password immediately.</p>`,
         text: `Multiple failed MFA verification attempts triggered a temporary MFA lockout on your SentinelDesk account. If this was not you, reset your password immediately.`,
+      };
+    case "change_email_confirm":
+      return {
+        subject: "SentinelDesk — Confirm your new email address",
+        html: `<p>A request was made to change an account email to this address. Use this single-use link within 30 minutes:</p><p><a href="${safeUrl}">${safeUrl}</a></p><p>If you did not request this, you can safely ignore this email.</p>`,
+        text: `Confirm your new SentinelDesk email (valid 30 minutes): ${rawUrl}\nIf you did not request this, you can safely ignore this email.`,
+      };
+    case "email_changed_alert":
+      return {
+        subject: "SentinelDesk — Security alert: account email changed",
+        html: `<p>Hello ${safeName},</p><p>Your SentinelDesk account email address was changed and all active sessions were revoked. If this was not you, contact an administrator immediately.</p>`,
+        text: `Your SentinelDesk account email address was changed and all active sessions were revoked.`,
+      };
+    case "mfa_disable_confirm":
+      return {
+        subject: "SentinelDesk — Confirm disabling TOTP 2FA",
+        html: `<p>Hello ${safeName},</p><p>Confirm disabling TOTP 2FA using this single-use link within 30 minutes (requires an active stepped-up session):</p><p><a href="${safeUrl}">${safeUrl}</a></p>`,
+        text: `Confirm disabling TOTP 2FA (valid 30 minutes): ${rawUrl}`,
+      };
+    case "account_deleted_alert":
+      return {
+        subject: "SentinelDesk — Account deletion confirmed",
+        html: `<p>Hello ${safeName},</p><p>Your SentinelDesk account and workspace data have been permanently deleted per your request. Pseudonymized security audit records remain retained per policy.</p>`,
+        text: `Your SentinelDesk account and workspace data have been permanently deleted per your request.`,
       };
   }
 }
@@ -260,6 +312,10 @@ export const OUTBOX_RETRY_WINDOW_MS: Record<AuthEmailTemplate, number> = {
   password_changed_alert: 72 * 60 * MINUTE_MS,
   mfa_changed_alert: 72 * 60 * MINUTE_MS,
   mfa_locked_alert: 72 * 60 * MINUTE_MS,
+  change_email_confirm: 30 * MINUTE_MS, // link lifetime
+  email_changed_alert: 72 * 60 * MINUTE_MS,
+  mfa_disable_confirm: 30 * MINUTE_MS, // link lifetime
+  account_deleted_alert: 72 * 60 * MINUTE_MS,
 };
 
 function outboxBackoffMs(attempts: number): number {

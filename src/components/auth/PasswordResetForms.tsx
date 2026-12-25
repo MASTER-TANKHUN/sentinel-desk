@@ -1,7 +1,6 @@
 "use client";
 
 import type { TurnstileInstance } from "@marsidev/react-turnstile";
-import { CheckCircle2, KeyRound, MailCheck } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   authPostJson,
@@ -64,8 +63,7 @@ export function ForgotPasswordForm({
   if (done) {
     return (
       <div className="space-y-4 rounded-[4px] border border-[var(--status-verified)] bg-[var(--paper-2)] p-4">
-        <div className="flex items-center gap-2 font-semibold text-[var(--status-verified)]">
-          <MailCheck className="h-5 w-5 shrink-0" aria-hidden="true" />
+        <div className="font-semibold text-[var(--status-verified)]">
           <h2>{copy.doneTitle}</h2>
         </div>
         <p className="text-sm text-[var(--ink)]">{copy.doneBody}</p>
@@ -208,8 +206,7 @@ export function ResetPasswordForm({ locale, copy }: { locale: "en" | "th"; copy:
   if (done) {
     return (
       <div className="space-y-4 rounded-[4px] border border-[var(--status-verified)] bg-[var(--paper-2)] p-4">
-        <div className="flex items-center gap-2 font-semibold text-[var(--status-verified)]">
-          <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
+        <div className="font-semibold text-[var(--status-verified)]">
           <h2>{copy.successTitle}</h2>
         </div>
         <p className="text-sm text-[var(--ink)]">{copy.successBody}</p>
@@ -260,10 +257,9 @@ export function ResetPasswordForm({ locale, copy }: { locale: "en" | "th"; copy:
         <button
           type="submit"
           disabled={busy}
-          className="btn-press inline-flex w-full items-center justify-center gap-2 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
+          className="btn-press inline-flex w-full items-center justify-center rounded-[4px] bg-[var(--accent-fill)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
         >
-          <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{busy ? copy.working : copy.submit}</span>
+          {busy ? copy.working : copy.submit}
         </button>
       </form>
     </div>

@@ -2,6 +2,7 @@ import "server-only";
 import crypto from "node:crypto";
 import type { Firestore } from "firebase-admin/firestore";
 import { getServerEnv } from "@/env";
+import { sweepStrandedAccountDeletions } from "@/server/account/settings";
 import {
   type AuditAnchorSink,
   createSignedAuditCheckpoint,
@@ -9,6 +10,7 @@ import {
 } from "@/server/audit/log";
 import { type MailTransport, sweepPendingOutbox } from "@/server/mail/outbox";
 import type { KmsProvider } from "@/server/security/kms";
+import { getSecurityLogger } from "@/server/security/logger";
 
 export interface CronJobDeps {
   cronSecret?: string;
@@ -96,6 +98,17 @@ export async function handleCronJob(
         now: () => new Date(nowMsFn()),
       }),
     ]);
+    // DG4-03: Best-effort reaper for any interrupted PDPA Stage 2 deletions (never fails the outbox sweep)
+    try {
+      await sweepStrandedAccountDeletions({
+        db: deps.db,
+        kms: deps.kms,
+        signingPrivateKeyPem: deps.signingPrivateKeyPem,
+        now: nowMsFn,
+      });
+    } catch (err) {
+      getSecurityLogger().warn({ err }, "cron_account_deletion_reap_deferred");
+    }
     return { ok: true, status: 200, job, email, audit };
   }
 
