@@ -1,6 +1,6 @@
-import { Download } from "lucide-react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
+import { ExportFindingsButtons } from "@/components/domain/ExportFindingsButtons";
 import { CreateFindingForm } from "@/components/domain/FindingForms";
 import { SeverityBadge, StatusBadge } from "@/components/domain/SeverityBadge";
 import { listAssets } from "@/server/domain/assets";
@@ -51,24 +51,14 @@ export default async function FindingsPage({
           <h1 className="font-display text-2xl font-bold">{t("title")}</h1>
           <p className="mt-1 text-sm text-[var(--muted)] leading-[1.65]">{t("subtitle")}</p>
         </div>
-        <div className="flex flex-wrap gap-2 shrink-0">
-          <a
-            href="/api/v1/findings/export?format=csv"
-            download="sentineldesk-findings.csv"
-            className="btn-press inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--paper-2)]"
-          >
-            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{t("exportCsv")}</span>
-          </a>
-          <a
-            href="/api/v1/findings/export?format=json"
-            download="sentineldesk-findings-signed.json"
-            className="btn-press inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--paper-2)]"
-          >
-            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{t("exportSignedJson")}</span>
-          </a>
-        </div>
+        <ExportFindingsButtons
+          copy={{
+            exportCsv: t("exportCsv"),
+            exportSignedJson: t("exportSignedJson"),
+            exportFail: t("exportFail"),
+            exportRateLimited: t("exportRateLimited"),
+          }}
+        />
       </header>
 
       {assetsRes.items.length === 0 ? (
@@ -77,6 +67,7 @@ export default async function FindingsPage({
         </section>
       ) : (
         <CreateFindingForm
+          locale={locale}
           assets={assetsRes.items.map((a) => ({ id: a.id, name: a.name }))}
           copy={{
             createTitle: t("createTitle"),
@@ -90,6 +81,9 @@ export default async function FindingsPage({
             evidenceLabel: t("evidenceLabel"),
             submit: t("submit"),
             saving: t("saving"),
+            createdBanner: t("createdBanner"),
+            viewFinding: t("viewFinding"),
+            evidenceTooLarge: t("evidenceTooLarge"),
             errorGeneric: t("errorGeneric"),
             strideLabels: {
               spoofing: tWs("stride.spoofing"),

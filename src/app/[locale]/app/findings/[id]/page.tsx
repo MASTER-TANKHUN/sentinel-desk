@@ -112,7 +112,17 @@ export default async function FindingDetailPage({
         }}
       />
 
+      {finding.remediationSummary.trim().length > 0 ? (
+        <section className="rounded-[6px] border border-[var(--line-strong)] bg-[var(--surface)] p-5 space-y-2">
+          <h2 className="font-display text-base font-bold">{t("summaryHeading")}</h2>
+          <p className="text-sm leading-[1.65] whitespace-pre-wrap [overflow-wrap:anywhere] text-[var(--ink)]">
+            {finding.remediationSummary}
+          </p>
+        </section>
+      ) : null}
+
       <FindingTransitionControl
+        key={`${finding.id}:${finding.version}`}
         findingId={finding.id}
         currentStatus={finding.status}
         currentVersion={finding.version}

@@ -1,10 +1,13 @@
 "use client";
 
 import { ArrowRight, Eye, EyeOff, Lock, Plus } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useState, useTransition } from "react";
 import { authRequestJson } from "@/lib/auth-client";
 import type { FindingSeverity, FindingStatus, StrideCategory } from "@/server/domain/types";
+
+const MAX_RESTRICTED_EVIDENCE_UTF8_BYTES = 16_384;
 
 export interface CreateFindingFormCopy {
   createTitle: string;
@@ -18,6 +21,9 @@ export interface CreateFindingFormCopy {
   evidenceLabel: string;
   submit: string;
   saving: string;
+  createdBanner: string;
+  viewFinding: string;
+  evidenceTooLarge: string;
   errorGeneric: string;
   strideLabels: Record<StrideCategory, string>;
   severityLabels: Record<FindingSeverity, string>;
@@ -35,13 +41,16 @@ const STRIDE_VALUES: StrideCategory[] = [
 const SEVERITY_VALUES: FindingSeverity[] = ["critical", "high", "medium", "low"];
 
 export function CreateFindingForm({
+  locale,
   assets,
   copy,
 }: {
+  locale: "en" | "th";
   assets: Array<{ id: string; name: string }>;
   copy: CreateFindingFormCopy;
 }) {
   const router = useRouter();
+  const [isRefreshing, startTransition] = useTransition();
   const [assetId, setAssetId] = useState(assets[0]?.id ?? "");
   const [title, setTitle] = useState("");
   const [strideCategory, setStrideCategory] = useState<StrideCategory>("elevation_of_privilege");
@@ -50,33 +59,54 @@ export function CreateFindingForm({
   const [dueDate, setDueDate] = useState("");
   const [pocMarkdown, setPocMarkdown] = useState("");
   const [restrictedEvidence, setRestrictedEvidence] = useState("");
+  const [createdFinding, setCreatedFinding] = useState<{ id: string; code: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
     setError(null);
+    setCreatedFinding(null);
+
+    // Breaker #13: Enforce exact 16 KB UTF-8 byte cap client-side so Thai text gives a clear message
+    if (
+      restrictedEvidence.trim().length > 0 &&
+      new TextEncoder().encode(restrictedEvidence).byteLength > MAX_RESTRICTED_EVIDENCE_UTF8_BYTES
+    ) {
+      setError(copy.evidenceTooLarge);
+      return;
+    }
+
+    setBusy(true);
     try {
-      const res = await authRequestJson("POST", "/api/v1/findings", {
-        assetId,
-        title,
-        strideCategory,
-        severity,
-        cvssScore: Number(cvssScore),
-        pocMarkdown,
-        restrictedEvidence: restrictedEvidence.trim() ? restrictedEvidence : null,
-        dueDate: dueDate.trim() ? dueDate.trim() : null,
-      });
+      const res = await authRequestJson<{ finding?: { id: string; code: string } }>(
+        "POST",
+        "/api/v1/findings",
+        {
+          assetId,
+          title,
+          strideCategory,
+          severity,
+          cvssScore: Number(cvssScore),
+          pocMarkdown,
+          restrictedEvidence: restrictedEvidence.trim() ? restrictedEvidence : null,
+          dueDate: dueDate.trim() ? dueDate.trim() : null,
+        },
+      );
       if (!res.ok) {
-        setError(copy.errorGeneric);
+        setError(res.status === 413 ? copy.evidenceTooLarge : copy.errorGeneric);
         return;
+      }
+      if (res.data.finding?.id && res.data.finding?.code) {
+        setCreatedFinding(res.data.finding);
       }
       setTitle("");
       setPocMarkdown("");
       setRestrictedEvidence("");
       setDueDate("");
-      router.refresh();
+      startTransition(() => {
+        router.refresh();
+      });
     } catch {
       setError(copy.errorGeneric);
     } finally {
@@ -193,12 +223,29 @@ export function CreateFindingForm({
         <span>{copy.evidenceLabel}</span>
         <textarea
           rows={2}
-          maxLength={8000}
+          maxLength={16384}
           value={restrictedEvidence}
           onChange={(e) => setRestrictedEvidence(e.target.value)}
           className="font-mono-data w-full rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper)] px-3 py-2 text-xs text-[var(--ink)]"
         />
       </label>
+
+      {createdFinding ? (
+        <p
+          role="status"
+          className="flex flex-wrap items-center gap-2 rounded-[4px] border border-[var(--status-verified)] bg-[var(--paper-2)] px-3 py-2 text-xs font-medium text-[var(--status-verified)]"
+        >
+          <span>
+            {copy.createdBanner}: <span className="font-mono-data">{createdFinding.code}</span>
+          </span>
+          <Link
+            href={`/${locale}/app/findings/${createdFinding.id}`}
+            className="underline text-[var(--ink)]"
+          >
+            {copy.viewFinding}
+          </Link>
+        </p>
+      ) : null}
 
       {error ? (
         <p role="alert" className="text-xs font-medium text-[var(--sev-critical)]">
@@ -208,7 +255,7 @@ export function CreateFindingForm({
 
       <button
         type="submit"
-        disabled={busy || !assetId}
+        disabled={busy || isRefreshing || !assetId}
         className="btn-press inline-flex items-center gap-1.5 rounded-[4px] bg-[var(--accent-fill)] px-4 py-2 text-xs font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
       >
         <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -248,6 +295,7 @@ export function FindingTransitionControl({
   };
 }) {
   const router = useRouter();
+  const [isRefreshing, startTransition] = useTransition();
   const [summary, setSummary] = useState(initialSummary);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -274,7 +322,9 @@ export function FindingTransitionControl({
         setError(copy.errorGeneric);
         return;
       }
-      router.refresh();
+      startTransition(() => {
+        router.refresh();
+      });
     } catch {
       setError(copy.errorGeneric);
     } finally {
@@ -309,7 +359,7 @@ export function FindingTransitionControl({
           <button
             key={to}
             type="button"
-            disabled={busy}
+            disabled={busy || isRefreshing}
             onClick={() => onTransition(to)}
             className="btn-press inline-flex items-center gap-1.5 rounded-[4px] bg-[var(--accent-fill)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
           >

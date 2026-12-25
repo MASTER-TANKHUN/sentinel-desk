@@ -4,6 +4,8 @@ import type { ReactNode } from "react";
 interface AuthShellProps {
   locale: "en" | "th";
   currentPath: string;
+  nextPath?: string;
+  hideLocaleSwitch?: boolean;
   title: string;
   subtitle: string;
   backHomeLabel: string;
@@ -15,6 +17,8 @@ interface AuthShellProps {
 export function AuthShell({
   locale,
   currentPath,
+  nextPath,
+  hideLocaleSwitch = false,
   title,
   subtitle,
   backHomeLabel,
@@ -23,6 +27,13 @@ export function AuthShell({
   children,
 }: AuthShellProps) {
   const altLocale = locale === "en" ? "th" : "en";
+  // Breaker #8: Preserve sanitized `?next=` (rewriting its leading locale segment) across language toggle
+  const localizedNext = nextPath
+    ? nextPath.replace(/^\/(?:en|th)(?=\/|$)/, `/${altLocale}`)
+    : undefined;
+  const switchHref = localizedNext
+    ? `/${altLocale}${currentPath}?next=${encodeURIComponent(localizedNext)}`
+    : `/${altLocale}${currentPath}`;
   return (
     <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)] flex flex-col">
       <header className="border-b border-[var(--line)] bg-[var(--surface)]">
@@ -37,12 +48,14 @@ export function AuthShell({
           </a>
           <div className="flex items-center gap-3">
             <span className="font-display text-sm font-bold tracking-tight">SentinelDesk</span>
-            <a
-              href={`/${altLocale}${currentPath}`}
-              className="rounded-[4px] border border-[var(--line-strong)] px-2.5 py-1 text-xs font-medium text-[var(--ink)] hover:bg-[var(--paper-2)]"
-            >
-              {switchLocaleLabel}
-            </a>
+            {!hideLocaleSwitch ? (
+              <a
+                href={switchHref}
+                className="rounded-[4px] border border-[var(--line-strong)] px-2.5 py-1 text-xs font-medium text-[var(--ink)] hover:bg-[var(--paper-2)]"
+              >
+                {switchLocaleLabel}
+              </a>
+            ) : null}
           </div>
         </div>
       </header>

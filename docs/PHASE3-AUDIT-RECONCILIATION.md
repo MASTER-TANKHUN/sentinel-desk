@@ -2,9 +2,9 @@
 
 > **Date:** 2026-12-25  
 > **Owner:** `Master T` (`https://github.com/MASTER-TANKHUN`)  
-> **Branch:** `feat/phase3-core-domain` (merged into `main`)  
-> **Scope:** Modules 4–7 (Dashboard, Assets, Findings FSM + Stage 3.5 DST + KMS Restricted Evidence + Signed Export, Remediations, Checklists, Scoped PATs `/api/v1/*`) + M11 Bilingual Error/Loading Boundaries  
-> **Plan Mutation Recorded:** **M12** in [Plan.md](../Plan.md)
+> **Branches:** `feat/phase3-core-domain` (merged into `main`) + `fix/phase3-breaker-remediation` (Phase 3.5 Relentless Breaker Remediation, merged into `main`)  
+> **Scope:** Modules 4–7 (Dashboard, Assets, Findings FSM + Stage 3.5 DST + KMS Restricted Evidence + Signed Export, Remediations, Checklists, Scoped PATs `/api/v1/*`) + M11 Bilingual Error/Loading/404 Boundaries  
+> **Plan Mutations Recorded:** **M12** & **M13** in [Plan.md](../Plan.md)
 
 ---
 
@@ -36,13 +36,33 @@
 
 ---
 
-## 2. Fresh Verification Gate Results (2026-12-25)
+## 2. Phase 3.5 Relentless Breaker Findings (Unconstrained Adversarial Red-Team & UX Audit — All 13 Fixed via Strict TDD, M13)
+
+| # | Sev | Finding | Fix Applied | Verification |
+|---|---|---|---|---|
+| **#1** | High | Out-of-order `audit_outbox` drain after a newer synchronous `appendAuditLog` caused `verifyAuditShardChain` to fail with `NON_MONOTONIC_TIMESTAMP`. | Persisted `lastCreatedAt` on `audit_heads/shard_{k}`; clamped `effectiveMs = Math.max(desiredMs, prevCreatedMs)` atomically in shard tx across both `appendAuditLog` and `drainAuditOutboxEntry`, preserving original `metadata.queuedAt` when clamped (`src/server/audit/log.ts`). | `tests/unit/phase3-breaker-remediation.test.ts` (#1) |
+| **#2** | High | >50 expired (non-revoked) PATs pushed active long-lived PATs past `listApiTokens` `.limit(50)`, hiding live credentials from the owner UI. | Read `workspace_pat_quotas/{workspaceId}` active IDs first, prune expired IDs (`<= 25`), fetch all live active docs in parallel, then merge with recent history (`src/server/domain/api-tokens.ts`). | `tests/unit/phase3-breaker-remediation.test.ts` (#2) |
+| **#3** | High | Command Dashboard queried `sessions` (including rotated rows) with `.limit(30)`, dropping `Active sessions` to `0` after ~30 refresh rotations (~7.5h). | Added `session_families(uid ASC, revokedAt ASC)` composite index (`firestore.indexes.json`) and switched `loadWorkspaceDashboard` to count unexpired, unrevoked `session_families` docs respecting admin idle windows (`src/server/domain/dashboard.ts`). | `tests/unit/phase3-breaker-remediation.test.ts` (#3), `tests/integration/domain-core.integration.test.ts` |
+| **#4** | High | Unscoped `var(--font-thai)` in `globals.css` became invalid on `/en` (where `LocaleLayout` omits `--font-thai`), dropping English typography to Times New Roman. | Scoped `--font-thai` to `html[lang="th"]` and added CSS `var()` fallbacks to every `--font-*` usage (`src/app/globals.css`). | `tests/unit/phase3-breaker-remediation.test.ts` (#4), `tests/e2e/domain-core-security.spec.ts` |
+| **#5** | Medium | `AppSessionBar` redirected to `/auth/login` even when `POST /api/auth/logout` returned `403`/`500` (phantom logout). | Checked `res.ok` before redirect and rendered localized `signOutFail` `role="alert"` (`src/components/auth/AppSessionBar.tsx`, `AppWorkspaceShell.tsx`, `app/layout.tsx`). | `messages/{en,th}.json`, `copy-lint.test.ts` |
+| **#6** | Medium | Raw `<a href="/api/v1/findings/export">` links dumped raw JSON `401`/`429` pages after 15m access token expiry or rate-limit hits. | Replaced with `ExportFindingsButtons.tsx` using `coordinatedRefreshSession()` 401 retry, Blob download + `revokeObjectURL`, and localized `role="alert"` (`src/components/domain/ExportFindingsButtons.tsx`). | `tests/e2e/domain-core-security.spec.ts` |
+| **#7** | Medium | `remediationSummary` disappeared once a finding transitioned to `verified`, and rapid double-clicks during `router.refresh()` fired stale `expectedVersion` conflicts. | Added permanent read-only `summaryHeading` section on `FindingDetailPage`, keyed `FindingTransitionControl` by `${finding.id}:${finding.version}`, and wrapped `router.refresh()` in React 19 `useTransition()` across domain forms. | `tests/e2e/domain-core-security.spec.ts` |
+| **#8** | Medium | Locale switcher reset `/app/...` routes back to `/app`, dropped `?next=` on auth pages, and stripped `#token=` fragments on `verify-email`/`reset-password`. | Added `WorkspaceLocaleSwitch.tsx` preserving exact pathname+query; preserved locale-rewritten `?next=` on `login`/`mfa-setup`/`resume`; hid locale switch (`hideLocaleSwitch`) on fragment-token pages (`OPUS-18 / D4`). | `tests/e2e/domain-core-security.spec.ts` |
+| **#9** | Medium | Creating a finding while a status/severity filter hid `open` findings silently wiped the form without showing where the new finding went. | Captured returned `{ finding }` and displayed a `role="status"` confirmation banner linking directly to `/${locale}/app/findings/${finding.id}` (`FindingForms.tsx`). | `messages/{en,th}.json`, `copy-lint.test.ts` |
+| **#10** | Medium | `safe-markdown` turned intraword `snake_case` underscores (`user_id`, `session_token`, URLs) into `<em>` tags. | Implemented CommonMark intraword underscore flanking boundaries with linear O(N) precomputed `validCloseUnders` (`src/server/security/safe-markdown.ts`). | `tests/unit/phase3-breaker-remediation.test.ts` (#10), `security-markdown.test.ts` |
+| **#11** | Medium | App Router `notFound()` fell back to raw unstyled English Next.js 404 page losing Thai copy and workspace navigation. | Added localized `src/app/[locale]/app/not-found.tsx` and `src/app/[locale]/not-found.tsx` preserving genuine HTTP `404` status and workspace shell. | `tests/e2e/domain-core-security.spec.ts` (HTTP `404` + Thai copy) |
+| **#12** | Low | `isSafeTargetHost` rejected valid `IPv4:port` (`10.0.12.4:8443`) and `[IPv6]:port` (`[2001:db8::1]:8443`). | Added strict `IPv4:port` and `[IPv6]:port` parsing while keeping IMDS denylist and port `1..65535` validation (`src/server/domain/schemas.ts`). | `tests/unit/phase3-breaker-remediation.test.ts` (#12) |
+| **#13** | Low | Thai UTF-8 text (3 bytes/char) hit `LARGE_JSON_BODY_MAX_BYTES = 64 KB` and server 16 KB evidence byte limit before client HTML `maxLength`. | Added client-side `TextEncoder().encode()` 16 KB check with localized error (`FindingForms.tsx`) and raised `LARGE_JSON_BODY_MAX_BYTES` to `128 KB` (`src/server/domain/authz.ts`). | `tests/unit/phase3-breaker-remediation.test.ts` (#13) |
+
+---
+
+## 3. Fresh Verification Gate Results (2026-12-25 — Post Phase 3.5 M13)
 
 | Gate | Command | Result |
 |---|---|---|
-| **1. Format + Typecheck + Lint** | Biome + `tsc --noEmit` + `eslint .` | **PASS (Exit 0)** — 0 errors, 0 warnings |
-| **2. Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **PASS (Exit 0)** — **`45/45` files, `267/267` tests** (`3.38s`, incl. Auth DST + Finding FSM DST) |
-| **3. Firestore & Storage Rules** | `pnpm test:rules` | **PASS (Exit 0)** — **`2/2` files, `5/5` tests** (`6.10s`, 100% deny-all) |
-| **4. Real Firestore Emulator Integration** | `pnpm test:integration` | **PASS (Exit 0)** — **`2/2` files, `2/2` tests** (`8.53s`, Auth + Core Domain composite queries, KMS reveal, 16-shard ECDSA audit chain) |
-| **5. Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **PASS (Exit 0)** — **`168.18 KB` gzipped** (`<= 190 KB`), 0 Firebase keys, 0 secrets, 0 `.map` |
-| **6. Playwright E2E + Real Emulator** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **PASS (Exit 0)** — **`6/6` passed** (`28.8s`, real HTTP `404` on cross-workspace BOLA, XSS/pixel block, KMS reveal, PAT boundaries, Axe WCAG AA 0 violations) |
+| **1. Format + Typecheck + Lint** | Biome (`52` changed + `213` repo lint) + `tsc --noEmit` + `eslint .` | **PASS (Exit 0)** — 0 errors, 0 warnings |
+| **2. Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **PASS (Exit 0)** — **`46/46` files, `271/271` tests** (`8.28s`, incl. Auth DST, Finding FSM DST, & Breaker #1–#13 contracts) |
+| **3. Firestore & Storage Rules** | `pnpm test:rules` | **PASS (Exit 0)** — **`2/2` files, `5/5` tests** (`6.58s`, 100% deny-all) |
+| **4. Real Firestore Emulator Integration** | `pnpm test:integration` | **PASS (Exit 0)** — **`2/2` files, `2/2` tests** (`9.36s`, Auth + Core Domain composite indexes incl. `session_families`, KMS reveal, 16-shard ECDSA audit chain) |
+| **5. Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **PASS (Exit 0)** — **`172.14 KB` gzipped** (`<= 190 KB`), 0 Firebase keys, 0 secrets, 0 `.map` |
+| **6. Playwright E2E + Real Emulator** | `firebase emulators:exec --only firestore "pnpm test:e2e"` | **PASS (Exit 0)** — **`6/6` passed** (`34.6s`, live EN font check, terminal summary persistence, locale switcher route preservation, Thai HTTP `404` boundary, cross-workspace BOLA 404, XSS/pixel block, KMS reveal, PAT boundaries, Axe WCAG AA 0 violations) |

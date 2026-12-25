@@ -21,6 +21,7 @@ export default async function ResumeSessionPage({
     <AuthShell
       locale={locale}
       currentPath="/auth/resume"
+      nextPath={safeNext}
       title={t("resume.title")}
       subtitle={t("resume.subtitle")}
       backHomeLabel={t("backHome")}

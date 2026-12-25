@@ -14,26 +14,40 @@ export function AppSessionBar({
     refreshOk: string;
     refreshFail: string;
     signOut: string;
+    signOutFail: string;
   };
 }) {
   const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function onRefresh() {
     setBusy(true);
     setStatus(null);
+    setError(null);
     const res = await coordinatedRefreshSession();
-    setStatus(res.ok ? copy.refreshOk : copy.refreshFail);
+    if (res.ok) {
+      setStatus(copy.refreshOk);
+    } else {
+      setError(copy.refreshFail);
+    }
     setBusy(false);
   }
 
   async function onLogout() {
     setBusy(true);
+    setStatus(null);
+    setError(null);
     try {
-      await authPostJson("/api/auth/logout", {});
+      const res = await authPostJson("/api/auth/logout", {});
+      // Breaker #5: Never silently redirect on failed logout (prevents phantom logout with live cookies)
+      if (!res.ok) {
+        setError(copy.signOutFail);
+        return;
+      }
       window.location.assign(`/${locale}/auth/login`);
     } catch {
-      setStatus(copy.refreshFail);
+      setError(copy.signOutFail);
     } finally {
       setBusy(false);
     }
@@ -64,6 +78,12 @@ export function AppSessionBar({
       {status ? (
         <span role="status" className="text-xs text-[var(--muted)]">
           {status}
+        </span>
+      ) : null}
+
+      {error ? (
+        <span role="alert" className="text-xs font-medium text-[var(--sev-critical)]">
+          {error}
         </span>
       ) : null}
     </div>

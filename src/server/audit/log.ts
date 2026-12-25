@@ -132,9 +132,7 @@ export async function appendAuditLog(
   const db = deps.db ?? getAdminDb();
   const signingKeyPem = deps.signingPrivateKeyPem ?? getServerEnv().AUDIT_SIGNING_PRIVATE_KEY_PEM;
   const nowDate = (deps.now ?? (() => new Date()))();
-  const createdAt = nowDate.toISOString();
-  const expiresAtMs = nowDate.getTime() + AUDIT_RETENTION_DAYS * DAY_MS;
-  const expiresAt = new Date(expiresAtMs).toISOString();
+  const desiredMs = nowDate.getTime();
 
   const shard = selectAuditShard({
     actorUid: input.actorUid,
@@ -147,8 +145,15 @@ export async function appendAuditLog(
   return db.runTransaction(async (tx) => {
     const headSnap = await tx.get(headRef);
     const headData = headSnap.exists
-      ? (headSnap.data() as { lastSeq?: number; lastHash?: string })
+      ? (headSnap.data() as { lastSeq?: number; lastHash?: string; lastCreatedAt?: string })
       : undefined;
+
+    // Breaker #1 (M13): Enforce monotonic per-shard timestamps across sync/outbox races & clock skew
+    const prevCreatedMs = headData?.lastCreatedAt ? Date.parse(headData.lastCreatedAt) : 0;
+    const effectiveMs = Math.max(desiredMs, Number.isFinite(prevCreatedMs) ? prevCreatedMs : 0);
+    const createdAt = new Date(effectiveMs).toISOString();
+    const expiresAtMs = effectiveMs + AUDIT_RETENTION_DAYS * DAY_MS;
+    const expiresAt = new Date(expiresAtMs).toISOString();
 
     const seq = (headData?.lastSeq ?? 0) + 1;
     const prevHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
@@ -171,6 +176,7 @@ export async function appendAuditLog(
       shard,
       lastSeq: seq,
       lastHash: entry.entryHash,
+      lastCreatedAt: createdAt,
       updatedAt: createdAt,
     });
 
@@ -245,16 +251,30 @@ export async function drainAuditOutboxEntry(
     const headRef = db.collection("audit_heads").doc(`shard_${shard}`);
     const headSnap = await tx.get(headRef);
     const headData = headSnap.exists
-      ? (headSnap.data() as { lastSeq?: number; lastHash?: string })
+      ? (headSnap.data() as { lastSeq?: number; lastHash?: string; lastCreatedAt?: string })
       : undefined;
 
     const nowDate = (deps.now ?? (() => new Date()))();
     const nowMs = nowDate.getTime();
     const nowIso = nowDate.toISOString();
     const eventMs = Date.parse(outbox.createdAt);
-    const retentionBaseMs = Number.isFinite(eventMs) ? eventMs : nowMs;
-    const expiresAtMs = retentionBaseMs + AUDIT_RETENTION_DAYS * DAY_MS;
+    const desiredMs = Number.isFinite(eventMs) ? eventMs : nowMs;
+    const prevCreatedMs = headData?.lastCreatedAt ? Date.parse(headData.lastCreatedAt) : 0;
+    const clampedMs = Math.max(desiredMs, Number.isFinite(prevCreatedMs) ? prevCreatedMs : 0);
+    const effectiveCreatedAt = new Date(clampedMs).toISOString();
+    const expiresAtMs = clampedMs + AUDIT_RETENTION_DAYS * DAY_MS;
     const expiresAt = new Date(expiresAtMs).toISOString();
+
+    const effectiveInput: AppendAuditLogInput =
+      clampedMs > desiredMs
+        ? {
+            ...outbox.payload,
+            metadata: {
+              ...(outbox.payload.metadata ?? {}),
+              queuedAt: outbox.createdAt,
+            },
+          }
+        : outbox.payload;
 
     const seq = (headData?.lastSeq ?? 0) + 1;
     const prevHash = headData?.lastHash ?? AUDIT_GENESIS_HASH;
@@ -262,8 +282,8 @@ export async function drainAuditOutboxEntry(
       shard,
       seq,
       prevHash,
-      input: outbox.payload,
-      createdAt: outbox.createdAt,
+      input: effectiveInput,
+      createdAt: effectiveCreatedAt,
       signingKeyPem,
     });
 
@@ -276,6 +296,7 @@ export async function drainAuditOutboxEntry(
       shard,
       lastSeq: seq,
       lastHash: entry.entryHash,
+      lastCreatedAt: effectiveCreatedAt,
       updatedAt: nowIso,
     });
     tx.update(outboxRef, {

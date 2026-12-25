@@ -24,6 +24,7 @@ export default async function LoginPage({
     <AuthShell
       locale={locale}
       currentPath="/auth/login"
+      nextPath={safeNext}
       title={t("login.title")}
       subtitle={t("login.subtitle")}
       backHomeLabel={t("backHome")}

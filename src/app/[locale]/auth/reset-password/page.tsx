@@ -19,6 +19,7 @@ export default async function ResetPasswordPage({
     <AuthShell
       locale={locale}
       currentPath="/auth/reset-password"
+      hideLocaleSwitch
       title={t("reset.title")}
       subtitle={t("reset.subtitle")}
       backHomeLabel={t("backHome")}

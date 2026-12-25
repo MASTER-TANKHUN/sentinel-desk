@@ -43,6 +43,7 @@ export default async function MfaSetupPage({
     <AuthShell
       locale={locale}
       currentPath="/auth/mfa-setup"
+      nextPath={safeNext}
       title={t("mfaSetup.title")}
       subtitle={t("mfaSetup.subtitle")}
       backHomeLabel={t("backHome")}

@@ -2,7 +2,7 @@
 
 import { Archive, Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useState, useTransition } from "react";
 import { authRequestJson } from "@/lib/auth-client";
 import type {
   AssetCriticality,
@@ -219,6 +219,7 @@ export function ArchiveAssetButton({
   errorLabel: string;
 }) {
   const router = useRouter();
+  const [isRefreshing, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -231,7 +232,9 @@ export function ArchiveAssetButton({
         setError(errorLabel);
         return;
       }
-      router.refresh();
+      startTransition(() => {
+        router.refresh();
+      });
     } catch {
       setError(errorLabel);
     } finally {
@@ -243,7 +246,7 @@ export function ArchiveAssetButton({
     <div className="inline-flex shrink-0 flex-col items-end gap-1">
       <button
         type="button"
-        disabled={busy}
+        disabled={busy || isRefreshing}
         aria-label={`${label}: ${assetName}`}
         onClick={onArchive}
         className="btn-press inline-flex items-center gap-1 rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper-2)] px-2.5 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] disabled:opacity-60"

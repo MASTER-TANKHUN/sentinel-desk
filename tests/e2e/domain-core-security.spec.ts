@@ -133,7 +133,7 @@ test.describe("Phase 3 Core Domain E2E: Assets, Findings FSM, Safe Markdown, KMS
     const bob = await onboardUserWithPasskey(browser, bobEmail, "Bob Attacker", pw);
 
     try {
-      // 1. Axe WCAG AA check on bilingual Dashboard (/en/app and /th/app)
+      // 1. Axe WCAG AA check on bilingual Dashboard (/en/app and /th/app) + Breaker #4 computed font check
       for (const route of ["/en/app", "/th/app", "/en/app/assets", "/en/app/tokens"]) {
         await alice.page.goto(route, { waitUntil: "networkidle" });
         const axe = await new AxeBuilder({ page: alice.page }).analyze();
@@ -142,6 +142,12 @@ test.describe("Phase 3 Core Domain E2E: Assets, Findings FSM, Safe Markdown, KMS
         );
         expect(severe, `Axe violations on ${route}: ${JSON.stringify(severe)}`).toEqual([]);
       }
+      await alice.page.goto("/en/app", { waitUntil: "networkidle" });
+      const enBodyFont = await alice.page.evaluate(
+        () => getComputedStyle(document.body).fontFamily,
+      );
+      expect(enBodyFont.toLowerCase()).not.toContain("times");
+      expect(enBodyFont).toMatch(/manrope|system-ui|sans-serif/i);
 
       // 2. Module 5: Create an Asset
       await alice.page.goto("/en/app/assets", { waitUntil: "networkidle" });
@@ -213,7 +219,20 @@ test.describe("Phase 3 Core Domain E2E: Assets, Findings FSM, Safe Markdown, KMS
       await alice.page.getByRole("button", { name: /Advance to: Mitigated/i }).click();
       await expect(alice.page.getByRole("button", { name: /Advance to: Verified/i })).toBeVisible();
       await alice.page.getByRole("button", { name: /Advance to: Verified/i }).click();
+      await expect(alice.page.getByRole("button", { name: /Advance to: Verified/i })).toHaveCount(
+        0,
+      );
       await expect(alice.page.getByText("Verified").first()).toBeVisible();
+      // Breaker #7: Recorded remediation summary remains visible after terminal verified transition
+      await expect(alice.page.getByText("Recorded remediation summary")).toBeVisible();
+      await expect(
+        alice.page.getByText("Enforced workspaceId equality inside transaction."),
+      ).toBeVisible();
+
+      // Breaker #8: Workspace locale switcher preserves exact finding detail route (does NOT reset to /th/app)
+      await alice.page.getByRole("link", { name: "ภาษาไทย" }).click();
+      await alice.page.waitForURL(`**/th/app/findings/${findingId}`);
+      await expect(alice.page.getByText("สรุปวิธีแก้ไขที่บันทึกไว้")).toBeVisible();
 
       // Verify CSV Anti-Formula & Signed JSON Exports exclude restricted evidence
       const csvCheck = await alice.page.evaluate(async () => {
@@ -333,10 +352,13 @@ test.describe("Phase 3 Core Domain E2E: Assets, Findings FSM, Safe Markdown, KMS
       expect(bobBola.findingStatus).toBe(404);
       expect(bobBola.revealStatus).toBe(404);
 
-      const bobPageRes = await bob.page.goto(`/en/app/findings/${findingId}`, {
+      const bobPageRes = await bob.page.goto(`/th/app/findings/${findingId}`, {
         waitUntil: "networkidle",
       });
       expect(bobPageRes?.status()).toBe(404);
+      // Breaker #11: Localized workspace 404 preserves Thai copy & dashboard link inside workspace shell
+      await expect(bob.page.getByText("ไม่พบข้อมูลที่ร้องขอ")).toBeVisible();
+      await expect(bob.page.getByRole("link", { name: "กลับหน้าแดชบอร์ด" })).toBeVisible();
 
       const aliceCsp = await alice.page.evaluate(
         () => (window as unknown as { __csp?: string[] }).__csp ?? [],

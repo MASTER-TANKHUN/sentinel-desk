@@ -2,7 +2,7 @@
 
 import { Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useState, useTransition } from "react";
 import { authRequestJson } from "@/lib/auth-client";
 import type { ChecklistItemStatus } from "@/server/domain/types";
 
@@ -147,6 +147,7 @@ export function ChecklistItemStatusControl({
   errorLabel: string;
 }) {
   const router = useRouter();
+  const [isRefreshing, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -164,7 +165,9 @@ export function ChecklistItemStatusControl({
         setError(errorLabel);
         return;
       }
-      router.refresh();
+      startTransition(() => {
+        router.refresh();
+      });
     } catch {
       setError(errorLabel);
     } finally {
@@ -183,7 +186,7 @@ export function ChecklistItemStatusControl({
           <button
             key={st}
             type="button"
-            disabled={busy}
+            disabled={busy || isRefreshing}
             aria-pressed={active}
             onClick={() => onChangeStatus(st)}
             className={`rounded-[4px] border px-2 py-0.5 text-xs font-medium ${

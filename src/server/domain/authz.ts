@@ -8,7 +8,7 @@ import { getSecurityLogger } from "@/server/security/logger";
 import { type DomainActionContext, type DomainActor, DomainError, type PatScope } from "./types";
 
 export const SMALL_JSON_BODY_MAX_BYTES = 10 * 1024; // 10 KB (ASVS V2.1)
-export const LARGE_JSON_BODY_MAX_BYTES = 64 * 1024; // 64 KB for findings/checklists
+export const LARGE_JSON_BODY_MAX_BYTES = 128 * 1024; // 128 KB for Thai 32K-char PoC + 16KB restricted evidence + JSON escaping (Breaker #13)
 
 const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
 

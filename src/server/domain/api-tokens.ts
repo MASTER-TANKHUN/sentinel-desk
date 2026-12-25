@@ -157,8 +157,9 @@ export async function createApiToken(
 }
 
 /**
- * Lists all active (non-revoked) PATs first (so revoked token churn can NEVER hide an active PAT — DG3-B-H2),
- * followed by the most recent revoked tokens for visibility.
+ * Lists all active, non-expired PATs from the workspace quota registry first (so neither revoked
+ * nor expired token churn can ever hide a live PAT — DG3-B-H2 + Breaker #2), followed by recent
+ * non-revoked and historical tokens for visibility.
  */
 export async function listApiTokens(
   ctx: DomainActionContext,
@@ -166,10 +167,14 @@ export async function listApiTokens(
 ): Promise<PublicApiTokenView[]> {
   const sessionActor = requireSessionOnlyActor(ctx.actor);
   const db = deps.db ?? getAdminDb();
+  const nowMs = (deps.now ?? (() => new Date()))().getTime();
+
+  const quotaRef = db.collection("workspace_pat_quotas").doc(sessionActor.workspaceId);
 
   // Active index: api_tokens(workspaceId ASC, revokedAt ASC, createdAt DESC)
   // Recent history index: api_tokens(workspaceId ASC, createdAt DESC)
-  const [activeSnap, recentSnap] = await Promise.all([
+  const [quotaSnap, activeSnap, recentSnap] = await Promise.all([
+    quotaRef.get(),
     db
       .collection("api_tokens")
       .where("workspaceId", "==", sessionActor.workspaceId)
@@ -186,9 +191,35 @@ export async function listApiTokens(
   ]);
 
   const merged = new Map<string, PublicApiTokenView>();
+
+  // Fetch every currently live, non-expired PAT tracked in the transactional quota registry (<= 25 point reads)
+  if (quotaSnap.exists) {
+    const quotaData = quotaSnap.data() as WorkspacePatQuotaDoc;
+    const liveActiveIds = Object.keys(pruneExpiredActiveIds(quotaData.activeIds ?? {}, nowMs));
+    if (liveActiveIds.length > 0) {
+      const liveSnaps = await Promise.all(
+        liveActiveIds.map((id) => db.collection("api_tokens").doc(id).get()),
+      );
+      const liveViews: PublicApiTokenView[] = [];
+      for (const snap of liveSnaps) {
+        if (!snap.exists) continue;
+        const doc = snap.data() as ApiTokenDoc;
+        if (doc.workspaceId === sessionActor.workspaceId && doc.revokedAt === null) {
+          liveViews.push(toPublicApiTokenView(doc));
+        }
+      }
+      liveViews.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      for (const view of liveViews) {
+        merged.set(view.id, view);
+      }
+    }
+  }
+
   for (const d of activeSnap.docs) {
     const view = toPublicApiTokenView(d.data() as ApiTokenDoc);
-    merged.set(view.id, view);
+    if (!merged.has(view.id)) {
+      merged.set(view.id, view);
+    }
   }
   for (const d of recentSnap.docs) {
     const view = toPublicApiTokenView(d.data() as ApiTokenDoc);

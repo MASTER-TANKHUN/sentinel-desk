@@ -1,8 +1,9 @@
 import { ShieldCheck } from "lucide-react";
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { type ReactNode, Suspense } from "react";
 import { AppSessionBar } from "@/components/auth/AppSessionBar";
 import type { VerifiedSession } from "@/server/auth/session";
+import { WorkspaceLocaleSwitch } from "./WorkspaceLocaleSwitch";
 import { WorkspaceNav, type WorkspaceNavItem } from "./WorkspaceNav";
 
 export interface AppShellCopy {
@@ -20,6 +21,7 @@ export interface AppShellCopy {
   refreshOk: string;
   refreshFail: string;
   signOut: string;
+  signOutFail: string;
 }
 
 export function AppWorkspaceShell({
@@ -68,12 +70,18 @@ export function AppWorkspaceShell({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <Link
-              href={`/${otherLocale}/app`}
-              className="shrink-0 rounded-[4px] border border-[var(--line)] bg-[var(--paper-2)] px-2.5 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--line-strong)]"
+            <Suspense
+              fallback={
+                <Link
+                  href={`/${otherLocale}/app`}
+                  className="shrink-0 rounded-[4px] border border-[var(--line)] bg-[var(--paper-2)] px-2.5 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--line-strong)]"
+                >
+                  {copy.switchLocale}
+                </Link>
+              }
             >
-              {copy.switchLocale}
-            </Link>
+              <WorkspaceLocaleSwitch locale={locale} label={copy.switchLocale} />
+            </Suspense>
             <AppSessionBar
               locale={locale}
               copy={{
@@ -81,6 +89,7 @@ export function AppWorkspaceShell({
                 refreshOk: copy.refreshOk,
                 refreshFail: copy.refreshFail,
                 signOut: copy.signOut,
+                signOutFail: copy.signOutFail,
               }}
             />
           </div>

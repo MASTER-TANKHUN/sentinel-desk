@@ -20,6 +20,14 @@ const MAX_URL_LENGTH = 2048;
 const ALLOWED_PROTOCOLS = new Set(["https:", "http:"]);
 const SAFE_LANG_RE = /^[a-z0-9_-]{0,24}$/i;
 const HEADING_LINE_RE = /^(#{1,6}) (.*)$/;
+const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
+
+function isWordCharAt(str: string, idx: number): boolean {
+  if (idx < 0 || idx >= str.length) {
+    return false;
+  }
+  return WORD_CHAR_RE.test(str.charAt(idx));
+}
 
 export function escapeHtml(input: string): string {
   return input
@@ -105,6 +113,17 @@ function parseInlineTokens(line: string): SafeInlineToken[] {
   const lastStar = line.lastIndexOf("*");
   const lastUnder = line.lastIndexOf("_");
 
+  // Breaker #10 (M13): Precompute valid CommonMark closing underscore positions in strict O(N)
+  const validCloseUnders: number[] = [];
+  if (lastUnder > 0) {
+    for (let k = 0; k <= lastUnder; k++) {
+      if (line.charAt(k) === "_" && !isWordCharAt(line, k + 1)) {
+        validCloseUnders.push(k);
+      }
+    }
+  }
+  let closeUnderPtr = 0;
+
   let i = 0;
   let plainBuffer = "";
 
@@ -175,10 +194,32 @@ function parseInlineTokens(line: string): SafeInlineToken[] {
       }
     }
 
-    // Emphasis _..._ or *...*
-    if ((ch === "*" && lastStar > i + 1) || (ch === "_" && lastUnder > i + 1)) {
-      const endEm = line.indexOf(ch, i + 1);
+    // Emphasis *...*
+    if (ch === "*" && lastStar > i + 1) {
+      const endEm = line.indexOf("*", i + 1);
       if (endEm !== -1 && endEm > i + 1) {
+        flushPlain();
+        tokens.push({ type: "em", text: line.slice(i + 1, endEm) });
+        i = endEm + 1;
+        continue;
+      }
+    }
+
+    // Emphasis _..._ respecting CommonMark intraword underscore boundaries (preserves snake_case identifiers & URLs)
+    if (
+      ch === "_" &&
+      validCloseUnders.length > 0 &&
+      !isWordCharAt(line, i - 1) &&
+      line.charAt(i + 1) !== "_"
+    ) {
+      while (
+        closeUnderPtr < validCloseUnders.length &&
+        (validCloseUnders[closeUnderPtr] ?? -1) <= i + 1
+      ) {
+        closeUnderPtr += 1;
+      }
+      const endEm = validCloseUnders[closeUnderPtr];
+      if (endEm !== undefined && endEm > i + 1) {
         flushPlain();
         tokens.push({ type: "em", text: line.slice(i + 1, endEm) });
         i = endEm + 1;

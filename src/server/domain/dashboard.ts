@@ -1,6 +1,10 @@
 import "server-only";
 import type { Firestore } from "firebase-admin/firestore";
-import type { SessionDocument, VerifiedSession } from "@/server/auth/session";
+import {
+  ADMIN_IDLE_TIMEOUT_MS,
+  type SessionFamilyDocument,
+  type VerifiedSession,
+} from "@/server/auth/session";
 import { getAdminDb } from "@/server/firebase/admin";
 import {
   type AssetDoc,
@@ -74,10 +78,10 @@ export async function loadWorkspaceDashboard(
         .limit(20)
         .get(),
       db
-        .collection("sessions")
+        .collection("session_families")
         .where("uid", "==", session.uid)
-        .orderBy("createdAt", "desc")
-        .limit(30)
+        .where("revokedAt", "==", null)
+        .limit(50)
         .get(),
       db
         .collection("audit_logs")
@@ -90,7 +94,7 @@ export async function loadWorkspaceDashboard(
   const assets = assetsSnap.docs.map((d) => d.data() as AssetDoc);
   const findings = findingsSnap.docs.map((d) => toPublicFindingView(d.data() as FindingDoc));
   const remediations = remediationsSnap.docs.map((d) => d.data() as RemediationDoc);
-  const sessions = sessionsSnap.docs.map((d) => d.data() as SessionDocument);
+  const families = sessionsSnap.docs.map((d) => d.data() as SessionFamilyDocument);
 
   const findingCountsBySeverity: Record<FindingSeverity, number> = {
     critical: 0,
@@ -119,10 +123,23 @@ export async function loadWorkspaceDashboard(
     (r) => r.status === "open" || r.status === "in_progress",
   ).length;
 
+  // Breaker #3 (M13): Count active device session families (1 doc per login, immune to 15-min rotation churn)
   const nowMs = Date.now();
-  const activeSessionCount = sessions.filter(
-    (s) => !s.revokedAt && !s.rotatedAt && Date.parse(s.expiresAt) > nowMs,
-  ).length;
+  const activeSessionCount = families.filter((f) => {
+    if (f.revokedAt !== null) {
+      return false;
+    }
+    if (f.ttlAt && typeof f.ttlAt.toMillis === "function" && f.ttlAt.toMillis() <= nowMs) {
+      return false;
+    }
+    if (session.role === "admin") {
+      const updatedMs = Date.parse(f.updatedAt);
+      if (Number.isFinite(updatedMs) && nowMs - updatedMs > ADMIN_IDLE_TIMEOUT_MS) {
+        return false;
+      }
+    }
+    return true;
+  }).length;
 
   const recentAuditEvents: RecentAuditSummary[] = auditSnap.docs.map((d) => {
     const data = d.data() as Record<string, unknown>;

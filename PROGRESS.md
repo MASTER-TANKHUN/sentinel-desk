@@ -1,8 +1,8 @@
 # SentinelDesk — Project Progress & Cold-Start Handoff
 
 > **Last Updated:** 2026-12-25
-> **Current Milestone:** **PHASE 3 CORE DOMAIN (MODULES 4–7 + M11 ERROR BOUNDARIES + PHASE 3 DOUBT GATE M12) COMPLETE AND MERGED INTO `main` — ALL GATES EXIT 0 (`267/267` UNIT/PBT/DST, `5/5` RULES, `2/2` REAL EMULATOR, `168.18 KB` BUNDLE, `6/6` PLAYWRIGHT E2E)**
-> **Plan Mutations Recorded:** **M1–M3** (Doubt Gate 1), **M4–M6** (Doubt Gate 2), **M7–M10** (Opus 5.5 + Extra rev 2, Locked Decisions **D1–D7**), **M11** (Phase 4 Ultra-Hardened Super-Admin & Audit Console + Phases 3 & 6 Anti-Outage Resilience), **M12** (Phase 3 Core Domain & Doubt Gate Hardening).
+> **Current Milestone:** **PHASE 3 CORE DOMAIN (MODULES 4–7 + M11 ERROR/404 BOUNDARIES + PHASE 3 DOUBT GATE M12 + PHASE 3.5 RELENTLESS BREAKER REMEDIATION M13) COMPLETE AND MERGED INTO `main` — ALL GATES EXIT 0 (`271/271` UNIT/PBT/DST, `5/5` RULES, `2/2` REAL EMULATOR, `172.14 KB` BUNDLE, `6/6` PLAYWRIGHT E2E)**
+> **Plan Mutations Recorded:** **M1–M3** (Doubt Gate 1), **M4–M6** (Doubt Gate 2), **M7–M10** (Opus 5.5 + Extra rev 2, Locked Decisions **D1–D7**), **M11** (Phase 4 Ultra-Hardened Super-Admin & Audit Console + Phases 3 & 6 Anti-Outage Resilience), **M12** (Phase 3 Core Domain & Doubt Gate Hardening), **M13** (Phase 3.5 Relentless Breaker Remediation — 13/13 Production & UX Bugs Fixed).
 > **Next Steps:**
 > 1. Branch `feat/phase4-settings-admin` from `main` and begin **Phase 4 (Modules 8, 9, 11: User Profile & Change-Email Zero Enum, Settings, Step-Up Re-Auth `OPUS-23`, PDPA Batch Delete, & M11 Ultra-Hardened Super-Admin & Audit Console `/admin`, `/admin/audit`)**.
 > 2. Remaining phases on roadmap: **3 phases left** — **Phase 4** (Profile, Settings & Super-Admin Console), **Phase 5** (Public SEO Landing + Credits `Master T` + `break-ui`), **Phase 6** (Final Red-Team, `/api/health` + Fault-Injection Suite, Staging `NV-1..3`, Production Launch / GitHub release `sentinel-desk`).
@@ -12,12 +12,12 @@
 ## 1. Quick Context (Read First After `/compact` or New Session)
 - **Product:** **SentinelDesk** — Ultra-Hardened Vulnerability, Findings & Remediation Triage Platform (12 modules, bilingual `en`/`th`, international SEO-ready).
 - **Source-of-Truth Docs:**
-  - [Plan.md](./Plan.md) — Locked Architecture including Plan Mutations **M1–M11**, ADRs 01–04, OWASP ASVS 5.0 L2 Full + L3 Application Controls, 12 Modules, Firestore Collections + 8 TTL policies.
+  - [Plan.md](./Plan.md) — Locked Architecture including Plan Mutations **M1–M13**, ADRs 01–04, OWASP ASVS 5.0 L2 Full + L3 Application Controls, 12 Modules, Firestore Collections + 8 TTL policies.
   - [DESIGN.md](./DESIGN.md) — Visual System Contract (F8 Data Instrument / Lab + F10 Clean Utility, WCAG 2.2 AA Light/Dark tokens, Thai typography, motion rules).
   - [docs/PHASE1-AUDIT-RECONCILIATION.md](./docs/PHASE1-AUDIT-RECONCILIATION.md) — Doubt Gate 1 (`F01`–`F24`).
   - [docs/PHASE2-AUDIT-RECONCILIATION.md](./docs/PHASE2-AUDIT-RECONCILIATION.md) — Doubt Gate 2 (`P2-01`–`P2-23`).
   - [docs/OPUS-AUDIT-RECONCILIATION.md](./docs/OPUS-AUDIT-RECONCILIATION.md) — Opus 5.5 + Extra (`OPUS-01..24`, `F-03/04`, `X-01..04`, `SD-08/11`, `EX-*`, `CQ-*`) & Doubt Gate 3 (`DG-H1/H2`, `DG-M1..M7`) full remediation table & PoC proof.
-  - [docs/PHASE3-AUDIT-RECONCILIATION.md](./docs/PHASE3-AUDIT-RECONCILIATION.md) — Phase 3 Core Domain & Doubt Gate (`DG3-B-H1..L1`, `DG3-F-H1..L4`, **M12**) full remediation table & gate proof.
+  - [docs/PHASE3-AUDIT-RECONCILIATION.md](./docs/PHASE3-AUDIT-RECONCILIATION.md) — Phase 3 Core Domain, Doubt Gate (`DG3-B-H1..L1`, `DG3-F-H1..L4`, **M12**) & Phase 3.5 Relentless Breaker Remediation (`#1`–`#13`, **M13**) full remediation table & gate proof.
   - [docs/VERCEL-PROD-CHECKLIST.md](./docs/VERCEL-PROD-CHECKLIST.md) — Out-of-band Firestore TTL index deploy, 7 distinct secrets (`CRON_SECRET`), Vercel Crons, Cloud KMS CRC-32C, Upstash timeout alerting, key rotation runbook, and `NV-1..3` staging checks.
 - **Reference Security Baseline:** [MASTER-TANKHUN/SecureAuth](https://github.com/MASTER-TANKHUN/SecureAuth).
 
@@ -62,15 +62,15 @@ All **7 batches (`B0`–`B7`)** from `RECONCILIATION_PLAN.md` rev 2 + **Doubt Ga
 
 ---
 
-## 5. Fresh Verification Gate Results (2026-12-25 — Post Phase 3 + M12)
+## 5. Fresh Verification Gate Results (2026-12-25 — Post Phase 3.5 M13)
 
 | Gate | Command | Verified Result |
 |---|---|---|
-| **1. Format + Typecheck + Lint** | Biome + `tsc --noEmit` + `eslint .` | **Exit 0** — 0 errors, 0 warnings |
-| **2. Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **Exit 0** — **`45/45` files, `267/267` tests** (`3.38s`, incl. Auth DST + Finding FSM DST) |
-| **3. Firestore & Storage Rules** | `pnpm test:rules` | **Exit 0** — **`2/2` files, `5/5` tests** (`6.10s`, 100% deny-all) |
-| **4. Real Firestore Emulator Integration** | `pnpm test:integration` | **Exit 0** — **`2/2` files, `2/2` passed** (`8.53s`, Auth + Core Domain composite indexes, KMS reveal, 16-shard ECDSA audit chain) |
-| **5. Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — **`168.18 KB` gzipped** (`<= 190 KB` budget), 0 Firebase keys, 0 secrets, 0 `.map` |
-| **6. Playwright E2E + Real Emulator** | `pnpm exec firebase emulators:exec --only firestore "pnpm test:e2e"` | **Exit 0** — **`6/6` passed** (`28.8s`, Axe WCAG AA 0 violations, Passkey Virtual Auth, `/auth/resume`, real HTTP `404` on cross-workspace BOLA, XSS/pixel block, KMS reveal, Scoped PAT boundaries) |
+| **1. Format + Typecheck + Lint** | Biome (`52` changed + `213` repo lint) + `tsc --noEmit` + `eslint .` | **Exit 0** — 0 errors, 0 warnings |
+| **2. Unit + Stage 3 PBT + Stage 3.5 DST** | `pnpm test:unit` | **Exit 0** — **`46/46` files, `271/271` tests** (`8.28s`, incl. Auth DST, Finding FSM DST, & Breaker #1–#13 contracts) |
+| **3. Firestore & Storage Rules** | `pnpm test:rules` | **Exit 0** — **`2/2` files, `5/5` tests** (`6.58s`, 100% deny-all) |
+| **4. Real Firestore Emulator Integration** | `pnpm test:integration` | **Exit 0** — **`2/2` files, `2/2` passed** (`9.36s`, Auth + Core Domain composite indexes incl. `session_families`, KMS reveal, 16-shard ECDSA audit chain) |
+| **5. Production Build & Bundle Scan** | `pnpm build && pnpm scan:bundle` | **Exit 0** — **`172.14 KB` gzipped** (`<= 190 KB` budget), 0 Firebase keys, 0 secrets, 0 `.map` |
+| **6. Playwright E2E + Real Emulator** | `pnpm exec firebase emulators:exec --only firestore "pnpm test:e2e"` | **Exit 0** — **`6/6` passed** (`34.6s`, Axe WCAG AA 0 violations, Passkey Virtual Auth, `/auth/resume`, live EN font check, terminal summary persistence, locale switcher route preservation, Thai HTTP `404` boundary, real HTTP `404` on cross-workspace BOLA, XSS/pixel block, KMS reveal, Scoped PAT boundaries) |
 | **7. PoC Inversion Verification** | `pnpm exec vitest run --config Review/2026-12-07_Opus-5.5/poc/vitest.poc.config.ts` | **10/10 real defect PoCs FAIL (DEAD)** + 1 `Timestamp` probe (`true`) + 1 draft `OPUS-02` uncheckpointed-delete PoC |
 | **8. Widened Stryker (`break: 80`)** | `$env:NODE_OPTIONS="--max-old-space-size=1024"; pnpm exec stryker run --concurrency 6` | **Baseline verified `84.33%` (Exit 0)** on 34 Phase 0–2 files (`5ea761b`); next full widened Stryker sweep scheduled after Phase 4 domain + admin files land (or on demand off Drive C). |

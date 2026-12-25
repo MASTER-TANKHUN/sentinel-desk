@@ -8,13 +8,19 @@
     accent-color: var(--accent-fill);
     caret-color: var(--accent-fill);
     scrollbar-color: color-mix(in srgb, var(--ink) 35%, transparent) transparent;
-    font-family: var(--font-thai), var(--font-sans), system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans, system-ui), system-ui, -apple-system, sans-serif;
     line-height: 1.65;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
 
   /* Thai script protection: never clip tone marks or force Latin letter-spacing/uppercase/faux-italic */
+  html[lang="th"] {
+    font-family:
+      var(--font-thai, var(--font-sans, system-ui)), var(--font-sans, system-ui), system-ui,
+      -apple-system, sans-serif;
+  }
+
   html[lang="th"],
   html[lang="th"] :is(h1, h2, h3, h4, .font-display) {
     letter-spacing: 0;
@@ -49,15 +55,15 @@
 }
 
 .font-display {
-  font-family: var(--font-display), var(--font-thai), system-ui, sans-serif;
+  font-family: var(--font-display, system-ui), var(--font-thai, system-ui), system-ui, sans-serif;
 }
 
 .font-serif-accent {
-  font-family: var(--font-serif), Georgia, serif;
+  font-family: var(--font-serif, Georgia), Georgia, serif;
 }
 
 .font-mono-data {
-  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  font-family: var(--font-mono, ui-monospace), ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
 }
 

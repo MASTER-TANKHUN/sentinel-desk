@@ -15,6 +15,7 @@ export default async function VerifyEmailPage({ params }: { params: Promise<{ lo
     <AuthShell
       locale={locale}
       currentPath="/auth/verify-email"
+      hideLocaleSwitch
       title={t("verifyEmail.title")}
       subtitle={t("verifyEmail.subtitle")}
       backHomeLabel={t("backHome")}

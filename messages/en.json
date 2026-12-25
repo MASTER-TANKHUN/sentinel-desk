@@ -146,6 +146,7 @@
     "refreshOk": "Session rotated cleanly",
     "refreshFail": "Session refresh failed",
     "signOut": "Sign out",
+    "signOutFail": "Sign-out could not be completed. Your session may still be active; retry.",
     "skipToMain": "Skip to main content",
     "navAria": "Workspace navigation",
     "navDashboard": "Command Dashboard",
@@ -265,6 +266,12 @@
     "saving": "Saving...",
     "exportCsv": "Export CSV",
     "exportSignedJson": "Export signed JSON",
+    "exportFail": "Export could not be completed. Try again shortly.",
+    "exportRateLimited": "Export rate limit reached. Wait a few minutes before retrying.",
+    "createdBanner": "Finding recorded",
+    "viewFinding": "Open finding",
+    "evidenceTooLarge": "Restricted evidence exceeds the 16 KB UTF-8 limit.",
+    "summaryHeading": "Recorded remediation summary",
     "filterAria": "Filter findings by status",
     "filterAll": "All statuses",
     "empty": "No findings match this filter.",
@@ -350,5 +357,13 @@
     "neverUsed": "Never",
     "empty": "No API tokens issued for this workspace.",
     "errorGeneric": "Could not update API token."
+  },
+  "notFound": {
+    "workspaceTitle": "Resource not found",
+    "workspaceBody": "This record does not exist or is not accessible from your current workspace.",
+    "backDashboard": "Return to dashboard",
+    "pageTitle": "Page not found",
+    "pageBody": "The requested route does not exist or is unavailable.",
+    "backHome": "Return home"
   }
 }

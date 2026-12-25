@@ -36,6 +36,7 @@ export default async function WorkspaceLayout({
         refreshOk: t("refreshOk"),
         refreshFail: t("refreshFail"),
         signOut: t("signOut"),
+        signOutFail: t("signOutFail"),
       }}
     >
       {children}

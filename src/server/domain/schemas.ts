@@ -147,6 +147,17 @@ export function isSafeTargetHost(raw: string): boolean {
     return true;
   }
 
+  // Breaker #12: Support bracketed [IPv6]:port targets while enforcing IMDS denylist & port bounds
+  if (value.startsWith("[")) {
+    const closeBracket = value.indexOf("]:");
+    if (closeBracket === -1) {
+      return false;
+    }
+    const ipv6Addr = value.slice(1, closeBracket);
+    const port = value.slice(closeBracket + 2);
+    return isIP(ipv6Addr) === 6 && !isBlockedImdsHost(ipv6Addr) && isValidPort(port);
+  }
+
   const colonIdx = value.indexOf(":");
   if (colonIdx !== -1) {
     if (value.indexOf(":", colonIdx + 1) !== -1) {
@@ -154,7 +165,8 @@ export function isSafeTargetHost(raw: string): boolean {
     }
     const host = value.slice(0, colonIdx);
     const port = value.slice(colonIdx + 1);
-    return isValidRfc1123Hostname(host) && !isBlockedImdsHost(host) && isValidPort(port);
+    const validHostOrIpv4 = isValidRfc1123Hostname(host) || isIP(host) === 4;
+    return validHostOrIpv4 && !isBlockedImdsHost(host) && isValidPort(port);
   }
 
   return isValidRfc1123Hostname(value) && !isBlockedImdsHost(value);
