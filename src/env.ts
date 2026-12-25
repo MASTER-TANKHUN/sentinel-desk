@@ -202,6 +202,34 @@ function hasNonEmptyValue(value: string | undefined): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+export interface GcpServiceAccount {
+  project_id?: string;
+  client_email: string;
+  private_key: string;
+}
+
+/**
+ * Single parser for the runtime service account. The boot guard, Firebase Admin and Cloud KMS all read
+ * the credential through here, so a deploy can never pass the guard with only one of them wired.
+ */
+export function parseGcpServiceAccount(raw: string | undefined): GcpServiceAccount | null {
+  if (!hasNonEmptyValue(raw)) {
+    return null;
+  }
+  let parsed: Partial<GcpServiceAccount> | null = null;
+  try {
+    parsed = JSON.parse(raw) as Partial<GcpServiceAccount> | null;
+  } catch {
+    // Reported below without echoing the secret
+  }
+  if (!hasNonEmptyValue(parsed?.client_email) || !hasNonEmptyValue(parsed?.private_key)) {
+    throw new Error(
+      "FATAL: GCP_SERVICE_ACCOUNT_JSON must be a service account key with client_email and private_key.",
+    );
+  }
+  return parsed as GcpServiceAccount;
+}
+
 export function assertFailClosedProductionConfig(
   values: ProductionGuardInput,
   rawEnv: Record<string, string | undefined> = process.env,
@@ -281,6 +309,16 @@ export function assertFailClosedProductionConfig(
     !GCP_KMS_CRYPTO_KEY_RE.test(values.GCP_KMS_KEY_RESOURCE.trim())
   ) {
     throw new Error("FATAL: Production requires KMS_PROVIDER=gcp-kms and GCP_KMS_KEY_RESOURCE.");
+  }
+  // Vercel has no metadata server, so nothing supplies ambient GCP credentials there
+  if (
+    !parseGcpServiceAccount(values.GCP_SERVICE_ACCOUNT_JSON) &&
+    isVercel &&
+    !hasNonEmptyValue(rawEnv.GOOGLE_APPLICATION_CREDENTIALS)
+  ) {
+    throw new Error(
+      "FATAL: Vercel requires GCP_SERVICE_ACCOUNT_JSON (Firestore and Cloud KMS credentials).",
+    );
   }
   if (
     values.RATE_LIMIT_BACKEND !== "upstash" ||

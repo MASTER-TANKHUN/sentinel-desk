@@ -218,6 +218,7 @@ describe("B6/B7: env predicates, route-guard, types, and proxy security invarian
         APP_BASE_URL: "https://sentineldesk.example",
         WEBAUTHN_RP_ID: "sentineldesk.example",
         KMS_PROVIDER: "gcp-kms",
+        GCP_SERVICE_ACCOUNT_JSON: '{"client_email":"sa@p.iam.gserviceaccount.com","private_key":"k"}',
         GCP_KMS_KEY_RESOURCE: "projects/p/locations/global/keyRings/kr/cryptoKeys/k",
         RATE_LIMIT_BACKEND: "upstash",
         UPSTASH_REDIS_REST_URL: "https://upstash.example",

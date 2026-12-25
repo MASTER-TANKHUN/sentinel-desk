@@ -1,7 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import { KeyManagementServiceClient } from "@google-cloud/kms";
-import { isRealProductionRuntime } from "@/env";
+import { type GcpServiceAccount, isRealProductionRuntime } from "@/env";
 import { crc32c } from "./crc32c";
 import { deriveKeyFromHex, kekInfo } from "./hkdf";
 
@@ -173,6 +173,8 @@ function parseKmsCrc32c(field: GcpKmsCrc32cValue | null | undefined): number | n
 
 export interface GcpKmsOptions {
   keyResource: string;
+  /** Omit only where ambient credentials exist (GCP runtimes, workload identity). */
+  credentials?: GcpServiceAccount | null;
   client?: GcpKmsClientLike;
 }
 
@@ -180,6 +182,7 @@ export class GcpKmsProvider implements KmsProvider {
   readonly activeKekVersion: string;
   private readonly keyResource: string;
   private readonly kmsAad: Buffer;
+  private readonly credentials: GcpServiceAccount | null;
   private client: GcpKmsClientLike | null;
 
   constructor(options: GcpKmsOptions) {
@@ -191,6 +194,7 @@ export class GcpKmsProvider implements KmsProvider {
     this.keyResource = options.keyResource;
     this.activeKekVersion = options.keyResource;
     this.kmsAad = Buffer.from(`sentineldesk:dek-wrap:gcp-kms:${options.keyResource}`, "utf8");
+    this.credentials = options.credentials ?? null;
     this.client = options.client ?? null;
   }
 
@@ -209,7 +213,11 @@ export class GcpKmsProvider implements KmsProvider {
 
   private getClient(): GcpKmsClientLike {
     if (!this.client) {
-      this.client = new KeyManagementServiceClient() as unknown as GcpKmsClientLike;
+      this.client = new KeyManagementServiceClient(
+        this.credentials
+          ? { credentials: this.credentials, projectId: this.credentials.project_id }
+          : {},
+      ) as unknown as GcpKmsClientLike;
     }
     return this.client;
   }

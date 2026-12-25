@@ -1,6 +1,6 @@
 import "server-only";
 import type crypto from "node:crypto";
-import { getServerEnv } from "@/env";
+import { getServerEnv, parseGcpServiceAccount } from "@/env";
 import { buildAuditVerifyKeyRing } from "./audit-signer";
 import { deriveKeyFromHex, type HKDF_PURPOSES } from "./hkdf";
 import { GcpKmsProvider, type KmsProvider, LocalKmsProvider } from "./kms";
@@ -22,7 +22,10 @@ export function getKmsProvider(): KmsProvider {
     if (!env.GCP_KMS_KEY_RESOURCE) {
       throw new Error("FATAL: GCP_KMS_KEY_RESOURCE is required when KMS_PROVIDER=gcp-kms.");
     }
-    cachedKms = new GcpKmsProvider({ keyResource: env.GCP_KMS_KEY_RESOURCE });
+    cachedKms = new GcpKmsProvider({
+      keyResource: env.GCP_KMS_KEY_RESOURCE,
+      credentials: parseGcpServiceAccount(env.GCP_SERVICE_ACCOUNT_JSON),
+    });
     return cachedKms;
   }
   cachedKms = new LocalKmsProvider({

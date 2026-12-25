@@ -1,7 +1,14 @@
 import "server-only";
-import { type App, cert, deleteApp, getApps, initializeApp } from "firebase-admin/app";
+import {
+  type App,
+  cert,
+  deleteApp,
+  getApps,
+  initializeApp,
+  type ServiceAccount,
+} from "firebase-admin/app";
 import { type Firestore, getFirestore, Timestamp } from "firebase-admin/firestore";
-import { getServerEnv } from "@/env";
+import { getServerEnv, parseGcpServiceAccount } from "@/env";
 
 const APP_NAME = "sentineldesk-admin";
 
@@ -41,19 +48,19 @@ export function getAdminApp(): App {
     return state.app;
   }
 
-  if (env.GCP_SERVICE_ACCOUNT_JSON?.trim()) {
-    const parsed = JSON.parse(env.GCP_SERVICE_ACCOUNT_JSON) as Record<string, string>;
+  const serviceAccount = parseGcpServiceAccount(env.GCP_SERVICE_ACCOUNT_JSON);
+  if (serviceAccount) {
     state.app = initializeApp(
       {
         projectId: env.FIREBASE_PROJECT_ID,
-        credential: cert(parsed),
+        credential: cert(serviceAccount as ServiceAccount),
       },
       APP_NAME,
     );
     return state.app;
   }
 
-  // Production ADC / Vercel OIDC Workload Identity Federation
+  // Ambient credentials (GCP runtimes, or GOOGLE_APPLICATION_CREDENTIALS for workload identity)
   state.app = initializeApp({ projectId: env.FIREBASE_PROJECT_ID }, APP_NAME);
   return state.app;
 }
