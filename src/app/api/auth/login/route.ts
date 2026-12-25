@@ -1,6 +1,10 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { applyMfaSetupCookie, clearStaleAuthCookiesForMfaVerify } from "@/server/auth/cookies";
+import {
+  applyMfaSetupCookie,
+  clearStaleAuthCookiesForMfaVerify,
+  getAuthCookieValue,
+} from "@/server/auth/cookies";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import { loginWithPassword } from "@/server/auth/login";
 import {
@@ -38,6 +42,7 @@ export async function POST(request: NextRequest) {
         email: body.data.email,
         password: body.data.password,
         turnstileToken: body.data.turnstileToken,
+        deviceToken: getAuthCookieValue(request.cookies, "device"),
       },
       reqMeta,
       getRouteAuthDeps(),

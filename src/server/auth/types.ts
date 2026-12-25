@@ -8,7 +8,7 @@ import {
   enqueueAuditOutboxInTransaction,
 } from "@/server/audit/log";
 import { getAdminDb } from "@/server/firebase/admin";
-import { HKDF_PURPOSES } from "@/server/security/hkdf";
+import { HKDF_PURPOSES, hmacHex } from "@/server/security/hkdf";
 import type { KmsProvider } from "@/server/security/kms";
 import { getSecurityLogger } from "@/server/security/logger";
 import type { RateLimiter } from "@/server/security/rate-limit";
@@ -53,6 +53,7 @@ export interface ResolvedAuthDeps {
   ipHmacSecretHex: string;
   uaKey: Buffer;
   refreshMacKey: Buffer;
+  deviceKey: Buffer;
   getTotpReplayKey: () => Buffer;
   getBackupCodeKey: () => Buffer;
   getWebauthnCookieKey: () => Buffer;
@@ -80,6 +81,7 @@ export function resolveAuthDeps(deps: AuthServiceDeps = {}): ResolvedAuthDeps {
     !deps.appBaseUrl;
 
   const env = needsEnv ? getServerEnv() : null;
+  const refreshMacKey = deps.refreshMacKey ?? deriveServerPurposeKey(HKDF_PURPOSES.REFRESH_MAC);
 
   return {
     db: deps.db ?? getAdminDb(),
@@ -91,7 +93,8 @@ export function resolveAuthDeps(deps: AuthServiceDeps = {}): ResolvedAuthDeps {
     emailHmacSecretHex: deps.emailHmacSecretHex ?? env?.EMAIL_HMAC_SECRET ?? "",
     ipHmacSecretHex: deps.ipHmacSecretHex ?? env?.IP_HMAC_SECRET ?? "",
     uaKey: deps.uaKey ?? deriveServerPurposeKey(HKDF_PURPOSES.UA_HMAC),
-    refreshMacKey: deps.refreshMacKey ?? deriveServerPurposeKey(HKDF_PURPOSES.REFRESH_MAC),
+    refreshMacKey,
+    deviceKey: Buffer.from(hmacHex(refreshMacKey, "sentineldesk:v1:device-key"), "hex"),
     getTotpReplayKey: () =>
       deps.totpReplayKey ?? deriveServerPurposeKey(HKDF_PURPOSES.TOTP_REPLAY_HMAC),
     getBackupCodeKey: () =>

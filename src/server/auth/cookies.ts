@@ -5,6 +5,7 @@ import { isRealProductionRuntime } from "@/env";
 import { hmacHex, timingSafeEqualHex } from "@/server/security/hkdf";
 import { ACCESS_TOKEN_TTL_SECONDS, MFA_SETUP_TOKEN_TTL_SECONDS } from "@/server/security/jwt";
 import { decodeStrictBase64Url } from "@/server/security/kms";
+import { DEVICE_COOKIE_MAX_AGE_SECONDS } from "./device";
 
 export const COOKIE_NAMES = {
   access: "sd_access",
@@ -12,6 +13,7 @@ export const COOKIE_NAMES = {
   mfaSetup: "sd_mfa_setup",
   csrf: "sd_csrf",
   webauthnChallenge: "sd_webauthn_ch",
+  device: "sd_device",
 } as const;
 
 export const SECURE_COOKIE_NAMES = {
@@ -20,6 +22,7 @@ export const SECURE_COOKIE_NAMES = {
   mfaSetup: "__Host-sd_mfa_setup",
   csrf: "__Host-sd_csrf",
   webauthnChallenge: "__Secure-sd_webauthn_ch",
+  device: "__Host-sd_device",
 } as const;
 
 export type AuthCookieKey = keyof typeof COOKIE_NAMES;
@@ -48,6 +51,7 @@ const COOKIE_SPEC: Record<AuthCookieKey, { httpOnly: boolean; path: string }> = 
   mfaSetup: { httpOnly: true, path: "/" },
   csrf: { httpOnly: false, path: "/" },
   webauthnChallenge: { httpOnly: true, path: "/api/auth" },
+  device: { httpOnly: true, path: "/" },
 };
 
 function setAuthCookie(
@@ -211,7 +215,12 @@ export function verifyWebAuthnChallengeCookie(
 
 export function applySessionCookies(
   response: NextResponse,
-  tokens: { accessToken: string; refreshCookieValue: string; csrfToken: string },
+  tokens: {
+    accessToken: string;
+    refreshCookieValue: string;
+    csrfToken: string;
+    deviceToken?: string;
+  },
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): void {
   const secure = shouldUseSecureCookies(env);
@@ -226,6 +235,24 @@ export function applySessionCookies(
   setAuthCookie(response, "csrf", tokens.csrfToken, REFRESH_COOKIE_MAX_AGE_SECONDS, secure);
   // Always clear pre-MFA setup cookie once full session is issued
   setAuthCookie(response, "mfaSetup", "", 0, secure);
+  if (tokens.deviceToken) {
+    applyDeviceCookie(response, tokens.deviceToken, env);
+  }
+}
+
+/** Survives logout on purpose: it identifies the browser, not a session. */
+export function applyDeviceCookie(
+  response: NextResponse,
+  deviceToken: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): void {
+  setAuthCookie(
+    response,
+    "device",
+    deviceToken,
+    DEVICE_COOKIE_MAX_AGE_SECONDS,
+    shouldUseSecureCookies(env),
+  );
 }
 
 export function applyMfaSetupCookie(

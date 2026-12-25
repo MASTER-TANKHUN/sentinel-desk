@@ -346,7 +346,11 @@ export async function confirmTotpSetup(
         sessionVersion: txOut.user.sessionVersion,
         uaHash: reqMeta.uaHash,
       },
-      { jwtSecretHex: deps.jwtSecretHex, csrfSecretHex: deps.csrfSecretHex },
+      {
+        jwtSecretHex: deps.jwtSecretHex,
+        csrfSecretHex: deps.csrfSecretHex,
+        deviceKey: deps.deviceKey,
+      },
     );
   }
 
@@ -794,7 +798,11 @@ export async function verifyMfaChallenge(
       sessionVersion: txDecision.user.sessionVersion,
       uaHash: reqMeta.uaHash,
     },
-    { jwtSecretHex: deps.jwtSecretHex, csrfSecretHex: deps.csrfSecretHex },
+    {
+      jwtSecretHex: deps.jwtSecretHex,
+      csrfSecretHex: deps.csrfSecretHex,
+      deviceKey: deps.deviceKey,
+    },
   );
 
   await drainOrScheduleAuditOutbox(txDecision.auditOutboxId, deps);

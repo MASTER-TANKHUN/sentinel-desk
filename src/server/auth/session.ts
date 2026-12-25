@@ -16,6 +16,7 @@ import {
 import { getSecurityLogger } from "@/server/security/logger";
 import { deriveServerPurposeKey } from "@/server/security/runtime";
 import { getAuthCookieValue } from "./cookies";
+import { issueDeviceToken } from "./device";
 import {
   computeRefreshTokenMac,
   computeUaHash,
@@ -153,6 +154,8 @@ export interface IssuedSessionTokens {
   accessToken: string;
   refreshCookieValue: string;
   csrfToken: string;
+  /** Present only when the user just completed a full sign-in. */
+  deviceToken?: string;
 }
 
 export interface PreparedSessionSecrets {
@@ -245,7 +248,7 @@ export async function signSessionTokens(
     sessionVersion: number;
     uaHash: string;
   },
-  keys: { jwtSecretHex: string; csrfSecretHex: string },
+  keys: { jwtSecretHex: string; csrfSecretHex: string; deviceKey?: Buffer },
 ): Promise<IssuedSessionTokens> {
   const accessToken = await signAccessToken(
     {
@@ -266,6 +269,9 @@ export async function signSessionTokens(
     accessToken,
     refreshCookieValue: formatRefreshCookieValue(secrets.sid, secrets.refreshSecret),
     csrfToken,
+    ...(keys.deviceKey
+      ? { deviceToken: issueDeviceToken(claims.uid, keys.deviceKey, Date.now()) }
+      : {}),
   };
 }
 

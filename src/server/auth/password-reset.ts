@@ -14,6 +14,7 @@ import {
 } from "@/server/security/password-policy";
 import { ROUTE_RATE_LIMITS } from "@/server/security/rate-limit";
 import { verifyTurnstileToken } from "@/server/security/turnstile";
+import { issueDeviceToken } from "./device";
 import {
   generateOpaqueToken,
   hashTokenSha256,
@@ -213,7 +214,7 @@ export interface ConfirmPasswordResetInput {
 }
 
 export type ConfirmPasswordResetResult =
-  | { ok: true; uid: string; alertOutboxId: string }
+  | { ok: true; uid: string; alertOutboxId: string; deviceToken: string }
   | {
       ok: false;
       status: 400 | 429;
@@ -455,5 +456,11 @@ export async function confirmPasswordReset(
 
   await drainOrScheduleAuditOutbox(txResult.auditOutboxId, deps);
 
-  return { ok: true, uid: txResult.uid, alertOutboxId: txResult.alertOutboxId };
+  return {
+    ok: true,
+    uid: txResult.uid,
+    alertOutboxId: txResult.alertOutboxId,
+    // The mailbox was just proven, so a locked-out owner on a new device can sign in right away
+    deviceToken: issueDeviceToken(txResult.uid, deps.deviceKey, deps.now()),
+  };
 }

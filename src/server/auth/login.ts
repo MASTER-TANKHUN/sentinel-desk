@@ -13,6 +13,7 @@ import { hmacHex } from "@/server/security/hkdf";
 import { signMfaSetupToken } from "@/server/security/jwt";
 import { ROUTE_RATE_LIMITS } from "@/server/security/rate-limit";
 import { verifyTurnstileToken } from "@/server/security/turnstile";
+import { readDeviceId } from "./device";
 import {
   generateOpaqueToken,
   hashTokenSha256,
@@ -47,6 +48,8 @@ export interface LoginInput {
   email: string;
   password: string;
   turnstileToken?: string;
+  /** `sd_device` cookie of the calling browser, if any. */
+  deviceToken?: string;
 }
 
 export type LoginResult =
@@ -75,12 +78,12 @@ export type LoginResult =
 
 export function computeSourceThrottleKey(
   normalizedEmail: string,
-  ip64: string,
+  source: string,
   ipHmacSecretHex: string,
 ): string {
   return hmacHex(
     Buffer.from(ipHmacSecretHex, "hex"),
-    `login-throttle:v1:${normalizedEmail}:${ip64}`,
+    `login-throttle:v1:${normalizedEmail}:${source}`,
   );
 }
 
@@ -92,7 +95,7 @@ export async function loginWithPassword(
   const deps = resolveAuthDeps(rawDeps);
   const email = normalizeEmail(input.email);
   const emailHash = hmacEmail(email, deps.emailHmacSecretHex);
-  const sourceKeyHash = computeSourceThrottleKey(email, reqMeta.ip64, deps.ipHmacSecretHex);
+  const emailIndexRef = deps.db.collection("email_index").doc(emailHash);
 
   // OPUS-01 / M7: Only attacker-controlled IP bucket runs pre-Turnstile; per-email buckets run AFTER Turnstile
   const ipRl = await deps.rateLimiter.consume("loginIp", reqMeta.ip64, ROUTE_RATE_LIMITS.loginIp);
@@ -116,6 +119,20 @@ export async function loginWithPassword(
   if (!turnstile.ok) {
     return { ok: false, status: 400, code: "TURNSTILE_FAILED" };
   }
+
+  // A browser that already signed in to this account is its own source: strangers behind other networks,
+  // or behind the same NAT, cannot spend its attempts.
+  const knownUid = input.deviceToken
+    ? ((await emailIndexRef.get()).data() as { uid?: string } | undefined)?.uid
+    : undefined;
+  const deviceId = knownUid
+    ? readDeviceId(input.deviceToken, knownUid, deps.deviceKey, deps.now())
+    : null;
+  const sourceKeyHash = computeSourceThrottleKey(
+    email,
+    deviceId ? `device:${deviceId}` : reqMeta.ip64,
+    deps.ipHmacSecretHex,
+  );
 
   // DG-L1: Check per-(email, ip64) bucket and throttle lockout BEFORE consuming victim's global loginEmail quota
   const pairRl = await deps.rateLimiter.consume(
@@ -150,12 +167,11 @@ export async function loginWithPassword(
     }
   }
 
-  const emailRl = await deps.rateLimiter.consume(
-    "loginEmail",
-    emailHash,
-    ROUTE_RATE_LIMITS.loginEmail,
-  );
-  if (!emailRl.allowed) {
+  // Shared by every unknown source. Known devices are already capped by loginEmailIp + login_throttle above.
+  const emailRl = deviceId
+    ? null
+    : await deps.rateLimiter.consume("loginEmail", emailHash, ROUTE_RATE_LIMITS.loginEmail);
+  if (emailRl && !emailRl.allowed) {
     return {
       ok: false,
       status: 429,
@@ -210,7 +226,7 @@ export async function loginWithPassword(
   };
 
   return withConstantTimeFloor(async (): Promise<LoginResult> => {
-    const indexSnap = await deps.db.collection("email_index").doc(emailHash).get();
+    const indexSnap = await emailIndexRef.get();
     if (!indexSnap.exists) {
       await verifyDummyPassword(input.password);
       await recordFailure(null, "invalid_credentials");

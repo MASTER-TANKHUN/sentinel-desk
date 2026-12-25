@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { clearAllAuthCookies } from "@/server/auth/cookies";
+import { applyDeviceCookie, clearAllAuthCookies } from "@/server/auth/cookies";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import { confirmPasswordReset } from "@/server/auth/password-reset";
 import {
@@ -38,6 +38,7 @@ export async function POST(request: NextRequest) {
     scheduleOutboxDispatch(result.alertOutboxId);
     const response = NextResponse.json({ ok: true, code: "PASSWORD_RESET" });
     clearAllAuthCookies(response);
+    applyDeviceCookie(response, result.deviceToken);
     return response;
   } catch (err) {
     return handleAuthRouteError(err, "/api/auth/reset-password");

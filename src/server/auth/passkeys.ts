@@ -437,7 +437,11 @@ export async function finishPasskeyRegistration(
         sessionVersion: txOut.user.sessionVersion,
         uaHash: reqMeta.uaHash,
       },
-      { jwtSecretHex: deps.jwtSecretHex, csrfSecretHex: deps.csrfSecretHex },
+      {
+        jwtSecretHex: deps.jwtSecretHex,
+        csrfSecretHex: deps.csrfSecretHex,
+        deviceKey: deps.deviceKey,
+      },
     );
   }
 
@@ -970,7 +974,11 @@ export async function finishPasskeyAuthentication(
       sessionVersion: commitRes.user.sessionVersion,
       uaHash: reqMeta.uaHash,
     },
-    { jwtSecretHex: deps.jwtSecretHex, csrfSecretHex: deps.csrfSecretHex },
+    {
+      jwtSecretHex: deps.jwtSecretHex,
+      csrfSecretHex: deps.csrfSecretHex,
+      deviceKey: deps.deviceKey,
+    },
   );
 
   await drainOrScheduleAuditOutbox(commitRes.auditOutboxId, deps);
