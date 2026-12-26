@@ -264,6 +264,36 @@ test.describe("Phase 4 E2E: Profile, Change-Email, Security Settings, PDPA Delet
       await alice.page.goto("/en/admin/audit", { waitUntil: "networkidle" });
       await alice.page.getByRole("button", { name: "Verify all 16 shards (ECDSA)" }).click();
       await expect(alice.page.getByText(/All 16 audit shards verified cleanly/)).toBeVisible();
+
+      // A log too large for one request: the console keeps going and claims nothing before the last run
+      const sentTokens: Array<string | undefined> = [];
+      await alice.page.route("**/api/admin/audit/verify", async (route) => {
+        const body = route.request().postDataJSON() as { resumeToken?: string } | null;
+        sentTokens.push(body?.resumeToken);
+        if (sentTokens.length === 2) {
+          await expect(alice.page.getByText(/Not complete yet: 500 entries/)).toBeVisible();
+          await expect(alice.page.getByText(/verified cleanly/)).toHaveCount(0);
+        }
+        const complete = sentTokens.length === 3;
+        await route.fulfill({
+          json: {
+            ok: true,
+            verification: {
+              valid: complete,
+              complete,
+              totalChecked: sentTokens.length * 500,
+              failedShards: [],
+              ...(complete ? {} : { resumeToken: `t${sentTokens.length}` }),
+            },
+          },
+        });
+      });
+      await alice.page.getByRole("button", { name: "Verify all 16 shards (ECDSA)" }).click();
+      await expect(alice.page.getByText(/verified cleanly \(1500 entries/)).toBeVisible();
+      await expect(alice.page.getByText(/Not complete yet/)).toHaveCount(0);
+      expect(sentTokens).toEqual([undefined, "t1", "t2"]);
+      await alice.page.unroute("**/api/admin/audit/verify");
+
       await alice.page.getByRole("button", { name: "Create signed checkpoint" }).click();
       await expect(alice.page.getByText("Operation completed and audited.")).toBeVisible();
 

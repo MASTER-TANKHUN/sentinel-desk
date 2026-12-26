@@ -68,6 +68,7 @@ export default async function AdminAuditPage({ params }: { params: Promise<{ loc
           verifyingChain: tAdmin("verifyingChain"),
           chainValidNotice: tAdmin("chainValidNotice"),
           chainInvalidNotice: tAdmin("chainInvalidNotice"),
+          chainPartialNotice: tAdmin("chainPartialNotice"),
           opSuccessNotice: tAdmin("opSuccessNotice"),
           exportCsvButton: tAdmin("exportCsvButton"),
           exportJsonButton: tAdmin("exportJsonButton"),

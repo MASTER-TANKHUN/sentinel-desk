@@ -4,6 +4,7 @@ import type { Firestore, Query } from "firebase-admin/firestore";
 import { getServerEnv } from "@/env";
 import {
   type AuditAnchorSink,
+  type AuditVerifyPass,
   appendAuditLog,
   createSignedAuditCheckpoint,
   enqueueAuditOutboxInTransaction,
@@ -42,11 +43,15 @@ import { AdminRateLimitError } from "./guard";
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{3,128}$/;
 const EXPORT_PAGE_SIZE = 200;
+// Leaves 15 s of the route's maxDuration for the page in flight and the audit record of the run
+const VERIFY_RUN_BUDGET_MS = 45_000;
+const VERIFY_PASS_MAX_AGE_MS = 60 * 60_000;
 export const MAX_ADMIN_EXPORT_BYTES = 4 * 1024 * 1024;
 
 export interface AdminConsoleDeps extends AuthServiceDeps {
   verifyKeyRing?: ReadonlyMap<string, crypto.KeyObject>;
   anchorSink?: AuditAnchorSink | null;
+  verifyBudgetMs?: number;
 }
 
 export interface AdminUserSummary {
@@ -823,16 +828,68 @@ export async function exportAdminAuditLogs(
   };
 }
 
+const hashVerifyPass = (body: string) =>
+  crypto.createHash("sha256").update(body, "utf8").digest("hex");
+
+/**
+ * The browser carries an unfinished pass, not Firestore: whoever can rewrite the log could also put an old
+ * cursor back there and have the edited rows skipped.
+ */
+function sealVerifyPass(pass: AuditVerifyPass, adminUid: string, signingKeyPem: string): string {
+  const body = Buffer.from(JSON.stringify({ adminUid, pass }), "utf8").toString("base64url");
+  const { signature, keyVersion } = signAuditHash(
+    hashVerifyPass(body),
+    signingKeyPem,
+    "verify-pass",
+  );
+  return `${body}.${keyVersion}.${signature}`;
+}
+
+function openVerifyPass(
+  token: string,
+  adminUid: string,
+  keyRing: ReadonlyMap<string, crypto.KeyObject>,
+  nowMs: number,
+): AuditVerifyPass {
+  const parts = token.split(".");
+  if (parts.length !== 3) {
+    throw new AuthError("VERIFY_PASS_INVALID", 400);
+  }
+  const [body = "", keyVersion = "", signature = ""] = parts;
+  if (
+    verifyAuditHashSignature(hashVerifyPass(body), signature, keyVersion, keyRing, "verify-pass")
+  ) {
+    const sealed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as {
+      adminUid: string;
+      pass: AuditVerifyPass;
+    };
+    if (
+      sealed.adminUid === adminUid &&
+      nowMs - Date.parse(sealed.pass.startedAt) <= VERIFY_PASS_MAX_AGE_MS
+    ) {
+      return sealed.pass;
+    }
+  }
+  throw new AuthError("VERIFY_PASS_INVALID", 400);
+}
+
+export interface AdminAuditVerification {
+  /** True only when `complete` is true and no shard failed. */
+  valid: boolean;
+  complete: boolean;
+  totalChecked: number;
+  failedShards: Array<{ shard: number; failedIndex: number; reason: string }>;
+  verifiedAt: string;
+  /** Present until the pass is complete; send it back to continue. */
+  resumeToken?: string;
+}
+
 export async function runAdminAuditVerification(
   admin: VerifiedSession,
   reqMeta: RequestMeta,
   rawDeps: AdminConsoleDeps = {},
-): Promise<{
-  valid: boolean;
-  totalChecked: number;
-  failedShards: Array<{ shard: number; failedIndex: number; reason: string }>;
-  verifiedAt: string;
-}> {
+  resumeToken?: string,
+): Promise<AdminAuditVerification> {
   assertAdminRole(admin);
   const deps = resolveAuthDeps(rawDeps);
   const nowMs = deps.now();
@@ -840,24 +897,31 @@ export async function runAdminAuditVerification(
 
   const keyRing = rawDeps.verifyKeyRing ?? getAuditKeyRing();
   const nowDate = new Date(nowMs);
-  const result = await verifyAllAuditShards({
+  const previous =
+    resumeToken === undefined ? undefined : openVerifyPass(resumeToken, admin.uid, keyRing, nowMs);
+  const { resume, ...result } = await verifyAllAuditShards({
     db: deps.db,
     keyRing,
     now: () => nowDate,
+    maxDurationMs: rawDeps.verifyBudgetMs ?? VERIFY_RUN_BUDGET_MS,
+    resume: previous,
   });
+  const complete = resume === undefined;
 
   await appendAuditLog(
     {
-      eventType: "admin.audit.verified",
+      eventType: complete ? "admin.audit.verified" : "admin.audit.verify_incomplete",
       actorUid: admin.uid,
       targetType: "audit_logs",
       targetId: "all_shards",
-      outcome: result.valid ? "success" : "failure",
+      outcome: result.failedShards.length === 0 ? "success" : "failure",
       ipHash: reqMeta.ipHash,
       userAgentSummary: reqMeta.userAgentSummary,
       requestId: reqMeta.requestId,
       metadata: {
         valid: result.valid,
+        complete,
+        startedAt: previous?.startedAt ?? nowDate.toISOString(),
         totalChecked: result.totalChecked,
         failedShardCount: result.failedShards.length,
       },
@@ -871,7 +935,11 @@ export async function runAdminAuditVerification(
 
   return {
     ...result,
+    complete,
     verifiedAt: nowDate.toISOString(),
+    ...(resume
+      ? { resumeToken: sealVerifyPass(resume, admin.uid, deps.signingPrivateKeyPem) }
+      : {}),
   };
 }
 

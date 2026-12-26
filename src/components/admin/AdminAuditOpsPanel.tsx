@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { StepUpBox, type StepUpBoxCopy } from "@/components/account/StepUpBox";
 import {
   authGetJson,
@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth-client";
 import type {
   AdminAuditEntryView,
+  AdminAuditVerification,
   AdminOpsHealthSnapshot,
   AdminSafeOp,
 } from "@/server/admin/console";
@@ -41,6 +42,7 @@ export interface AdminAuditOpsPanelCopy {
   verifyingChain: string;
   chainValidNotice: string;
   chainInvalidNotice: string;
+  chainPartialNotice: string;
   opSuccessNotice: string;
   exportCsvButton: string;
   exportJsonButton: string;
@@ -122,6 +124,15 @@ export function AdminAuditOpsPanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [verifyFailed, setVerifyFailed] = useState(false);
+  const [unfinished, setUnfinished] = useState<{ token: string; checked: number } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const errMsg = (code?: string) => resolveAuthErrorMessage(copy.errors, code);
 
@@ -190,34 +201,40 @@ export function AdminAuditOpsPanel({
     setErrorMsg(null);
     setNoticeMsg(null);
     setVerifyFailed(false);
+    // A large log takes several requests. After an interruption the next click continues the same pass
+    let resumeToken = unfinished?.token;
     try {
-      const res = await authRequestJson<{
-        verification?: {
-          valid: boolean;
-          totalChecked: number;
-          failedShards: Array<{ shard: number; reason: string }>;
-        };
-      }>("POST", "/api/admin/audit/verify");
-      if (!res.ok || !res.data.verification) {
-        if (res.data.code === "STEP_UP_REQUIRED") setStepUpReady(false);
-        setErrorMsg(errMsg(res.data.code));
-        return;
-      }
-      const v = res.data.verification;
-      if (v.valid) {
-        setNoticeMsg(copy.chainValidNotice.replace("{count}", String(v.totalChecked)));
-      } else {
-        setVerifyFailed(true);
-        setErrorMsg(
-          copy.chainInvalidNotice
-            .replace("{failed}", String(v.failedShards.length))
-            .replace("{count}", String(v.totalChecked)),
+      do {
+        const res = await authRequestJson<{ verification?: AdminAuditVerification }>(
+          "POST",
+          "/api/admin/audit/verify",
+          resumeToken ? { resumeToken } : undefined,
         );
-      }
+        if (!mountedRef.current) return;
+        const v = res.data.verification;
+        if (!res.ok || !v) {
+          if (res.data.code === "STEP_UP_REQUIRED") setStepUpReady(false);
+          if (res.data.code === "VERIFY_PASS_INVALID") setUnfinished(null);
+          setErrorMsg(errMsg(res.data.code));
+          return;
+        }
+        resumeToken = v.resumeToken;
+        setUnfinished(resumeToken ? { token: resumeToken, checked: v.totalChecked } : null);
+        if (v.failedShards.length > 0) {
+          setVerifyFailed(true);
+          setErrorMsg(
+            copy.chainInvalidNotice
+              .replace("{failed}", String(v.failedShards.length))
+              .replace("{count}", String(v.totalChecked)),
+          );
+        } else if (v.valid) {
+          setNoticeMsg(copy.chainValidNotice.replace("{count}", String(v.totalChecked)));
+        }
+      } while (resumeToken && mountedRef.current);
     } catch {
-      setErrorMsg(errMsg("GENERIC"));
+      if (mountedRef.current) setErrorMsg(errMsg("GENERIC"));
     } finally {
-      setBusyOp(null);
+      if (mountedRef.current) setBusyOp(null);
     }
   }
 
@@ -313,6 +330,15 @@ export function AdminAuditOpsPanel({
           className="rounded-[4px] border border-[var(--status-verified)] bg-[var(--paper-2)] px-3 py-2 text-xs font-medium text-[var(--status-verified)]"
         >
           {noticeMsg}
+        </div>
+      ) : null}
+
+      {unfinished ? (
+        <div
+          role="status"
+          className="rounded-[4px] border border-[var(--line-strong)] bg-[var(--paper-2)] px-3 py-2 text-xs text-[var(--ink)]"
+        >
+          {copy.chainPartialNotice.replace("{count}", String(unfinished.checked))}
         </div>
       ) : null}
 

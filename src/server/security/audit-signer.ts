@@ -5,7 +5,12 @@ import { timingSafeEqualHex } from "./hkdf";
 export const AUDIT_SHARD_COUNT = 16;
 export const AUDIT_GENESIS_HASH = "0".repeat(64);
 
-export type AuditSignatureDomain = "entry" | "checkpoint" | "finding-report" | "admin-audit-export";
+export type AuditSignatureDomain =
+  | "entry"
+  | "checkpoint"
+  | "finding-report"
+  | "admin-audit-export"
+  | "verify-pass";
 
 const MAX_CANONICAL_DEPTH = 32;
 const LOWERCASE_SHA256_HEX_RE = /^[0-9a-f]{64}$/;

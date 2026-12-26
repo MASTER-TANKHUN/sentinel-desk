@@ -162,7 +162,8 @@
       "NOT_FOUND": "The requested record was not found.",
       "CSRF_ERROR": "Security token mismatch. Refresh the page and try again.",
       "GENERIC": "Request could not be completed. Try again.",
-      "VERIFY_PASSWORD_MISMATCH": "This is not the password the account was registered with. If you did not choose it, set a new password instead."
+      "VERIFY_PASSWORD_MISMATCH": "This is not the password the account was registered with. If you did not choose it, set a new password instead.",
+      "VERIFY_PASS_INVALID": "Verification pass expired or invalid. Click Verify again to restart."
     }
   },
   "appShell": {
@@ -581,6 +582,7 @@
     "verifyingChain": "Verifying chain...",
     "chainValidNotice": "All 16 audit shards verified cleanly ({count} entries checked).",
     "chainInvalidNotice": "Integrity failure detected across {failed} shard(s) ({count} entries checked).",
+    "chainPartialNotice": "Not complete yet: {count} entries checked so far. If this stops, verify again to continue.",
     "opSuccessNotice": "Operation completed and audited.",
     "exportCsvButton": "Export CSV",
     "exportJsonButton": "Export signed JSON",
