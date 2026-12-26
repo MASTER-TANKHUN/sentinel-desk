@@ -216,7 +216,10 @@ test.describe("Phase 3 Core Domain E2E: Assets, Findings FSM, Safe Markdown, KMS
       await expect(
         alice.page.getByText(/Verify your authenticator code or passkey below/i).first(),
       ).toBeVisible();
-      await expect(alice.page.getByRole("button", { name: "Verify step-up" })).toBeVisible();
+      await expect(alice.page.getByText("Fresh Step-Up verification")).toBeVisible();
+      await expect(
+        alice.page.getByRole("button", { name: /Verify step-up|Verify with Passkey/i }),
+      ).toBeVisible();
       expect((await alice.page.locator("body").textContent()) ?? "").not.toContain(evidenceSecret);
 
       // Reveal Restricted Evidence -> decrypts & returns signed audit SHA-256
