@@ -176,9 +176,13 @@ export interface ConfirmMfaDisableCopy {
 
 export function ConfirmMfaDisableForm({
   locale,
+  hasTotp = true,
+  hasPasskey = true,
   copy,
 }: {
   locale: "en" | "th";
+  hasTotp?: boolean;
+  hasPasskey?: boolean;
   copy: ConfirmMfaDisableCopy;
 }) {
   const [token, setToken] = useState("");
@@ -289,8 +293,8 @@ export function ConfirmMfaDisableForm({
       {needsStepUp ? (
         <Suspense fallback={null}>
           <LazyStepUpBox
-            hasTotp
-            hasPasskey
+            hasTotp={hasTotp}
+            hasPasskey={hasPasskey}
             onVerified={() => {
               setNeedsStepUp(false);
               setErrorMsg(null);

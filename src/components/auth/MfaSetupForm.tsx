@@ -33,10 +33,14 @@ export interface MfaSetupCopy {
 export function MfaSetupForm({
   locale,
   nextPath,
+  hasTotp = true,
+  hasPasskey = true,
   copy,
 }: {
   locale: "en" | "th";
   nextPath?: string;
+  hasTotp?: boolean;
+  hasPasskey?: boolean;
   copy: MfaSetupCopy;
 }) {
   const [tab, setTab] = useState<"totp" | "passkey">("totp");
@@ -263,8 +267,8 @@ export function MfaSetupForm({
       {needsStepUp && copy.stepUp ? (
         <Suspense fallback={null}>
           <LazyStepUpBox
-            hasTotp
-            hasPasskey
+            hasTotp={hasTotp}
+            hasPasskey={hasPasskey}
             onVerified={() => {
               setNeedsStepUp(false);
               setErrorMsg(null);

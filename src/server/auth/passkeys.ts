@@ -254,7 +254,7 @@ export async function finishPasskeyRegistration(
     verifiedRes = await verifyImpl({
       response: input.response,
       expectedChallenge,
-      expectedOrigin: deps.appBaseUrl,
+      expectedOrigin: new URL(deps.appBaseUrl).origin,
       expectedRPID: deps.webauthnRpId,
       requireUserPresence: true,
       requireUserVerification: true,
@@ -756,7 +756,7 @@ export async function finishPasskeyAuthentication(
     verifiedRes = await verifyImpl({
       response: input.response,
       expectedChallenge: consumed.challenge,
-      expectedOrigin: deps.appBaseUrl,
+      expectedOrigin: new URL(deps.appBaseUrl).origin,
       expectedRPID: deps.webauthnRpId,
       requireUserVerification: true,
       credential: {

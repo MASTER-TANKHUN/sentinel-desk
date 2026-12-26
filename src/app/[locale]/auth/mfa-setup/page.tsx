@@ -4,6 +4,7 @@ import { AuthShell } from "@/components/auth/AuthShell";
 import { MfaSetupForm } from "@/components/auth/MfaSetupForm";
 import { getAuthErrorMessages } from "@/lib/auth-messages";
 import { getStepUpBoxCopy } from "@/lib/step-up-copy";
+import { getUserProfile } from "@/server/account/profile";
 import { requireMfaSetupSession, requireSession } from "@/server/auth/session";
 import { sanitizeRedirectPath } from "@/server/security/redirect";
 
@@ -19,12 +20,14 @@ export default async function MfaSetupPage({
 
   // Allow ONLY authenticated mfa_setup pre-session or already-authenticated session
   let authorized = false;
+  let activeSessionUid: string | null = null;
   try {
     await requireMfaSetupSession();
     authorized = true;
   } catch {
     try {
-      await requireSession();
+      const session = await requireSession();
+      activeSessionUid = session.uid;
       authorized = true;
     } catch {
       authorized = false;
@@ -34,12 +37,16 @@ export default async function MfaSetupPage({
     redirect(`/${locale}/auth/login`);
   }
 
-  const [t, errors] = await Promise.all([
+  const [t, errors, profile] = await Promise.all([
     getTranslations({ locale, namespace: "auth" }),
     getAuthErrorMessages(locale),
+    activeSessionUid ? getUserProfile(activeSessionUid) : Promise.resolve(null),
   ]);
   const stepUpCopy = await getStepUpBoxCopy(locale, errors);
   const safeNext = query.next ? sanitizeRedirectPath(query.next, `/${locale}/app`) : undefined;
+  // BUG-06: Pass exact enrolled factor flags so passkey-only / TOTP-only users land on the right StepUpBox tab
+  const hasTotp = profile ? profile.hasTotp : false;
+  const hasPasskey = profile ? profile.passkeyCount > 0 : false;
 
   return (
     <AuthShell
@@ -55,6 +62,8 @@ export default async function MfaSetupPage({
       <MfaSetupForm
         locale={locale}
         nextPath={safeNext}
+        hasTotp={hasTotp}
+        hasPasskey={hasPasskey}
         copy={{
           tabTotp: t("mfaSetup.tabTotp"),
           tabPasskey: t("mfaSetup.tabPasskey"),

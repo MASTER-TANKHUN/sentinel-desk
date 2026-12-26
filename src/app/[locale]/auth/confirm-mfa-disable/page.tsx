@@ -2,6 +2,8 @@ import { getTranslations } from "next-intl/server";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { ConfirmMfaDisableForm } from "@/components/auth/VerifyEmailForm";
 import { getAuthErrorMessages } from "@/lib/auth-messages";
+import { getUserProfile } from "@/server/account/profile";
+import { requireSession } from "@/server/auth/session";
 
 export default async function ConfirmMfaDisablePage({
   params,
@@ -10,11 +12,22 @@ export default async function ConfirmMfaDisablePage({
 }) {
   const { locale: rawLocale } = await params;
   const locale = rawLocale === "th" ? "th" : "en";
-  const [tAuth, tStepUp, errors] = await Promise.all([
+  let activeUid: string | null = null;
+  try {
+    activeUid = (await requireSession()).uid;
+  } catch {
+    activeUid = null;
+  }
+
+  const [tAuth, tStepUp, errors, profile] = await Promise.all([
     getTranslations({ locale, namespace: "auth" }),
     getTranslations({ locale, namespace: "stepUp" }),
     getAuthErrorMessages(locale),
+    activeUid ? getUserProfile(activeUid) : Promise.resolve(null),
   ]);
+  // BUG-06: Pass real enrolled factor state when signed in (default passkey-first if profile unavailable)
+  const hasTotp = profile ? profile.hasTotp : true;
+  const hasPasskey = profile ? profile.passkeyCount > 0 : true;
 
   return (
     <AuthShell
@@ -29,6 +42,8 @@ export default async function ConfirmMfaDisablePage({
     >
       <ConfirmMfaDisableForm
         locale={locale}
+        hasTotp={hasTotp}
+        hasPasskey={hasPasskey}
         copy={{
           submit: tAuth("confirmMfaDisable.submit"),
           successTitle: tAuth("confirmMfaDisable.successTitle"),

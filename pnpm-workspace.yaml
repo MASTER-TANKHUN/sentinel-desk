@@ -7,3 +7,5 @@ allowBuilds:
   re2: true
 minimumReleaseAgeExclude:
   - lucide-react@1.84.0
+overrides:
+  websocket-driver: '>=0.8.3'
