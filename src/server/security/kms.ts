@@ -42,7 +42,7 @@ export function decodeStrictBase64Url(encoded: string, label: string, allowEmpty
 }
 
 function assertLocalKmsAllowed(env: Readonly<Record<string, string | undefined>>): void {
-  if (isRealProductionRuntime(env)) {
+  if (isRealProductionRuntime(env) && env.ALLOW_LOCAL_KMS_OVERRIDE !== "true") {
     throw new Error(
       "LocalKmsProvider is forbidden on Vercel or production deployments; configure KMS_PROVIDER=gcp-kms.",
     );

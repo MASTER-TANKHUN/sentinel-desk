@@ -178,6 +178,9 @@ const serverSchema = {
   // Pluggable Adapters (ADR-02, ADR-03, ADR-04)
   KMS_PROVIDER: z.enum(["local", "gcp-kms"]).default("local"),
   GCP_KMS_KEY_RESOURCE: z.string().optional(),
+  // Explicit opt-in allowing LocalKmsProvider (AES-256-GCM + HKDF envelope encryption) on Spark/Hobby
+  // deployments without GCP Billing/Cloud KMS. Fail-closed ("false") by default.
+  ALLOW_LOCAL_KMS_OVERRIDE: z.enum(["true", "false"]).default("false"),
 
   RATE_LIMIT_BACKEND: z.enum(["local", "upstash"]).default("local"),
   UPSTASH_REDIS_REST_URL: z.string().url().optional(),
@@ -210,6 +213,7 @@ export interface ProductionGuardInput {
   AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON?: string;
   KMS_PROVIDER: string;
   GCP_KMS_KEY_RESOURCE?: string;
+  ALLOW_LOCAL_KMS_OVERRIDE?: string;
   RATE_LIMIT_BACKEND: string;
   UPSTASH_REDIS_REST_URL?: string;
   UPSTASH_REDIS_REST_TOKEN?: string;
@@ -403,10 +407,13 @@ export function assertFailClosedProductionConfig(
     throw new Error("FATAL: WEBAUTHN_RP_ID must be a non-localhost domain matching APP_BASE_URL.");
   }
 
+  const allowLocalKmsOverride =
+    values.KMS_PROVIDER === "local" && values.ALLOW_LOCAL_KMS_OVERRIDE === "true";
   if (
-    values.KMS_PROVIDER !== "gcp-kms" ||
-    !hasNonEmptyValue(values.GCP_KMS_KEY_RESOURCE) ||
-    !GCP_KMS_CRYPTO_KEY_RE.test(values.GCP_KMS_KEY_RESOURCE.trim())
+    !allowLocalKmsOverride &&
+    (values.KMS_PROVIDER !== "gcp-kms" ||
+      !hasNonEmptyValue(values.GCP_KMS_KEY_RESOURCE) ||
+      !GCP_KMS_CRYPTO_KEY_RE.test(values.GCP_KMS_KEY_RESOURCE.trim()))
   ) {
     throw new Error("FATAL: Production requires KMS_PROVIDER=gcp-kms and GCP_KMS_KEY_RESOURCE.");
   }
@@ -529,6 +536,7 @@ export function getServerEnv(): ServerEnv {
       AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON: process.env.AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON,
       KMS_PROVIDER: process.env.KMS_PROVIDER,
       GCP_KMS_KEY_RESOURCE: process.env.GCP_KMS_KEY_RESOURCE,
+      ALLOW_LOCAL_KMS_OVERRIDE: process.env.ALLOW_LOCAL_KMS_OVERRIDE,
       RATE_LIMIT_BACKEND: process.env.RATE_LIMIT_BACKEND,
       UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
       UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,

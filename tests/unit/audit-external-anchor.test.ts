@@ -122,6 +122,28 @@ describe("External WORM audit checkpoint anchor — credential isolation & fail-
         {},
       ),
     ).not.toThrow();
+
+    // Local KMS remains FATAL by default in production unless ALLOW_LOCAL_KMS_OVERRIDE="true" is explicitly set
+    expect(() =>
+      assertFailClosedProductionConfig(
+        makeBaseProdConfig({
+          KMS_PROVIDER: "local",
+          GCP_KMS_KEY_RESOURCE: undefined,
+        }),
+        {},
+      ),
+    ).toThrow(/KMS_PROVIDER=gcp-kms/);
+
+    expect(() =>
+      assertFailClosedProductionConfig(
+        makeBaseProdConfig({
+          KMS_PROVIDER: "local",
+          GCP_KMS_KEY_RESOURCE: undefined,
+          ALLOW_LOCAL_KMS_OVERRIDE: "true",
+        }),
+        {},
+      ),
+    ).not.toThrow();
   });
 
   it("signs RS256 OAuth JWT with the isolated anchor key, caches the token, and uploads create-only (ifGenerationMatch=0) to GCS", async () => {
