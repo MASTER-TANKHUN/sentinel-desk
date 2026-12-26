@@ -43,6 +43,7 @@ export async function POST(request: NextRequest) {
         code: body.data.code,
         issueSession: actor.isMfaSetupFlow,
         expectedSessionVersion: actor.sessionVersion,
+        recoveryEnrollment: actor.isRecoveryEnrollment,
       },
       reqMeta,
       getRouteAuthDeps(),

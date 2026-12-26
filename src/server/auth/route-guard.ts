@@ -12,6 +12,7 @@ import {
   assertStepUpFresh,
   requireMfaSetupSessionCore,
   requireSessionCore,
+  resolveSessionStepUpScope,
   verifyRefreshCookieForSessionBinding,
 } from "./session";
 
@@ -106,6 +107,8 @@ export interface EnrollmentActor {
   sid: string;
   sessionVersion: number;
   isMfaSetupFlow: boolean;
+  /** True when enrolling under a backup-code / recovery "mfa_enroll" session (triggers 24h probation on new factor). */
+  isRecoveryEnrollment: boolean;
 }
 
 /**
@@ -139,6 +142,7 @@ export async function resolveEnrollmentActor(
       sid: session.sid,
       sessionVersion: session.sessionVersion,
       isMfaSetupFlow: false,
+      isRecoveryEnrollment: resolveSessionStepUpScope(session) !== "full",
     };
   }
 
@@ -154,6 +158,7 @@ export async function resolveEnrollmentActor(
       sid: setup.sid,
       sessionVersion: setup.sessionVersion,
       isMfaSetupFlow: true,
+      isRecoveryEnrollment: false,
     };
   }
 

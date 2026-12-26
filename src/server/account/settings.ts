@@ -699,6 +699,7 @@ export async function confirmTotpDisable(
       totpSecretEnc: null,
       totpLastAcceptedStep: null,
       totpUsedHashes: [],
+      totpRecoveryRestrictedUntil: null,
       activeMfaDisableTokenHash: null,
       updatedAt: nowIso,
     });

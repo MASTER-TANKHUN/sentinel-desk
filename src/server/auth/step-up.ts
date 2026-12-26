@@ -17,7 +17,12 @@ import { signWebAuthnChallengeCookie, verifyWebAuthnChallengeCookie } from "./co
 import { hashTokenSha256, type RequestMeta } from "./helpers";
 import { MFA_ACCOUNT_LOCKOUT_THRESHOLD } from "./mfa";
 import type { PasskeyDocument } from "./passkeys";
-import type { SessionDocument, UserDocument, VerifiedSession } from "./session";
+import {
+  isRecoveryProbationActive,
+  type SessionDocument,
+  type UserDocument,
+  type VerifiedSession,
+} from "./session";
 import { type AuthServiceDeps, drainOrScheduleAuditOutbox, resolveAuthDeps } from "./types";
 
 const STEP_UP_CHALLENGE_TTL_MS = 5 * 60_000;
@@ -49,8 +54,8 @@ export type StartPasskeyStepUpResult =
     }
   | {
       ok: false;
-      status: 400 | 429;
-      code: "NO_PASSKEYS_ENROLLED" | "RATE_LIMITED";
+      status: 400 | 403 | 429;
+      code: "NO_PASSKEYS_ENROLLED" | "MFA_RECOVERY_PROBATION" | "RATE_LIMITED";
       retryAfterSeconds?: number;
     };
 
@@ -86,18 +91,24 @@ export async function startPasskeyStepUp(
   if (pkSnap.empty) {
     return { ok: false, status: 400, code: "NO_PASSKEYS_ENROLLED" };
   }
+  const nowMs = deps.now();
   const passkeys = pkSnap.docs.map((d) => d.data() as PasskeyDocument);
+  const eligiblePasskeys = passkeys.filter(
+    (pk) => !isRecoveryProbationActive(pk.recoveryRestrictedUntil, nowMs),
+  );
+  if (eligiblePasskeys.length === 0) {
+    return { ok: false, status: 403, code: "MFA_RECOVERY_PROBATION" };
+  }
 
   const options = await generateAuthenticationOptions({
     rpID: deps.webauthnRpId,
     userVerification: "required",
-    allowCredentials: passkeys.map((pk) => ({
+    allowCredentials: eligiblePasskeys.map((pk) => ({
       id: pk.credentialId,
       transports: pk.transports,
     })),
   });
 
-  const nowMs = deps.now();
   const expMs = nowMs + STEP_UP_CHALLENGE_TTL_MS;
   const challengeHash = hashTokenSha256(options.challenge);
 
@@ -146,10 +157,11 @@ export type VerifyStepUpResult =
     }
   | {
       ok: false;
-      status: 400 | 401 | 429;
+      status: 400 | 401 | 403 | 429;
       code:
         | "INVALID_MFA_CODE"
         | "TOTP_NOT_ENABLED"
+        | "MFA_RECOVERY_PROBATION"
         | "PASSKEY_VERIFICATION_FAILED"
         | "PASSKEY_COUNTER_ANOMALY"
         | "UNAUTHORIZED"
@@ -219,6 +231,9 @@ export async function verifyStepUpReauth(
     if (!preUser.totpSecretEnc) {
       return { ok: false, status: 400, code: "TOTP_NOT_ENABLED" };
     }
+    if (isRecoveryProbationActive(preUser.totpRecoveryRestrictedUntil, nowMs)) {
+      return { ok: false, status: 403, code: "MFA_RECOVERY_PROBATION" };
+    }
     const decryptedTotpSecret = await decryptEnvelope(
       preUser.totpSecretEnc,
       buildTotpAad(session.uid),
@@ -229,7 +244,7 @@ export async function verifyStepUpReauth(
       | { ok: true; auditOutboxId: string }
       | {
           ok: false;
-          kind: "unauthorized" | "invalid_code";
+          kind: "unauthorized" | "invalid_code" | "recovery_probation";
           auditOutboxId?: string;
         }
       | {
@@ -288,6 +303,9 @@ export async function verifyStepUpReauth(
           user.totpSecretEnc.iv !== preUser.totpSecretEnc.iv
         ) {
           return { ok: false, kind: "unauthorized" };
+        }
+        if (isRecoveryProbationActive(user.totpRecoveryRestrictedUntil, nowMs)) {
+          return { ok: false, kind: "recovery_probation" };
         }
 
         const check = verifyTotpCode({
@@ -425,6 +443,9 @@ export async function verifyStepUpReauth(
         await drainOrScheduleAuditOutbox(decision.auditOutboxId, deps);
         return { ok: false, status: 401, code: "INVALID_MFA_CODE" };
       }
+      if (decision.kind === "recovery_probation") {
+        return { ok: false, status: 403, code: "MFA_RECOVERY_PROBATION" };
+      }
       return { ok: false, status: 401, code: "UNAUTHORIZED" };
     }
 
@@ -483,6 +504,9 @@ export async function verifyStepUpReauth(
   if (passkey.uid !== session.uid) {
     return { ok: false, status: 401, code: "PASSKEY_VERIFICATION_FAILED" };
   }
+  if (isRecoveryProbationActive(passkey.recoveryRestrictedUntil, nowMs)) {
+    return { ok: false, status: 403, code: "MFA_RECOVERY_PROBATION" };
+  }
 
   let verification: VerifiedAuthenticationResponse;
   try {
@@ -518,7 +542,11 @@ export async function verifyStepUpReauth(
     ): Promise<
       | { ok: true; auditOutboxId: string }
       | { ok: false; kind: "locked"; retryAfterSeconds: number }
-      | { ok: false; kind: "failed" | "counter_anomaly"; auditOutboxId?: string }
+      | {
+          ok: false;
+          kind: "failed" | "counter_anomaly" | "recovery_probation";
+          auditOutboxId?: string;
+        }
     > => {
       const [freshPk, freshUserSnap, freshSessSnap] = await Promise.all([
         tx.get(passkeyRef),
@@ -547,6 +575,9 @@ export async function verifyStepUpReauth(
         !timingSafeEqualHex(fs.uaHash, reqMeta.uaHash)
       ) {
         return { ok: false, kind: "failed" };
+      }
+      if (isRecoveryProbationActive(fp.recoveryRestrictedUntil, commitNowMs)) {
+        return { ok: false, kind: "recovery_probation" };
       }
       if (fu.mfaLockedUntil) {
         const lockMs = Date.parse(fu.mfaLockedUntil);
@@ -618,6 +649,9 @@ export async function verifyStepUpReauth(
     if (txRes.kind === "counter_anomaly") {
       await drainOrScheduleAuditOutbox(txRes.auditOutboxId, deps);
       return { ok: false, status: 401, code: "PASSKEY_COUNTER_ANOMALY" };
+    }
+    if (txRes.kind === "recovery_probation") {
+      return { ok: false, status: 403, code: "MFA_RECOVERY_PROBATION" };
     }
     return { ok: false, status: 401, code: "PASSKEY_VERIFICATION_FAILED" };
   }

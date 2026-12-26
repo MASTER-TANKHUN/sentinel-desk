@@ -15,7 +15,9 @@ import { generateTotpEnrollment, verifyTotpCode } from "@/server/security/totp";
 import { generateOpaqueToken, hashTokenSha256, type RequestMeta } from "./helpers";
 import {
   type IssuedSessionTokens,
+  isRecoveryProbationActive,
   prepareSessionSecrets,
+  RECOVERY_ENROLLMENT_PROBATION_MS,
   signSessionTokens,
   type UserDocument,
   writeSessionInTx,
@@ -138,6 +140,7 @@ export async function confirmTotpSetup(
     code: string;
     issueSession: boolean;
     expectedSessionVersion?: number;
+    recoveryEnrollment?: boolean;
   },
   reqMeta: RequestMeta,
   rawDeps: AuthServiceDeps = {},
@@ -277,12 +280,16 @@ export async function confirmTotpSetup(
       return { ok: false as const, status: 409 as const, code: "TOTP_ALREADY_ENABLED" as const };
     }
 
+    const totpRecoveryRestrictedUntil = input.recoveryEnrollment
+      ? new Date(nowMs + RECOVERY_ENROLLMENT_PROBATION_MS).toISOString()
+      : null;
     tx.update(tokenRef, { usedAt: nowIso });
     const userPatch: Record<string, unknown> = {
       mfaEnabled: true,
       totpSecretEnc: tokenDoc.pendingTotpEnc,
       totpLastAcceptedStep: check.matchedStep,
       totpUsedHashes: check.nextUsedHashes,
+      totpRecoveryRestrictedUntil,
       updatedAt: nowIso,
     };
     // X-01 / M10a: Never overwrite existing backup codes when adding TOTP to an enrolled account
@@ -325,6 +332,7 @@ export async function confirmTotpSetup(
         ipHash: reqMeta.ipHash,
         userAgentSummary: reqMeta.userAgentSummary,
         requestId: reqMeta.requestId,
+        ...(totpRecoveryRestrictedUntil ? { metadata: { recoveryEnrollment: true } } : {}),
       },
       nowMs,
     );
@@ -677,6 +685,7 @@ export async function verifyMfaChallenge(
           mfaLockedUntil: null,
           updatedAt: nowIso,
         });
+        const isProbationTotp = isRecoveryProbationActive(user.totpRecoveryRestrictedUntil, nowMs);
         writeSessionInTx(
           tx,
           deps.db,
@@ -688,6 +697,7 @@ export async function verifyMfaChallenge(
             ipHash: reqMeta.ipHash,
             userAgentSummary: reqMeta.userAgentSummary,
             mfaMethod: "totp",
+            stepUpScope: isProbationTotp ? "mfa_enroll" : "full",
           },
           sessionSecrets,
           nowMs,

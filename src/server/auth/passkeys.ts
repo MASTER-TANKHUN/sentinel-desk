@@ -35,7 +35,9 @@ import {
 } from "./helpers";
 import {
   type IssuedSessionTokens,
+  isRecoveryProbationActive,
   prepareSessionSecrets,
+  RECOVERY_ENROLLMENT_PROBATION_MS,
   signSessionTokens,
   type UserDocument,
   writeSessionInTx,
@@ -58,6 +60,8 @@ export interface PasskeyDocument {
   deviceType: CredentialDeviceType;
   backedUp: boolean;
   name: string;
+  /** Set when enrolled during a backup-code "mfa_enroll" session; blocks full step-up elevation for 24h. */
+  recoveryRestrictedUntil?: string | null;
   createdAt: string;
   lastUsedAt: string;
 }
@@ -186,6 +190,7 @@ export async function finishPasskeyRegistration(
     name: string;
     issueSession: boolean;
     expectedSessionVersion?: number;
+    recoveryEnrollment?: boolean;
   },
   reqMeta: RequestMeta,
   rawDeps: AuthServiceDeps = {},
@@ -270,6 +275,9 @@ export async function finishPasskeyRegistration(
       .replace(/\p{Cc}|\p{Cf}/gu, "")
       .trim()
       .slice(0, 64) || "Security Passkey";
+  const recoveryRestrictedUntil = input.recoveryEnrollment
+    ? new Date(nowMs + RECOVERY_ENROLLMENT_PROBATION_MS).toISOString()
+    : null;
   const passkeyDoc: PasskeyDocument = {
     credentialIdHash,
     uid: input.uid,
@@ -280,6 +288,7 @@ export async function finishPasskeyRegistration(
     deviceType: credentialDeviceType,
     backedUp: credentialBackedUp,
     name: safeName,
+    ...(recoveryRestrictedUntil ? { recoveryRestrictedUntil } : {}),
     createdAt: nowIso,
     lastUsedAt: nowIso,
   };
@@ -409,7 +418,11 @@ export async function finishPasskeyRegistration(
           ipHash: reqMeta.ipHash,
           userAgentSummary: reqMeta.userAgentSummary,
           requestId: reqMeta.requestId,
-          metadata: { deviceType: credentialDeviceType, backedUp: credentialBackedUp },
+          metadata: {
+            deviceType: credentialDeviceType,
+            backedUp: credentialBackedUp,
+            ...(recoveryRestrictedUntil ? { recoveryEnrollment: true } : {}),
+          },
         },
         nowMs,
       );
@@ -907,6 +920,7 @@ export async function finishPasskeyAuthentication(
       if (mfaChRef) {
         tx.update(mfaChRef, { consumedAt: nowIso });
       }
+      const isProbationPasskey = isRecoveryProbationActive(freshPk.recoveryRestrictedUntil, nowMs);
       writeSessionInTx(
         tx,
         deps.db,
@@ -918,6 +932,7 @@ export async function finishPasskeyAuthentication(
           ipHash: reqMeta.ipHash,
           userAgentSummary: reqMeta.userAgentSummary,
           mfaMethod: "passkey",
+          stepUpScope: isProbationPasskey ? "mfa_enroll" : "full",
         },
         sessionSecrets,
         nowMs,

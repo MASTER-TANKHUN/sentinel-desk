@@ -31,6 +31,7 @@ export const USER_ABSOLUTE_TIMEOUT_MS = 30 * 24 * 60 * 60_000;
 export const ADMIN_IDLE_TIMEOUT_MS = 15 * 60_000;
 export const ADMIN_ABSOLUTE_TIMEOUT_MS = 8 * 60 * 60_000;
 export const STEP_UP_WINDOW_MS = 5 * 60_000;
+export const RECOVERY_ENROLLMENT_PROBATION_MS = 24 * 60 * 60_000;
 export const USER_LAST_SEEN_THROTTLE_MS = 5 * 60_000;
 export const ADMIN_LAST_SEEN_THROTTLE_MS = 3 * 60_000;
 export const MAX_FIRESTORE_BATCH_WRITES = 400;
@@ -67,6 +68,8 @@ export interface UserDocument {
   totpSecretEnc?: EnvelopeCiphertext | null;
   totpLastAcceptedStep?: number | null;
   totpUsedHashes?: Array<{ hash: string; expiresAtMs: number }>;
+  /** Set when TOTP was enrolled during backup-code recovery ("mfa_enroll"); blocks full step-up elevation for 24h. */
+  totpRecoveryRestrictedUntil?: string | null;
   backupCodeHashes?: string[];
   activeResetTokenHash?: string | null;
   activeChangeEmailTokenHash?: string | null;
@@ -217,6 +220,17 @@ export function resolveSessionStepUpScope(session: {
     return session.stepUpScope;
   }
   return session.mfaMethod === "backup" ? "mfa_enroll" : "full";
+}
+
+export function isRecoveryProbationActive(
+  restrictedUntil: string | null | undefined,
+  nowMs: number,
+): boolean {
+  if (typeof restrictedUntil !== "string" || restrictedUntil.length === 0) {
+    return false;
+  }
+  const untilMs = Date.parse(restrictedUntil);
+  return Number.isFinite(untilMs) && untilMs > nowMs;
 }
 
 export function writeSessionInTx(
