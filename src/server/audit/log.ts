@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Firestore, Timestamp, Transaction } from "firebase-admin/firestore";
-import { getServerEnv } from "@/env";
+import { getServerEnv, parseAuditAnchorServiceAccount } from "@/env";
 import { getAdminDb, ttlAtFromMs } from "@/server/firebase/admin";
 import {
   AUDIT_GENESIS_HASH,
@@ -19,6 +19,7 @@ import {
 } from "@/server/security/audit-signer";
 import { getSecurityLogger } from "@/server/security/logger";
 import { getAuditKeyRing } from "@/server/security/runtime";
+import { GcsWormAuditAnchorSink } from "./gcs-anchor";
 
 export const AUDIT_RETENTION_DAYS = 180;
 export const AUDIT_OUTBOX_COMMITTED_TTL_DAYS = 7;
@@ -578,6 +579,40 @@ export async function sweepPendingAuditOutbox(
   return { committed, failed };
 }
 
+let cachedGcsAnchorKey: string | null = null;
+let cachedGcsAnchorSink: GcsWormAuditAnchorSink | null = null;
+
+function resolveDefaultAuditAnchorSink(): AuditAnchorSink | null {
+  try {
+    const env = getServerEnv();
+    if (env.AUDIT_ANCHOR_GCS_BUCKET && env.AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON) {
+      const cacheKey = `${env.AUDIT_ANCHOR_GCS_BUCKET}:${env.AUDIT_ANCHOR_GCS_PREFIX}:${env.AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON.length}`;
+      if (cachedGcsAnchorSink && cachedGcsAnchorKey === cacheKey) {
+        return cachedGcsAnchorSink;
+      }
+      const serviceAccount = parseAuditAnchorServiceAccount(
+        env.AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON,
+        env.GCP_SERVICE_ACCOUNT_JSON,
+      );
+      if (serviceAccount) {
+        cachedGcsAnchorSink = new GcsWormAuditAnchorSink({
+          bucket: env.AUDIT_ANCHOR_GCS_BUCKET,
+          prefix: env.AUDIT_ANCHOR_GCS_PREFIX,
+          serviceAccount,
+        });
+        cachedGcsAnchorKey = cacheKey;
+        return cachedGcsAnchorSink;
+      }
+    }
+  } catch {
+    // Tests running without full process.env fall through to local/null default
+  }
+
+  return process.env.VERCEL !== "1" && !process.env.VERCEL_ENV
+    ? new LocalFileAuditAnchorSink()
+    : null;
+}
+
 export async function createSignedAuditCheckpoint(
   deps: {
     db?: Firestore;
@@ -635,16 +670,24 @@ export async function createSignedAuditCheckpoint(
     createdAt,
   };
 
-  // P2-17: Default local file anchor sink in non-Vercel local environments unless explicitly disabled (`null`)
+  // Prefer configured isolated GCS WORM bucket; fall back to local JSONL file outside Vercel
   const effectiveSink =
-    deps.anchorSink !== undefined
-      ? deps.anchorSink
-      : process.env.VERCEL !== "1" && !process.env.VERCEL_ENV
-        ? new LocalFileAuditAnchorSink()
-        : null;
+    deps.anchorSink !== undefined ? deps.anchorSink : resolveDefaultAuditAnchorSink();
 
   if (effectiveSink) {
-    record.anchoredExternally = await effectiveSink.anchor(record);
+    try {
+      record.anchoredExternally = Boolean(await effectiveSink.anchor(record));
+    } catch (err) {
+      // External sink failure must NEVER prevent persisting the in-system signed checkpoint
+      record.anchoredExternally = false;
+      getSecurityLogger().warn(
+        {
+          errName: err instanceof Error ? err.name : "UnknownError",
+          checkpointId,
+        },
+        "audit_checkpoint_external_anchor_failed",
+      );
+    }
   }
 
   const batch = db.batch();

@@ -77,6 +77,8 @@ Generate **7 distinct 256-bit hex secrets** + ECDSA P-256 audit keypair via `pnp
 | `AUDIT_SIGNING_PRIVATE_KEY_PEM` | ECDSA P-256 PKCS#8 | Signs critical audit entries, checkpoints & report exports |
 | `AUDIT_SIGNING_PUBLIC_KEY_PEM` | ECDSA P-256 SPKI | Verified to match private key at boot |
 | `AUDIT_VERIFY_PUBLIC_KEYS_JSON` | Optional JSON map | Retains prior public keys during zero-downtime key rotation (validated at boot via `buildAuditVerifyKeyRing`) |
+| `AUDIT_ANCHOR_GCS_BUCKET` / `AUDIT_ANCHOR_GCS_PREFIX` | Optional GCS bucket / prefix (Recommended) | External WORM bucket (with Bucket Lock retention policy) receiving create-only (`ifGenerationMatch=0`) signed checkpoint copies; default prefix `checkpoints` |
+| `AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON` | Required if bucket set | **Isolated** GCP service account with `roles/storage.objectCreator` ONLY on the WORM bucket (boot guard rejects reusing `GCP_SERVICE_ACCOUNT_JSON`) |
 | `ADMIN_ALLOWED_CIDRS` | Optional CIDR list | Comma-separated IPv4/IPv6 CIDRs restricting `/admin` & `/api/admin/*` (boot-validated fail-closed) |
 | `TRUST_PROXY_MODE` | `vercel` (or `whitelist`) | `"none"` is `FATAL` in production |
 | `KMS_PROVIDER` / `GCP_KMS_KEY_RESOURCE` | `gcp-kms` / resource path | Validated against strict CryptoKey regex |

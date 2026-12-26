@@ -170,6 +170,10 @@ const serverSchema = {
   AUDIT_SIGNING_PRIVATE_KEY_PEM: z.string().min(64),
   AUDIT_SIGNING_PUBLIC_KEY_PEM: z.string().min(64),
   AUDIT_VERIFY_PUBLIC_KEYS_JSON: z.string().optional(),
+  // Optional external WORM checkpoint anchor (MUST use an isolated create-only service account)
+  AUDIT_ANCHOR_GCS_BUCKET: z.string().optional(),
+  AUDIT_ANCHOR_GCS_PREFIX: z.string().default("checkpoints"),
+  AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON: z.string().optional(),
 
   // Pluggable Adapters (ADR-02, ADR-03, ADR-04)
   KMS_PROVIDER: z.enum(["local", "gcp-kms"]).default("local"),
@@ -201,6 +205,9 @@ export interface ProductionGuardInput {
   FIREBASE_PROJECT_ID?: string;
   FIRESTORE_EMULATOR_HOST?: string;
   GCP_SERVICE_ACCOUNT_JSON?: string;
+  AUDIT_ANCHOR_GCS_BUCKET?: string;
+  AUDIT_ANCHOR_GCS_PREFIX?: string;
+  AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON?: string;
   KMS_PROVIDER: string;
   GCP_KMS_KEY_RESOURCE?: string;
   RATE_LIMIT_BACKEND: string;
@@ -221,6 +228,8 @@ export interface ProductionGuardInput {
 
 const GCP_KMS_CRYPTO_KEY_RE =
   /^projects\/[^/\s]+\/locations\/[^/\s]+\/keyRings\/[^/\s]+\/cryptoKeys\/[^/\s]+$/;
+const GCS_BUCKET_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/;
+const GCS_OBJECT_PREFIX_RE = /^[A-Za-z0-9/_-]{1,128}$/;
 
 function hasNonEmptyValue(value: string | undefined): value is string {
   return typeof value === "string" && value.trim().length > 0;
@@ -236,7 +245,10 @@ export interface GcpServiceAccount {
  * Single parser for the runtime service account. The boot guard, Firebase Admin and Cloud KMS all read
  * the credential through here, so a deploy can never pass the guard with only one of them wired.
  */
-export function parseGcpServiceAccount(raw: string | undefined): GcpServiceAccount | null {
+export function parseGcpServiceAccount(
+  raw: string | undefined,
+  envVarName = "GCP_SERVICE_ACCOUNT_JSON",
+): GcpServiceAccount | null {
   if (!hasNonEmptyValue(raw)) {
     return null;
   }
@@ -248,10 +260,36 @@ export function parseGcpServiceAccount(raw: string | undefined): GcpServiceAccou
   }
   if (!hasNonEmptyValue(parsed?.client_email) || !hasNonEmptyValue(parsed?.private_key)) {
     throw new Error(
-      "FATAL: GCP_SERVICE_ACCOUNT_JSON must be a service account key with client_email and private_key.",
+      `FATAL: ${envVarName} must be a service account key with client_email and private_key.`,
     );
   }
   return parsed as GcpServiceAccount;
+}
+
+/**
+ * Parses and validates the isolated external WORM checkpoint anchor credential.
+ * Enforces strict separation from the web runtime service account (`GCP_SERVICE_ACCOUNT_JSON`).
+ */
+export function parseAuditAnchorServiceAccount(
+  rawAnchorJson: string | undefined,
+  rawAppJson: string | undefined,
+): GcpServiceAccount | null {
+  const anchorSa = parseGcpServiceAccount(rawAnchorJson, "AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON");
+  if (!anchorSa) {
+    return null;
+  }
+  const appSa = parseGcpServiceAccount(rawAppJson, "GCP_SERVICE_ACCOUNT_JSON");
+  if (appSa) {
+    const sameEmail =
+      anchorSa.client_email.trim().toLowerCase() === appSa.client_email.trim().toLowerCase();
+    const sameKey = normalizePem(anchorSa.private_key) === normalizePem(appSa.private_key);
+    if (sameEmail || sameKey) {
+      throw new Error(
+        "FATAL: AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON must be a distinct service account from GCP_SERVICE_ACCOUNT_JSON (use an isolated create-only WORM writer).",
+      );
+    }
+  }
+  return anchorSa;
 }
 
 export function assertFailClosedProductionConfig(
@@ -285,6 +323,31 @@ export function assertFailClosedProductionConfig(
     );
   }
 
+  // Validate optional external WORM checkpoint anchor configuration in all runtimes
+  const hasAnchorBucket = hasNonEmptyValue(values.AUDIT_ANCHOR_GCS_BUCKET);
+  const hasAnchorSa = hasNonEmptyValue(values.AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON);
+  if (hasAnchorBucket !== hasAnchorSa) {
+    throw new Error(
+      "FATAL: AUDIT_ANCHOR_GCS_BUCKET and AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON must both be set together or both omitted.",
+    );
+  }
+  if (hasAnchorBucket && hasAnchorSa) {
+    const bucket = values.AUDIT_ANCHOR_GCS_BUCKET?.trim() ?? "";
+    if (!GCS_BUCKET_NAME_RE.test(bucket)) {
+      throw new Error("FATAL: AUDIT_ANCHOR_GCS_BUCKET must be a valid GCS bucket name.");
+    }
+    const prefix = (values.AUDIT_ANCHOR_GCS_PREFIX ?? "checkpoints")
+      .trim()
+      .replace(/^\/+|\/+$/g, "");
+    if (prefix.length > 0 && (!GCS_OBJECT_PREFIX_RE.test(prefix) || prefix.includes(".."))) {
+      throw new Error("FATAL: AUDIT_ANCHOR_GCS_PREFIX contains invalid characters.");
+    }
+    parseAuditAnchorServiceAccount(
+      values.AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON,
+      values.GCP_SERVICE_ACCOUNT_JSON,
+    );
+  }
+
   const isVercel = values.VERCEL === "1" || Boolean(values.VERCEL_ENV);
   const isLocalPentest = values.LOCAL_PENTEST_MODE === "true";
 
@@ -306,6 +369,11 @@ export function assertFailClosedProductionConfig(
     }
     if (hasNonEmptyValue(values.GCP_SERVICE_ACCOUNT_JSON)) {
       throw new Error("FATAL: GCP_SERVICE_ACCOUNT_JSON must not be set in LOCAL_PENTEST_MODE.");
+    }
+    if (hasAnchorSa) {
+      throw new Error(
+        "FATAL: AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON must not be set in LOCAL_PENTEST_MODE.",
+      );
     }
     return;
   }
@@ -456,6 +524,9 @@ export function getServerEnv(): ServerEnv {
       AUDIT_SIGNING_PRIVATE_KEY_PEM: process.env.AUDIT_SIGNING_PRIVATE_KEY_PEM,
       AUDIT_SIGNING_PUBLIC_KEY_PEM: process.env.AUDIT_SIGNING_PUBLIC_KEY_PEM,
       AUDIT_VERIFY_PUBLIC_KEYS_JSON: process.env.AUDIT_VERIFY_PUBLIC_KEYS_JSON,
+      AUDIT_ANCHOR_GCS_BUCKET: process.env.AUDIT_ANCHOR_GCS_BUCKET,
+      AUDIT_ANCHOR_GCS_PREFIX: process.env.AUDIT_ANCHOR_GCS_PREFIX,
+      AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON: process.env.AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON,
       KMS_PROVIDER: process.env.KMS_PROVIDER,
       GCP_KMS_KEY_RESOURCE: process.env.GCP_KMS_KEY_RESOURCE,
       RATE_LIMIT_BACKEND: process.env.RATE_LIMIT_BACKEND,
