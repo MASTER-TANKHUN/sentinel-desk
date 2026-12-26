@@ -6,7 +6,10 @@ import { getDomainRouteDeps, requireSessionApiActor } from "@/server/domain/rout
 // Session-only POST endpoint: PATs are forbidden and GET is never exposed so prefetch/history cannot trigger reveal
 export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   try {
-    const ctx = await requireSessionApiActor(request, { requireJsonContentType: false });
+    const ctx = await requireSessionApiActor(request, {
+      requireJsonContentType: false,
+      requireStepUp: true,
+    });
     const { id } = await context.params;
     const revealed = await revealFindingEvidence(ctx, id, getDomainRouteDeps());
     return NextResponse.json(

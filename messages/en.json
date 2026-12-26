@@ -335,6 +335,7 @@
     "noEvidence": "No restricted evidence stored for this finding.",
     "linkedRemediations": "Linked remediation tasks",
     "errorGeneric": "Could not update finding. Verify inputs or reload to sync version.",
+    "errorStepUp": "Verify your authenticator code or passkey below (valid for 5 minutes) before revealing restricted evidence.",
     "exportPartial": "Exported {count} of {total} findings. This file is not complete; use the API with a cursor for the rest."
   },
   "remediations": {

@@ -7,6 +7,9 @@ import {
 } from "@/components/domain/FindingForms";
 import { SafeMarkdownView } from "@/components/domain/SafeMarkdownView";
 import { SeverityBadge, StatusBadge } from "@/components/domain/SeverityBadge";
+import { getAuthErrorMessages } from "@/lib/auth-messages";
+import { getStepUpBoxCopy } from "@/lib/step-up-copy";
+import { getUserProfile } from "@/server/account/profile";
 import { getFinding } from "@/server/domain/findings";
 import {
   buildRscReadContext,
@@ -39,11 +42,14 @@ export default async function FindingDetailPage({
     throw err;
   }
 
-  const [t, tWs, remediationsRes] = await Promise.all([
+  const [t, tWs, remediationsRes, profile, errors] = await Promise.all([
     getTranslations({ locale, namespace: "findings" }),
     getTranslations({ locale, namespace: "workspace" }),
     listRemediations(ctx, { findingId: finding.id, limit: 50 }),
+    finding.hasRestrictedEvidence ? getUserProfile(session.uid) : Promise.resolve(null),
+    finding.hasRestrictedEvidence ? getAuthErrorMessages(locale) : Promise.resolve(null),
   ]);
+  const stepUpCopy = errors ? await getStepUpBoxCopy(locale, errors) : undefined;
 
   const statusLabels: Record<FindingStatus, string> = {
     open: tWs("status.open"),
@@ -100,6 +106,9 @@ export default async function FindingDetailPage({
       <RestrictedEvidencePanel
         findingId={finding.id}
         hasRestrictedEvidence={finding.hasRestrictedEvidence}
+        hasTotp={Boolean(profile?.hasTotp)}
+        hasPasskey={(profile?.passkeyCount ?? 0) > 0}
+        stepUpCopy={stepUpCopy}
         copy={{
           evidenceHeading: t("evidenceHeading"),
           evidenceMasked: t("evidenceMasked"),
@@ -109,6 +118,7 @@ export default async function FindingDetailPage({
           auditDigestLabel: t("auditDigestLabel"),
           noEvidence: t("noEvidence"),
           errorGeneric: t("errorGeneric"),
+          errorStepUp: t("errorStepUp"),
         }}
       />
 

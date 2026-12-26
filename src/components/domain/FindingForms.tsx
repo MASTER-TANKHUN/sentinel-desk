@@ -3,9 +3,14 @@
 import { ArrowRight, Eye, EyeOff, Lock, Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState, useTransition } from "react";
+import { type FormEvent, lazy, Suspense, useState, useTransition } from "react";
+import type { StepUpBoxCopy } from "@/components/account/StepUpBox";
 import { authRequestJson } from "@/lib/auth-client";
 import type { FindingSeverity, FindingStatus, StrideCategory } from "@/server/domain/types";
+
+const LazyStepUpBox = lazy(() =>
+  import("@/components/account/StepUpBox").then((m) => ({ default: m.StepUpBox })),
+);
 
 const MAX_RESTRICTED_EVIDENCE_UTF8_BYTES = 16_384;
 
@@ -377,10 +382,16 @@ export function FindingTransitionControl({
 export function RestrictedEvidencePanel({
   findingId,
   hasRestrictedEvidence,
+  hasTotp = true,
+  hasPasskey = true,
+  stepUpCopy,
   copy,
 }: {
   findingId: string;
   hasRestrictedEvidence: boolean;
+  hasTotp?: boolean;
+  hasPasskey?: boolean;
+  stepUpCopy?: StepUpBoxCopy;
   copy: {
     evidenceHeading: string;
     evidenceMasked: string;
@@ -390,23 +401,28 @@ export function RestrictedEvidencePanel({
     auditDigestLabel: string;
     noEvidence: string;
     errorGeneric: string;
+    errorStepUp: string;
   };
 }) {
   const [plaintext, setPlaintext] = useState<string | null>(null);
   const [auditHash, setAuditHash] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsStepUp, setNeedsStepUp] = useState(false);
 
   async function onReveal() {
     setBusy(true);
     setError(null);
+    setNeedsStepUp(false);
     try {
       const res = await authRequestJson<{ plaintext?: string; auditEntryHash?: string }>(
         "POST",
         `/api/v1/findings/${encodeURIComponent(findingId)}/evidence`,
       );
       if (!res.ok || typeof res.data.plaintext !== "string") {
-        setError(copy.errorGeneric);
+        const stale = res.data.code === "STEP_UP_REQUIRED";
+        setNeedsStepUp(stale);
+        setError(stale ? copy.errorStepUp : copy.errorGeneric);
         return;
       }
       setPlaintext(res.data.plaintext);
@@ -444,6 +460,19 @@ export function RestrictedEvidencePanel({
             <Eye className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{busy ? copy.revealing : copy.revealButton}</span>
           </button>
+          {needsStepUp && stepUpCopy ? (
+            <Suspense fallback={null}>
+              <LazyStepUpBox
+                hasTotp={hasTotp}
+                hasPasskey={hasPasskey}
+                onVerified={() => {
+                  setNeedsStepUp(false);
+                  setError(null);
+                }}
+                copy={stepUpCopy}
+              />
+            </Suspense>
+          ) : null}
         </div>
       ) : (
         <div className="space-y-3">

@@ -200,6 +200,25 @@ test.describe("Phase 3 Core Domain E2E: Assets, Findings FSM, Safe Markdown, KMS
       const initialBodyText = (await alice.page.locator("body").textContent()) ?? "";
       expect(initialBodyText).not.toContain(evidenceSecret);
 
+      // Verify stale step-up renders inline StepUpBox on Finding detail without losing context
+      await alice.page.route(
+        `**/api/v1/findings/${findingId}/evidence`,
+        async (route) => {
+          await route.fulfill({
+            status: 403,
+            contentType: "application/json",
+            body: JSON.stringify({ ok: false, code: "STEP_UP_REQUIRED" }),
+          });
+        },
+        { times: 1 },
+      );
+      await alice.page.getByRole("button", { name: "Reveal restricted evidence" }).click();
+      await expect(
+        alice.page.getByText(/Verify your authenticator code or passkey below/i).first(),
+      ).toBeVisible();
+      await expect(alice.page.getByRole("button", { name: "Verify step-up" })).toBeVisible();
+      expect((await alice.page.locator("body").textContent()) ?? "").not.toContain(evidenceSecret);
+
       // Reveal Restricted Evidence -> decrypts & returns signed audit SHA-256
       await alice.page.getByRole("button", { name: "Reveal restricted evidence" }).click();
       await expect(alice.page.getByText(evidenceSecret)).toBeVisible();
