@@ -1,0 +1,50 @@
+name: Scheduled Internal Crons (Vercel Hobby Fallback)
+
+on:
+  schedule:
+    # Outbox sweep every 15 minutes (email_outbox + audit_outbox + stranded PDPA deletions)
+    - cron: "*/15 * * * *"
+    # Hourly signed 16-shard ECDSA P-256 audit checkpoint
+    - cron: "5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trigger-crons:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check deployment secrets
+        id: check
+        env:
+          PROD_APP_URL: ${{ secrets.PROD_APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$PROD_APP_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping scheduled cron trigger: set PROD_APP_URL and CRON_SECRET repository secrets to activate."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trigger outbox-sweep
+        if: steps.check.outputs.configured == 'true'
+        env:
+          PROD_APP_URL: ${{ secrets.PROD_APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl -fsS --max-time 55 \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${PROD_APP_URL%/}/api/internal/cron/outbox-sweep" >/dev/null
+
+      - name: Trigger audit-checkpoint (hourly or manual)
+        if: steps.check.outputs.configured == 'true' && (github.event.schedule == '5 * * * *' || github.event_name == 'workflow_dispatch')
+        env:
+          PROD_APP_URL: ${{ secrets.PROD_APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl -fsS --max-time 55 \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${PROD_APP_URL%/}/api/internal/cron/audit-checkpoint" >/dev/null

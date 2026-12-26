@@ -52,15 +52,15 @@
 
 ---
 
-## 2. Skill Governance Matrix (21 Core Skills + `ui-ux-award` จาก `C:\Users\OS\.claude\skills\`)
+## 2. Skill Governance Matrix (21 Core Skills + Dedicated Landing Page Craft)
 
 - **กลุ่ม A — Workflow ความปลอดภัย, เว็บโหลดเร็ว, TDD & Quality Gates (11 Skills — ≥ 10):**
-  1. [security-audit](file:///C:/Users/OS/.claude/skills/security-audit/SKILL.md) · 2. [stride-threat-modeling](file:///C:/Users/OS/.claude/skills/stride-threat-modeling/SKILL.md) · 3. [react-best-practices](file:///C:/Users/OS/.claude/skills/react-best-practices/SKILL.md) · 4. [animation-performance](file:///C:/Users/OS/.claude/skills/animation-performance/SKILL.md) · 5. [test-driven-development](file:///C:/Users/OS/.claude/skills/test-driven-development/SKILL.md) · 6. [property-based-testing](file:///C:/Users/OS/.claude/skills/property-based-testing/SKILL.md) · 7. [webapp-testing](file:///C:/Users/OS/.claude/skills/webapp-testing/SKILL.md) · 8. [verification-before-completion](file:///C:/Users/OS/.claude/skills/verification-before-completion/SKILL.md) · 9. [systematic-debugging](file:///C:/Users/OS/.claude/skills/systematic-debugging/SKILL.md) · 10. [engineering-code-review](file:///C:/Users/OS/.claude/skills/engineering-code-review/SKILL.md) · 11. [spec-to-code-compliance](file:///C:/Users/OS/.claude/skills/spec-to-code-compliance/SKILL.md)
+  1. `security-audit` · 2. `stride-threat-modeling` · 3. `react-best-practices` · 4. `animation-performance` · 5. `test-driven-development` · 6. `property-based-testing` · 7. `webapp-testing` · 8. `verification-before-completion` · 9. `systematic-debugging` · 10. `engineering-code-review` · 11. `spec-to-code-compliance`
 - **กลุ่ม B — UI Craft & Anti-AI-Slop (6 Skills — ≤ 6 + แยก `ui-ux-award` เฉพาะ Landing Page):**
-  - ★ [ui-ux-award](file:///C:/Users/OS/.claude/skills/ui-ux-award/SKILL.md) *(Dedicated Module 12 Landing Page — ไม่นับในโควต้า 6)*
-  - 12. [anti-ai-slop-ui](file:///C:/Users/OS/.claude/skills/anti-ai-slop-ui/SKILL.md) · 13. [taste-skill](file:///C:/Users/OS/.claude/skills/taste-skill/SKILL.md) · 14. [impeccable](file:///C:/Users/OS/.claude/skills/impeccable/SKILL.md) · 15. [refactoring-ui](file:///C:/Users/OS/.claude/skills/refactoring-ui/SKILL.md) · 16. [emil-design-eng](file:///C:/Users/OS/.claude/skills/emil-design-eng/SKILL.md) · 17. [break-ui](file:///C:/Users/OS/.claude/skills/break-ui/SKILL.md)
+  - ★ `ui-ux-award` *(Dedicated Module 12 Landing Page — ไม่นับในโควต้า 6)*
+  - 12. `anti-ai-slop-ui` · 13. `taste-skill` · 14. `impeccable` · 15. `refactoring-ui` · 16. `emil-design-eng` · 17. `break-ui`
 - **กลุ่ม C — การวางแผน, Adversarial Review & ภาษาคนไม่ AI Slop (4 Skills):**
-  18. [blueprint](file:///C:/Users/OS/.claude/skills/blueprint/SKILL.md) *(ผสาน [writing-plans](file:///C:/Users/OS/.claude/skills/writing-plans/SKILL.md))* · 19. [doubt-driven-development](file:///C:/Users/OS/.claude/skills/doubt-driven-development/SKILL.md) · 20. [strategy-red-team](file:///C:/Users/OS/.claude/skills/strategy-red-team/SKILL.md) · 21. [thai-humanizer](file:///C:/Users/OS/.claude/skills/thai-humanizer/SKILL.md) *(คู่กับ [anti-slop-writing](file:///C:/Users/OS/.claude/skills/anti-slop-writing/SKILL.md))*
+  18. `blueprint` *(ผสาน `writing-plans`)* · 19. `doubt-driven-development` · 20. `strategy-red-team` · 21. `thai-humanizer` *(คู่กับ `anti-slop-writing`)*
 
 ---
 

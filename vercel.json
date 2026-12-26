@@ -2,11 +2,11 @@
   "crons": [
     {
       "path": "/api/internal/cron/outbox-sweep",
-      "schedule": "*/5 * * * *"
+      "schedule": "0 0 * * *"
     },
     {
       "path": "/api/internal/cron/audit-checkpoint",
-      "schedule": "0 * * * *"
+      "schedule": "30 0 * * *"
     }
   ]
 }

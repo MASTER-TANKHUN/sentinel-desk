@@ -1,7 +1,7 @@
 # SentinelDesk — Project Progress & Cold-Start Handoff
 
-> **Last Updated:** 2026-12-25
-> **Current Milestone:** **ALL 6 PHASES (12/12 MODULES + M1–M17 + 3-HEADED XHIGH RED-TEAM REMEDIATION) COMPLETE ON `feat/phase6-resilience-redteam-ops` — READY FOR FINAL MERGE TO `main` & CLOUD DEPLOYMENT (`65/65` UNIT FILES `387/387` TESTS, `3/3` FIRESTORE RULES, `3/3` REAL EMULATOR, `181.97 KB <= 190 KB` BUNDLE, `15/15` PLAYWRIGHT E2E + `outbox:sweep` CLI SMOKE)**
+> **Last Updated:** 2026-12-26
+> **Current Milestone:** **ALL 6 PHASES + POST-AUDIT DUAL-HUNTER HARDENING MERGED ON `main` (`72/72` UNIT FILES `430/430` TESTS, `0` PROD AUDIT ADVISORIES, `3/3` FIRESTORE RULES, `3/3` REAL EMULATOR, `182.59 KB <= 190 KB` BUNDLE, `15/15` PLAYWRIGHT E2E)**
 > **Plan Mutations Recorded:** **M1–M3** (Doubt Gate 1), **M4–M6** (Doubt Gate 2), **M7–M10** (Opus 5.5 + Extra rev 2, Locked Decisions **D1–D7**), **M11** (Phase 4 Ultra-Hardened Super-Admin & Audit Console + Phases 3 & 6 Anti-Outage Resilience), **M12** (Phase 3 Core Domain & Doubt Gate Hardening), **M13** (Phase 3.5 Relentless Breaker Remediation — 13/13 Bugs Fixed), **M14** (Opus 5.6 Principal AppSec Audit + Findings #11–#17 + Locked Decisions **D8–D14** + Doubt Gate #1 & #2 11 Verified Fixes), **M15** (Phase 4 Modules 8, 9 & 11 + Dual Doubt Gate `DG4-01`–`DG4-16` 16 Verified Fixes), **M16** (Phase 5 Modules 10 & 12 Public SEO + Crisp Monochrome Tech + `Anuphan` + Dual Doubt Gate `DG5-01`–`DG5-16` 16 Verified Fixes), **M17** (Phase 6 Health/Resilience, Local Pentest Seeder, Red-Team E2E & 3-Headed XHigh Red-Team Remediation `RT1-01`..`RT3-12`).
 > **Next Steps (Release Readiness):**
 > 1. Review & merge `feat/phase6-resilience-redteam-ops` → `main` upon Master T's approval.
@@ -25,7 +25,7 @@
 - **Reference Security Baseline:** [MASTER-TANKHUN/SecureAuth](https://github.com/MASTER-TANKHUN/SecureAuth).
 
 ## 2. Hard Rules & Agreed Testing Ladder (Never Violate)
-1. **Workspace Doc Rule:** Keep all plan, progress, and audit docs inside `c:\Users\OS\Downloads\firebase_CRUD_BestPractice\`.
+1. **Workspace Doc Rule:** Keep all plan, progress, and audit docs inside the repository root and `docs/`.
 2. **Creator Privacy Hard Rule (Global Constraint #9):** Use ONLY **`Master T`** and **`https://github.com/MASTER-TANKHUN`** everywhere; zero real legal name/PII.
 3. **Zero Client Firebase Exposure (Global Constraint #1):** Never import `firebase` / `firebase/*` / `@firebase/*` outside `tests/rules/**`, and never define `NEXT_PUBLIC_FIREBASE_*`. `firestore.rules` & `storage.rules` stay 100% deny-all.
 4. **TDD & Verification Iron Law:** Always `RED → Verify RED → Minimal GREEN → Verify GREEN`; run fresh commands to Exit 0 before claiming pass; never weaken security assertions or Stryker `break: 80`.
