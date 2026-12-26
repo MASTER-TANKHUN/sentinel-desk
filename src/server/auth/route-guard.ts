@@ -130,7 +130,8 @@ export async function resolveEnrollmentActor(
       accessToken: accessCookie,
       currentUaHash: uaHash,
     });
-    assertStepUpFresh(session);
+    // Device enrollment (adding a new passkey/TOTP) permits backup-code login's 5m recovery window ("mfa_enroll")
+    assertStepUpFresh(session, Date.now(), "mfa_enroll");
     return {
       uid: session.uid,
       email: session.email,

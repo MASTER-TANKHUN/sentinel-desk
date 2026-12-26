@@ -377,6 +377,7 @@ export async function verifyStepUpReauth(
         });
         tx.update(sessionRef, {
           stepUpAt: nowIso,
+          stepUpScope: "full",
           lastSeenAt: nowIso,
         });
         const auditOutboxId = enqueueAuditOutboxInTransaction(
@@ -580,7 +581,11 @@ export async function verifyStepUpReauth(
 
       tx.update(passkeyRef, { counter: newCounter, lastUsedAt: commitNowIso });
       tx.update(userRef, { mfaFailedCount: 0, mfaLockedUntil: null, updatedAt: commitNowIso });
-      tx.update(sessionRef, { stepUpAt: commitNowIso, lastSeenAt: commitNowIso });
+      tx.update(sessionRef, {
+        stepUpAt: commitNowIso,
+        stepUpScope: "full",
+        lastSeenAt: commitNowIso,
+      });
       const auditOutboxId = enqueueAuditOutboxInTransaction(
         tx,
         deps.db,

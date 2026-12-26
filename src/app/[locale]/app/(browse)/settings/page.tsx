@@ -9,7 +9,7 @@ import {
   listPersonalAuditEvents,
   listUserPasskeys,
 } from "@/server/account/settings";
-import { STEP_UP_WINDOW_MS } from "@/server/auth/session";
+import { isStepUpFresh } from "@/server/auth/session";
 import { requireWorkspacePage } from "@/server/domain/page-session";
 
 export default async function SettingsPage({ params }: { params: Promise<{ locale: string }> }) {
@@ -32,8 +32,7 @@ export default async function SettingsPage({ params }: { params: Promise<{ local
     notFound();
   }
   const stepUpCopy = await getStepUpBoxCopy(locale, errors);
-  const stepUpMs = Date.parse(session.stepUpAt);
-  const stepUpFresh = Number.isFinite(stepUpMs) && Date.now() - stepUpMs <= STEP_UP_WINDOW_MS;
+  const stepUpFresh = isStepUpFresh(session);
 
   return (
     <div className="space-y-6">

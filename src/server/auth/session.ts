@@ -36,6 +36,7 @@ export const ADMIN_LAST_SEEN_THROTTLE_MS = 3 * 60_000;
 export const MAX_FIRESTORE_BATCH_WRITES = 400;
 
 export type MfaMethod = "totp" | "passkey" | "backup";
+export type StepUpScope = "full" | "mfa_enroll";
 export type UserStatus = "active" | "suspended" | "deleting";
 export type SessionRevokeReason =
   | "logout"
@@ -96,6 +97,8 @@ export interface SessionDocument {
   mfaVerified: boolean;
   mfaMethod: MfaMethod;
   stepUpAt: string;
+  /** Backup-code sign-ins start with "mfa_enroll" (new device setup only); real TOTP/passkey step-up upgrades to "full". */
+  stepUpScope?: StepUpScope;
   userAgentSummary: string;
   createdAt: string;
   lastSeenAt: string;
@@ -139,6 +142,7 @@ export interface VerifiedSession {
   sessionVersion: number;
   mfaMethod: MfaMethod;
   stepUpAt: string;
+  stepUpScope?: StepUpScope;
   uaHash: string;
 }
 
@@ -162,6 +166,7 @@ export interface CreateSessionInput {
   mfaMethod: MfaMethod;
   familyId?: string;
   stepUpAt?: string;
+  stepUpScope?: StepUpScope;
 }
 
 export interface IssuedSessionTokens {
@@ -204,6 +209,16 @@ export function prepareSessionSecrets(
   };
 }
 
+export function resolveSessionStepUpScope(session: {
+  mfaMethod?: MfaMethod;
+  stepUpScope?: StepUpScope;
+}): StepUpScope {
+  if (session.stepUpScope === "full" || session.stepUpScope === "mfa_enroll") {
+    return session.stepUpScope;
+  }
+  return session.mfaMethod === "backup" ? "mfa_enroll" : "full";
+}
+
 export function writeSessionInTx(
   tx: Transaction,
   db: Firestore,
@@ -228,6 +243,7 @@ export function writeSessionInTx(
     mfaVerified: true,
     mfaMethod: input.mfaMethod,
     stepUpAt: input.stepUpAt ?? nowIso,
+    stepUpScope: resolveSessionStepUpScope(input),
     userAgentSummary: input.userAgentSummary,
     createdAt: nowIso,
     lastSeenAt: nowIso,
@@ -333,6 +349,7 @@ export async function createSessionRecord(
     mfaVerified: true,
     mfaMethod: input.mfaMethod,
     stepUpAt: input.stepUpAt ?? nowIso,
+    stepUpScope: resolveSessionStepUpScope(input),
     userAgentSummary: input.userAgentSummary,
     createdAt: nowIso,
     lastSeenAt: nowIso,
@@ -487,6 +504,7 @@ export async function requireSessionCore(
     sessionVersion: user.sessionVersion,
     mfaMethod: session.mfaMethod,
     stepUpAt: session.stepUpAt,
+    stepUpScope: resolveSessionStepUpScope(session),
     uaHash: session.uaHash,
   };
 }
@@ -502,9 +520,27 @@ export async function requireAdminSessionCore(
   return session;
 }
 
-export function assertStepUpFresh(session: VerifiedSession, nowMs = Date.now()): void {
+export function isStepUpFresh(
+  session: Pick<VerifiedSession, "stepUpAt" | "mfaMethod" | "stepUpScope">,
+  nowMs = Date.now(),
+  requiredScope: StepUpScope = "full",
+): boolean {
   const stepUpMs = Date.parse(session.stepUpAt);
   if (!Number.isFinite(stepUpMs) || nowMs - stepUpMs > STEP_UP_WINDOW_MS) {
+    return false;
+  }
+  if (requiredScope === "full" && resolveSessionStepUpScope(session) !== "full") {
+    return false;
+  }
+  return true;
+}
+
+export function assertStepUpFresh(
+  session: VerifiedSession,
+  nowMs = Date.now(),
+  requiredScope: StepUpScope = "full",
+): void {
+  if (!isStepUpFresh(session, nowMs, requiredScope)) {
     throw new AuthError("STEP_UP_REQUIRED", 403);
   }
 }

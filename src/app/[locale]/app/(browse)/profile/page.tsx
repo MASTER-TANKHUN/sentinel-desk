@@ -4,7 +4,7 @@ import { ProfilePanel } from "@/components/account/ProfilePanel";
 import { getAuthErrorMessages } from "@/lib/auth-messages";
 import { getStepUpBoxCopy } from "@/lib/step-up-copy";
 import { getUserProfile } from "@/server/account/profile";
-import { STEP_UP_WINDOW_MS } from "@/server/auth/session";
+import { isStepUpFresh } from "@/server/auth/session";
 import { requireWorkspacePage } from "@/server/domain/page-session";
 
 export default async function ProfilePage({ params }: { params: Promise<{ locale: string }> }) {
@@ -24,8 +24,7 @@ export default async function ProfilePage({ params }: { params: Promise<{ locale
     notFound();
   }
   const stepUpCopy = await getStepUpBoxCopy(locale, errors);
-  const stepUpMs = Date.parse(session.stepUpAt);
-  const stepUpFresh = Number.isFinite(stepUpMs) && Date.now() - stepUpMs <= STEP_UP_WINDOW_MS;
+  const stepUpFresh = isStepUpFresh(session);
 
   return (
     <div className="space-y-6">

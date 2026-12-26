@@ -5,7 +5,7 @@ import { getStepUpBoxCopy } from "@/lib/step-up-copy";
 import { getUserProfile } from "@/server/account/profile";
 import { listAdminUsers } from "@/server/admin/console";
 import { resolveAdminPageSession } from "@/server/admin/guard";
-import { STEP_UP_WINDOW_MS } from "@/server/auth/session";
+import { isStepUpFresh } from "@/server/auth/session";
 
 export default async function AdminUsersPage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale: rawLocale } = await params;
@@ -24,8 +24,7 @@ export default async function AdminUsersPage({ params }: { params: Promise<{ loc
     getAuthErrorMessages(locale),
   ]);
   const stepUpCopy = await getStepUpBoxCopy(locale, errors);
-  const stepUpMs = Date.parse(session.stepUpAt);
-  const stepUpFresh = Number.isFinite(stepUpMs) && Date.now() - stepUpMs <= STEP_UP_WINDOW_MS;
+  const stepUpFresh = isStepUpFresh(session);
 
   return (
     <div className="space-y-6">
