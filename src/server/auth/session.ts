@@ -74,6 +74,8 @@ export interface UserDocument {
   activeResetTokenHash?: string | null;
   activeChangeEmailTokenHash?: string | null;
   activeMfaDisableTokenHash?: string | null;
+  /** Blocks chaining a new email change to an unrelated address during an active 72h revert window (SEC-02). */
+  emailChangeCooldownUntil?: string | null;
   createdAt: string;
   updatedAt: string;
 }

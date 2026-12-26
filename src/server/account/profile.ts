@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import { enqueueAuditOutboxInTransaction } from "@/server/audit/log";
+import { issueDeviceToken } from "@/server/auth/device";
 import {
   generateOpaqueToken,
   hashTokenSha256,
@@ -8,6 +9,7 @@ import {
   normalizeEmail,
   type RequestMeta,
 } from "@/server/auth/helpers";
+import { computeSourceThrottleKey } from "@/server/auth/login";
 import {
   AuthError,
   assertStepUpFresh,
@@ -237,8 +239,13 @@ export type RequestEmailChangeResult =
   | { ok: true; code: "CHECK_YOUR_EMAIL"; outboxId: string | null }
   | {
       ok: false;
-      status: 400 | 401 | 403 | 429;
-      code: "VALIDATION_ERROR" | "INVALID_CREDENTIALS" | "STEP_UP_REQUIRED" | "RATE_LIMITED";
+      status: 400 | 401 | 403 | 409 | 429;
+      code:
+        | "VALIDATION_ERROR"
+        | "INVALID_CREDENTIALS"
+        | "STEP_UP_REQUIRED"
+        | "EMAIL_CHANGE_COOLDOWN"
+        | "RATE_LIMITED";
       retryAfterSeconds?: number;
     };
 
@@ -332,16 +339,28 @@ export async function requestEmailChange(
     const txOut = await deps.db.runTransaction(async (tx) => {
       const [uSnap, newIdxSnap] = await Promise.all([tx.get(userRef), tx.get(newIndexRef)]);
       if (!uSnap.exists) {
-        return { issued: false as const, outboxId: null, auditOutboxId: null };
+        return {
+          issued: false as const,
+          cooldown: false as const,
+          outboxId: null,
+          auditOutboxId: null,
+        };
       }
       const u = uSnap.data() as UserDocument;
       if (u.status !== "active" || u.sessionVersion !== session.sessionVersion) {
-        return { issued: false as const, outboxId: null, auditOutboxId: null };
+        return {
+          issued: false as const,
+          cooldown: false as const,
+          outboxId: null,
+          auditOutboxId: null,
+        };
       }
 
+      let isOwnReservation = false;
       let targetAvailable = canAttemptIssue && preparedMail !== null;
-      if (targetAvailable && newIdxSnap.exists) {
+      if (newIdxSnap.exists) {
         const idx = newIdxSnap.data() as {
+          uid?: string;
           status?: string;
           pendingExpiresAt?: string;
           reservedUntil?: string;
@@ -356,9 +375,36 @@ export async function requestEmailChange(
           idx.status === "pending" && Number.isFinite(pendingExpMs) && pendingExpMs <= txNowMs;
         const canIgnoreExpiredReservation =
           idx.status === "reserved" && Number.isFinite(reservedExpMs) && reservedExpMs <= txNowMs;
-        if (!canIgnorePending && !canIgnoreExpiredReservation) {
+        // BUG-02: Allow the account owner to reclaim their own reserved previous email (B -> A) within 72h
+        isOwnReservation = idx.status === "reserved" && idx.uid === u.uid;
+        if (
+          targetAvailable &&
+          !canIgnorePending &&
+          !canIgnoreExpiredReservation &&
+          !isOwnReservation
+        ) {
           targetAvailable = false;
         }
+      }
+
+      // SEC-02: Prevent chaining a second email change to an unrelated third address during active 72h revert window
+      // (Zero enumeration: depends strictly on caller's own cooldown & own reserved address, never on target existence.)
+      const cooldownMs = u.emailChangeCooldownUntil
+        ? Date.parse(u.emailChangeCooldownUntil)
+        : Number.NaN;
+      if (
+        Number.isFinite(cooldownMs) &&
+        cooldownMs > txNowMs &&
+        !isOwnReservation &&
+        newEmail !== oldEmail
+      ) {
+        return {
+          issued: false as const,
+          cooldown: true as const,
+          retryAfterSeconds: Math.max(1, Math.ceil((cooldownMs - txNowMs) / 1000)),
+          outboxId: null,
+          auditOutboxId: null,
+        };
       }
 
       // DG4-02: Always invalidate any prior pending change_email token AND emit identical audit event
@@ -411,8 +457,22 @@ export async function requestEmailChange(
         },
         txNowMs,
       );
-      return { issued: targetAvailable, outboxId, auditOutboxId };
+      return {
+        issued: targetAvailable,
+        cooldown: false as const,
+        outboxId,
+        auditOutboxId,
+      };
     });
+
+    if (txOut.cooldown) {
+      return {
+        ok: false,
+        status: 409,
+        code: "EMAIL_CHANGE_COOLDOWN",
+        retryAfterSeconds: txOut.retryAfterSeconds,
+      };
+    }
 
     await drainOrScheduleAuditOutbox(txOut.auditOutboxId, deps);
     if (!txOut.issued) {
@@ -510,6 +570,7 @@ export async function confirmEmailChange(
       uid: u.uid,
       oldEmail: u.email,
       newEmail: tData.newEmail,
+      newEmailHash: tData.newEmailHash,
       displayName: u.displayName,
       locale: u.locale ?? ("en" as const),
       passwordHash: u.passwordHash,
@@ -540,9 +601,19 @@ export async function confirmEmailChange(
     };
   }
 
-  const rawRevertToken = generateOpaqueToken(32);
-  const revertTokenHash = hashTokenSha256(rawRevertToken);
-  const revertUrl = `${deps.appBaseUrl}/${reserved.locale}/auth/revert-email-change#token=${encodeURIComponent(rawRevertToken)}`;
+  // BUG-02 + SEC-02: Detect whether the owner is reclaiming their own previously reserved email (B -> A).
+  // Reclaiming own reservation unlinks B cleanly without minting a backdoor revert link for B.
+  const preNewIdxSnap = await deps.db.collection("email_index").doc(reserved.newEmailHash).get();
+  const isPreOwnReservation =
+    preNewIdxSnap.exists &&
+    (preNewIdxSnap.data() as { uid?: string; status?: string }).status === "reserved" &&
+    (preNewIdxSnap.data() as { uid?: string; status?: string }).uid === reserved.uid;
+
+  const rawRevertToken = isPreOwnReservation ? null : generateOpaqueToken(32);
+  const revertTokenHash = rawRevertToken ? hashTokenSha256(rawRevertToken) : null;
+  const revertUrl = rawRevertToken
+    ? `${deps.appBaseUrl}/${reserved.locale}/auth/revert-email-change#token=${encodeURIComponent(rawRevertToken)}`
+    : undefined;
 
   // Pre-encrypt security alerts outside transaction (OPUS-20); ONLY old mailbox receives the 72h revert link
   const [alertOld, alertNew] = await Promise.all([
@@ -550,7 +621,9 @@ export async function confirmEmailChange(
       toEmail: reserved.oldEmail,
       template: "email_changed_alert",
       locale: reserved.locale,
-      payload: { displayName: reserved.displayName, revertUrl },
+      payload: revertUrl
+        ? { displayName: reserved.displayName, revertUrl }
+        : { displayName: reserved.displayName },
     }),
     prepareEncryptedEmail(deps.kms, {
       toEmail: reserved.newEmail,
@@ -600,14 +673,17 @@ export async function confirmEmailChange(
       return null;
     }
 
-    // Re-verify target email_index is still free (or expired non-suspended pending / expired reservation)
+    // Re-verify target email_index is free, expired pending, expired reservation, or caller's own reservation
     let reclaimOldPendingUserRef: FirebaseFirestore.DocumentReference | null = null;
+    let isOwnReservation = false;
+    let ownReservedRevertTokenHash: string | null = null;
     if (newIdxSnap.exists) {
       const idx = newIdxSnap.data() as {
         uid?: string;
         status?: string;
         pendingExpiresAt?: string;
         reservedUntil?: string;
+        revertTokenHash?: string | null;
       };
       const pendingExpMs = idx.pendingExpiresAt
         ? Date.parse(idx.pendingExpiresAt)
@@ -619,8 +695,12 @@ export async function confirmEmailChange(
         idx.status === "pending" && Number.isFinite(pendingExpMs) && pendingExpMs <= commitMs;
       const isExpiredReservation =
         idx.status === "reserved" && Number.isFinite(reservedExpMs) && reservedExpMs <= commitMs;
-      if (!isExpiredPending && !isExpiredReservation) {
+      isOwnReservation = idx.status === "reserved" && idx.uid === user.uid;
+      if (!isExpiredPending && !isExpiredReservation && !isOwnReservation) {
         return null;
+      }
+      if (isOwnReservation && typeof idx.revertTokenHash === "string" && idx.revertTokenHash) {
+        ownReservedRevertTokenHash = idx.revertTokenHash;
       }
       if (isExpiredPending && idx.uid) {
         const pendingRef = deps.db.collection("users").doc(idx.uid);
@@ -635,16 +715,33 @@ export async function confirmEmailChange(
       }
     }
 
-    // DG4-01: Read any active reset/MFA-disable tokens issued to old mailbox before writing
+    // Ensure pre-tx alert preparation (revertUrl vs plain alert) matches transactional state
+    if (isOwnReservation !== isPreOwnReservation) {
+      return null;
+    }
+
+    // SEC-02: Enforce 72h cooldown atomically inside tx against concurrent/chained email changes
+    const cooldownMs = user.emailChangeCooldownUntil
+      ? Date.parse(user.emailChangeCooldownUntil)
+      : Number.NaN;
+    if (Number.isFinite(cooldownMs) && cooldownMs > commitMs && !isOwnReservation) {
+      return null;
+    }
+
+    // DG4-01: Read any active reset/MFA-disable/own-revert tokens before writing
     const staleResetRef = user.activeResetTokenHash
       ? deps.db.collection("auth_tokens").doc(user.activeResetTokenHash)
       : null;
     const staleMfaDisableRef = user.activeMfaDisableTokenHash
       ? deps.db.collection("auth_tokens").doc(user.activeMfaDisableTokenHash)
       : null;
-    const [staleResetSnap, staleMfaSnap] = await Promise.all([
+    const ownRevertRef = ownReservedRevertTokenHash
+      ? deps.db.collection("auth_tokens").doc(ownReservedRevertTokenHash)
+      : null;
+    const [staleResetSnap, staleMfaSnap, ownRevertSnap] = await Promise.all([
       staleResetRef ? tx.get(staleResetRef) : Promise.resolve(null),
       staleMfaDisableRef ? tx.get(staleMfaDisableRef) : Promise.resolve(null),
+      ownRevertRef ? tx.get(ownRevertRef) : Promise.resolve(null),
     ]);
 
     const nextSessionVersion = (user.sessionVersion ?? 1) + 1;
@@ -661,6 +758,12 @@ export async function confirmEmailChange(
         tx.update(staleMfaDisableRef, { invalidatedAt: commitIso });
       }
     }
+    if (ownRevertRef && ownRevertSnap?.exists) {
+      const d = ownRevertSnap.data() as { usedAt?: string | null; invalidatedAt?: string | null };
+      if (d.usedAt === null && d.invalidatedAt === null) {
+        tx.update(ownRevertRef, { invalidatedAt: commitIso });
+      }
+    }
 
     if (reclaimOldPendingUserRef) {
       tx.update(reclaimOldPendingUserRef, { status: "deleting", updatedAt: commitIso });
@@ -674,40 +777,49 @@ export async function confirmEmailChange(
       revertTokenHash: null,
       updatedAt: commitIso,
     });
-    // Reserve the previous owner's email for 72h so nobody can register over it during the revert window
     if (
       oldIdxSnap.exists &&
       (oldIdxSnap.data() as { uid?: string }).uid === user.uid &&
       tData.oldEmailHash !== tData.newEmailHash
     ) {
-      tx.set(oldIndexRef, {
+      if (isOwnReservation) {
+        // Reclaiming own reserved address (B -> A): cleanly delete B without issuing a revert bomb to B
+        tx.delete(oldIndexRef);
+      } else if (revertTokenHash) {
+        // Normal email change (A -> B): reserve A for 72h so nobody can register over it during revert window
+        tx.set(oldIndexRef, {
+          uid: user.uid,
+          status: "reserved",
+          reservedUntil: revertExpiresAt,
+          revertTokenHash,
+          sessionVersion: nextSessionVersion,
+          pendingExpiresAt: null,
+          updatedAt: commitIso,
+        });
+      }
+    }
+    if (!isOwnReservation && revertTokenHash) {
+      tx.create(deps.db.collection("auth_tokens").doc(revertTokenHash), {
         uid: user.uid,
-        status: "reserved",
-        reservedUntil: revertExpiresAt,
-        revertTokenHash,
-        sessionVersion: nextSessionVersion,
-        pendingExpiresAt: null,
-        updatedAt: commitIso,
+        purpose: "revert_email_change",
+        oldEmail: reserved.oldEmail,
+        oldEmailHash: tData.oldEmailHash,
+        newEmail: tData.newEmail,
+        newEmailHash: tData.newEmailHash,
+        createdAtSessionVersion: nextSessionVersion,
+        attempts: 0,
+        expiresAt: revertExpiresAt,
+        ttlAt: ttlAtFromMs(revertExpMs),
+        usedAt: null,
+        invalidatedAt: null,
+        createdAt: commitIso,
       });
     }
-    tx.create(deps.db.collection("auth_tokens").doc(revertTokenHash), {
-      uid: user.uid,
-      purpose: "revert_email_change",
-      oldEmail: reserved.oldEmail,
-      oldEmailHash: tData.oldEmailHash,
-      newEmail: tData.newEmail,
-      newEmailHash: tData.newEmailHash,
-      attempts: 0,
-      expiresAt: revertExpiresAt,
-      ttlAt: ttlAtFromMs(revertExpMs),
-      usedAt: null,
-      invalidatedAt: null,
-      createdAt: commitIso,
-    });
     tx.update(userRef, {
       email: tData.newEmail,
       emailVerified: true,
       sessionVersion: nextSessionVersion,
+      emailChangeCooldownUntil: isOwnReservation ? null : revertExpiresAt,
       activeChangeEmailTokenHash: null,
       activeResetTokenHash: null,
       activeMfaDisableTokenHash: null,
@@ -732,7 +844,12 @@ export async function confirmEmailChange(
       },
       commitMs,
     );
-    return { uid: user.uid, alertOutboxIds: [outboxOld, outboxNew], auditOutboxId };
+    return {
+      uid: user.uid,
+      alertOutboxIds: [outboxOld, outboxNew],
+      auditOutboxId,
+      issuedRevertToken: !isOwnReservation && rawRevertToken !== null,
+    };
   });
 
   if (!txResult) {
@@ -750,7 +867,9 @@ export async function confirmEmailChange(
     getSecurityLogger().warn({ err, uid: txResult.uid }, "post_email_change_session_sweep_failed");
   }
 
-  deps.onTokenIssued?.("revert_email_change", rawRevertToken);
+  if (txResult.issuedRevertToken && rawRevertToken) {
+    deps.onTokenIssued?.("revert_email_change", rawRevertToken);
+  }
   await drainOrScheduleAuditOutbox(txResult.auditOutboxId, deps);
   return { ok: true, uid: txResult.uid, alertOutboxIds: txResult.alertOutboxIds };
 }
@@ -762,14 +881,22 @@ interface RevertEmailChangeTokenDoc {
   oldEmailHash: string;
   newEmail: string;
   newEmailHash: string;
+  createdAtSessionVersion?: number;
   attempts: number;
   expiresAt: string;
   usedAt: string | null;
   invalidatedAt: string | null;
+  createdAt?: string;
 }
 
 export type RevertEmailChangeResult =
-  | { ok: true; uid: string; alertOutboxId: string }
+  | {
+      ok: true;
+      uid: string;
+      alertOutboxId: string;
+      alertOutboxIds: string[];
+      deviceToken: string;
+    }
   | {
       ok: false;
       status: 400 | 429;
@@ -894,15 +1021,33 @@ export async function revertEmailChange(
   const newPasswordHash = await hashPassword(input.newPassword);
   const nextPasswordHistory = [newPasswordHash, ...historyToCheck].slice(0, PASSWORD_HISTORY_LIMIT);
 
-  const preparedAlert = await prepareEncryptedEmail(deps.kms, {
-    toEmail: reservedToken.oldEmail,
-    template: "password_changed_alert",
-    locale: reservedUser.locale ?? "en",
-    payload: { displayName: reservedUser.displayName },
-  });
+  const normalizedRestoredEmail = normalizeEmail(reservedToken.oldEmail);
+  const normalizedReplacedEmail = normalizeEmail(reservedUser.email);
+  const [preparedAlertRestored, preparedAlertReplaced] = await Promise.all([
+    prepareEncryptedEmail(deps.kms, {
+      toEmail: reservedToken.oldEmail,
+      template: "password_changed_alert",
+      locale: reservedUser.locale ?? "en",
+      payload: { displayName: reservedUser.displayName },
+    }),
+    normalizedReplacedEmail !== normalizedRestoredEmail
+      ? prepareEncryptedEmail(deps.kms, {
+          toEmail: reservedUser.email,
+          template: "email_changed_alert",
+          locale: reservedUser.locale ?? "en",
+          payload: { displayName: reservedUser.displayName },
+        })
+      : Promise.resolve(null),
+  ]);
 
   const commitMs = deps.now();
   const commitIso = new Date(commitMs).toISOString();
+  const throttleKeyHash = computeSourceThrottleKey(
+    normalizedRestoredEmail,
+    reqMeta.ip64,
+    deps.ipHmacSecretHex,
+  );
+  const throttleRef = deps.db.collection("login_throttle").doc(throttleKeyHash);
 
   const txOut = await deps.db.runTransaction(async (tx) => {
     const [tSnap, uSnap] = await Promise.all([tx.get(tokenRef), tx.get(userRef)]);
@@ -921,24 +1066,77 @@ export async function revertEmailChange(
     }
 
     const freshUser = uSnap.data() as UserDocument;
-    if (freshUser.status !== "active" || freshUser.passwordHash !== reservedUser.passwordHash) {
+    if (
+      freshUser.status !== "active" ||
+      freshUser.passwordHash !== reservedUser.passwordHash ||
+      normalizeEmail(freshUser.email) !== normalizedReplacedEmail
+    ) {
       return null;
     }
 
     const currentEmailHash = hmacEmail(normalizeEmail(freshUser.email), deps.emailHmacSecretHex);
     const currentIndexRef = deps.db.collection("email_index").doc(currentEmailHash);
     const oldIndexRef = deps.db.collection("email_index").doc(tData.oldEmailHash);
-    const [currentIdxSnap, oldIdxSnap, activePendingTokens] = await Promise.all([
+    const [
+      currentIdxSnap,
+      oldIdxSnap,
+      activePendingTokens,
+      allRevertTokensSnap,
+      allUserIndicesSnap,
+    ] = await Promise.all([
       currentEmailHash === tData.oldEmailHash ? Promise.resolve(null) : tx.get(currentIndexRef),
       tx.get(oldIndexRef),
       readActiveAuthTokensInTx(tx, deps.db, freshUser),
+      tx.get(
+        deps.db
+          .collection("auth_tokens")
+          .where("uid", "==", freshUser.uid)
+          .where("purpose", "==", "revert_email_change"),
+      ),
+      tx.get(deps.db.collection("email_index").where("uid", "==", freshUser.uid)),
     ]);
 
-    // Old email index must still be reserved for (or owned by) this user — never overwrite another user
-    if (oldIdxSnap.exists) {
-      const oldIdx = oldIdxSnap.data() as { uid?: string; status?: string };
-      if (oldIdx.uid !== freshUser.uid) {
-        return null;
+    // SEC-02 / BUG-01: Old email index MUST still exist and belong to this user (never revive deleted/released indices)
+    if (!oldIdxSnap.exists) {
+      return null;
+    }
+    const oldIdx = oldIdxSnap.data() as { uid?: string; status?: string };
+    if (oldIdx.uid !== freshUser.uid) {
+      return null;
+    }
+
+    // SEC-02 / BUG-01: Monotonically invalidate any newer/same-generation revert tokens (R1 kills R2/R3,
+    // while executing R2 first CANNOT kill Victim's earlier R1!)
+    const invalidatedRevertHashes = new Set<string>();
+    let hasSurvivingEarlierRevert = false;
+    const thisCreatedMs = tData.createdAt ? Date.parse(tData.createdAt) : Number.NaN;
+    for (const doc of allRevertTokensSnap.docs) {
+      if (doc.id === tokenHash) continue;
+      const other = doc.data() as RevertEmailChangeTokenDoc;
+      const isNewerOrSame =
+        typeof tData.createdAtSessionVersion === "number" &&
+        typeof other.createdAtSessionVersion === "number"
+          ? other.createdAtSessionVersion >= tData.createdAtSessionVersion
+          : Number.isFinite(thisCreatedMs) &&
+              other.createdAt !== undefined &&
+              Number.isFinite(Date.parse(other.createdAt))
+            ? Date.parse(other.createdAt) >= thisCreatedMs
+            : true;
+      if (isNewerOrSame) {
+        invalidatedRevertHashes.add(doc.id);
+        if (other.usedAt === null && other.invalidatedAt === null) {
+          tx.update(doc.ref, { invalidatedAt: commitIso });
+        }
+      } else {
+        const otherExpMs = Date.parse(other.expiresAt);
+        if (
+          other.usedAt === null &&
+          other.invalidatedAt === null &&
+          Number.isFinite(otherExpMs) &&
+          otherExpMs > commitMs
+        ) {
+          hasSurvivingEarlierRevert = true;
+        }
       }
     }
 
@@ -962,6 +1160,20 @@ export async function revertEmailChange(
     ) {
       tx.delete(currentIndexRef);
     }
+    // Delete intermediate reserved email_index entries belonging to invalidated newer revert hops
+    for (const doc of allUserIndicesSnap.docs) {
+      if (doc.id === tData.oldEmailHash || doc.id === currentEmailHash) continue;
+      const idxData = doc.data() as { status?: string; revertTokenHash?: string | null };
+      if (
+        idxData.status === "reserved" &&
+        (!idxData.revertTokenHash || invalidatedRevertHashes.has(idxData.revertTokenHash))
+      ) {
+        tx.delete(doc.ref);
+      }
+    }
+
+    // BUG-05: Clear (oldEmail, ip64) login throttle so recovering owner isn't locked out for 15-60m
+    tx.delete(throttleRef);
 
     tx.update(userRef, {
       email: tData.oldEmail,
@@ -969,13 +1181,23 @@ export async function revertEmailChange(
       passwordHash: newPasswordHash,
       passwordHistory: nextPasswordHistory,
       sessionVersion: nextSessionVersion,
+      emailChangeCooldownUntil: hasSurvivingEarlierRevert
+        ? (freshUser.emailChangeCooldownUntil ?? null)
+        : null,
       activeResetTokenHash: null,
       activeChangeEmailTokenHash: null,
       activeMfaDisableTokenHash: null,
       updatedAt: commitIso,
     });
 
-    const alertOutboxId = enqueuePreparedEmailInTransaction(tx, deps.db, preparedAlert, commitMs);
+    const alertOutboxIds: string[] = [
+      enqueuePreparedEmailInTransaction(tx, deps.db, preparedAlertRestored, commitMs),
+    ];
+    if (preparedAlertReplaced && currentEmailHash !== tData.oldEmailHash) {
+      alertOutboxIds.push(
+        enqueuePreparedEmailInTransaction(tx, deps.db, preparedAlertReplaced, commitMs),
+      );
+    }
     const auditOutboxId = enqueueAuditOutboxInTransaction(
       tx,
       deps.db,
@@ -991,7 +1213,12 @@ export async function revertEmailChange(
       },
       commitMs,
     );
-    return { uid: freshUser.uid, alertOutboxId, auditOutboxId };
+    return {
+      uid: freshUser.uid,
+      sessionVersion: nextSessionVersion,
+      alertOutboxIds,
+      auditOutboxId,
+    };
   });
 
   if (!txOut) {
@@ -1010,5 +1237,12 @@ export async function revertEmailChange(
   }
 
   await drainOrScheduleAuditOutbox(txOut.auditOutboxId, deps);
-  return { ok: true, uid: txOut.uid, alertOutboxId: txOut.alertOutboxId };
+  return {
+    ok: true,
+    uid: txOut.uid,
+    alertOutboxId: txOut.alertOutboxIds[0] ?? "",
+    alertOutboxIds: txOut.alertOutboxIds,
+    // BUG-05: Mirror confirmPasswordReset by issuing a fresh device cookie for immediate post-revert sign-in
+    deviceToken: issueDeviceToken(txOut.uid, deps.deviceKey, deps.now(), txOut.sessionVersion),
+  };
 }

@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { revertEmailChange } from "@/server/account/profile";
-import { clearAllAuthCookies } from "@/server/auth/cookies";
+import { applyDeviceCookie, clearAllAuthCookies } from "@/server/auth/cookies";
 import { readBoundedJsonBody } from "@/server/auth/helpers";
 import {
   getRouteAuthDeps,
@@ -40,13 +40,16 @@ export async function POST(request: NextRequest) {
       return errRes;
     }
 
-    scheduleOutboxDispatch(result.alertOutboxId);
+    for (const outboxId of result.alertOutboxIds) {
+      scheduleOutboxDispatch(outboxId);
+    }
 
     const response = NextResponse.json(
       { ok: true, code: "EMAIL_CHANGE_REVERTED" },
       { status: 200, headers: { "Cache-Control": "no-store, private" } },
     );
     clearAllAuthCookies(response);
+    applyDeviceCookie(response, result.deviceToken);
     return response;
   } catch (err) {
     const res = handleAuthRouteError(err, "POST /api/auth/revert-email-change");

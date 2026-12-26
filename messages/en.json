@@ -155,6 +155,7 @@
       "TOTP_NOT_ENABLED": "No authenticator app is currently enabled on this account.",
       "STEP_UP_REQUIRED": "Verify your authenticator code or passkey below (valid for 5 minutes) before continuing.",
       "MFA_RECOVERY_PROBATION": "This factor was enrolled during backup-code recovery and cannot authorize high-risk actions for 24 hours. Verify with a previously trusted factor instead.",
+      "EMAIL_CHANGE_COOLDOWN": "A recent email change is still within its 72-hour rollback window. Wait until it ends or switch back to your previous address.",
       "PASSKEY_VERIFICATION_FAILED": "Passkey verification could not be completed.",
       "PASSKEY_COUNTER_ANOMALY": "Passkey rejected due to an authenticator counter anomaly.",
       "PASSKEY_ALREADY_REGISTERED": "This passkey is already registered.",

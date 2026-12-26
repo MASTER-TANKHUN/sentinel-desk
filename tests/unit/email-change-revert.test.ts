@@ -6,7 +6,7 @@ import {
   requestEmailChange,
   revertEmailChange,
 } from "@/server/account/profile";
-import { hmacEmail } from "@/server/auth/helpers";
+import { hashTokenSha256, hmacEmail } from "@/server/auth/helpers";
 import { loginWithPassword } from "@/server/auth/login";
 import { requestPasswordReset } from "@/server/auth/password-reset";
 import {
@@ -255,15 +255,73 @@ describe("72h self-service email-change revert link", () => {
     }
   });
 
-  it("Trap #2: reverts email (even across double-hop A->B->C), enforces a brand-new password, revokes every session & PAT, and signs audit", async () => {
+  it("SEC-02 / BUG-01: blocks chained A->B->C email hops during 72h cooldown, defuses any newer R2 revert bomb when R1 runs, and alerts both mailboxes", async () => {
     const h = await setupRevertHarness();
-    const { revertToken } = await h.performEmailChange(h.oldEmail, h.newEmail, 1);
+    const { revertToken: r1 } = await h.performEmailChange(h.oldEmail, h.newEmail, 1);
 
-    // Attacker tries to defeat rollback by immediately hopping B -> C
-    await h.performEmailChange(h.newEmail, "hop2@evil.example", 2);
+    // 1. Layer 2: Chaining B -> C within the 72h revert window is blocked with 409 EMAIL_CHANGE_COOLDOWN
+    const { verified: bSession } = await h.makeActiveSession(2, h.newEmail);
+    const hop2Req = await requestEmailChange(
+      bSession,
+      { newEmail: "hop2@evil.example", currentPassword: h.initialPassword },
+      h.meta,
+      h.deps,
+    );
+    expect(hop2Req).toMatchObject({ ok: false, status: 409, code: "EMAIL_CHANGE_COOLDOWN" });
+
+    // 2. Layer 1 (Defense-in-depth): Even if a second hop B -> C and R2 already exist in Firestore
+    //    (e.g., pre-fix state), Victim's R1 MUST restore A, revoke sessions & PATs, invalidate R2,
+    //    delete BOTH C and reserved B indices, and alert both A and C.
+    const r2Raw = "attacker-revert-token-r2-secret-123456";
+    const r2Hash = hashTokenSha256(r2Raw);
+    const bHash = hmacEmail(h.newEmail, h.deps.emailHmacSecretHex);
+    const cEmail = "hop2@evil.example";
+    const cHash = hmacEmail(cEmail, h.deps.emailHmacSecretHex);
+    await h.db.collection("users").doc(h.uid).update({ email: cEmail, sessionVersion: 3 });
+    await h.db
+      .collection("email_index")
+      .doc(bHash)
+      .set({
+        uid: h.uid,
+        status: "reserved",
+        reservedUntil: new Date(h.clock.ms + EMAIL_CHANGE_REVERT_TTL_MS + 60_000).toISOString(),
+        revertTokenHash: r2Hash,
+        sessionVersion: 3,
+        pendingExpiresAt: null,
+        updatedAt: new Date(h.clock.ms + 1_000).toISOString(),
+      });
+    await h.db
+      .collection("email_index")
+      .doc(cHash)
+      .set({
+        uid: h.uid,
+        status: "active",
+        sessionVersion: 3,
+        pendingExpiresAt: null,
+        reservedUntil: null,
+        revertTokenHash: null,
+        updatedAt: new Date(h.clock.ms + 1_000).toISOString(),
+      });
+    await h.db
+      .collection("auth_tokens")
+      .doc(r2Hash)
+      .set({
+        uid: h.uid,
+        purpose: "revert_email_change",
+        oldEmail: h.newEmail,
+        oldEmailHash: bHash,
+        newEmail: cEmail,
+        newEmailHash: cHash,
+        createdAtSessionVersion: 3,
+        attempts: 0,
+        expiresAt: new Date(h.clock.ms + EMAIL_CHANGE_REVERT_TTL_MS + 60_000).toISOString(),
+        usedAt: null,
+        invalidatedAt: null,
+        createdAt: new Date(h.clock.ms + 1_000).toISOString(),
+      });
 
     // Attacker now has an active session (sessionVersion 3) and a freshly minted PAT
-    const attackerSession = await h.makeActiveSession(3, "hop2@evil.example");
+    const attackerSession = await h.makeActiveSession(3, cEmail);
     const { rawToken: attackerPat } = await createApiToken(
       {
         actor: {
@@ -272,7 +330,7 @@ describe("72h self-service email-change revert link", () => {
           sid: attackerSession.verified.sid,
           workspaceId: "ws_victim",
           role: "user",
-          email: "hop2@evil.example",
+          email: cEmail,
           displayName: "Victim Operator",
           sessionVersion: 3,
         },
@@ -284,29 +342,32 @@ describe("72h self-service email-change revert link", () => {
 
     // Must reject weak password and reusing the compromised password
     const weakRes = await revertEmailChange(
-      { token: revertToken, newPassword: "short" },
+      { token: r1, newPassword: "short" },
       h.meta,
       h.deps,
     );
     expect(weakRes).toMatchObject({ ok: false, status: 400, code: "WEAK_PASSWORD" });
 
     const reusedRes = await revertEmailChange(
-      { token: revertToken, newPassword: h.initialPassword },
+      { token: r1, newPassword: h.initialPassword },
       h.meta,
       h.deps,
     );
     expect(reusedRes).toEqual({ ok: false, status: 400, code: "PASSWORD_REUSED" });
 
-    // Victim submits revert token + brand-new strong password
+    // Victim submits revert token R1 + brand-new strong password
     const recoveryPassword = "Cobalt-Meadow-Recovered-7319!";
     const revertRes = await revertEmailChange(
-      { token: revertToken, newPassword: recoveryPassword },
+      { token: r1, newPassword: recoveryPassword },
       h.meta,
       h.deps,
     );
     expect(revertRes.ok).toBe(true);
+    if (!revertRes.ok) throw new Error("expected revert to succeed");
+    expect(revertRes.alertOutboxIds.length).toBe(2);
+    expect(revertRes.deviceToken.length).toBeGreaterThan(16);
 
-    // Email restored to A, password replaced, sessionVersion bumped to 4, C unlinked
+    // Email restored to A, password replaced, sessionVersion bumped to 4, BOTH B and C unlinked
     const freshUser = (await h.db.collection("users").doc(h.uid).get()).data() as UserDocument;
     expect(freshUser.email).toBe(h.oldEmail);
     expect(freshUser.sessionVersion).toBe(4);
@@ -318,11 +379,18 @@ describe("72h self-service email-change revert link", () => {
       .doc(hmacEmail(h.oldEmail, h.deps.emailHmacSecretHex))
       .get();
     expect(oldIdx.data()).toMatchObject({ uid: h.uid, status: "active", sessionVersion: 4 });
-    const hop2Idx = await h.db
-      .collection("email_index")
-      .doc(hmacEmail("hop2@evil.example", h.deps.emailHmacSecretHex))
-      .get();
-    expect(hop2Idx.exists).toBe(false);
+    expect((await h.db.collection("email_index").doc(bHash).get()).exists).toBe(false);
+    expect((await h.db.collection("email_index").doc(cHash).get()).exists).toBe(false);
+
+    // Attacker's R2 bomb MUST be dead and CANNOT re-hijack the account back to B!
+    const r2Attack = await revertEmailChange(
+      { token: r2Raw, newPassword: "Attacker-Takeover-Password-9999!" },
+      h.meta,
+      h.deps,
+    );
+    expect(r2Attack).toEqual({ ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" });
+    const postR2User = (await h.db.collection("users").doc(h.uid).get()).data() as UserDocument;
+    expect(postR2User.email).toBe(h.oldEmail);
 
     // Attacker's cookie session AND PAT are both dead immediately
     await expect(
@@ -335,9 +403,9 @@ describe("72h self-service email-change revert link", () => {
       verifyBearerPat(attackerPat, h.meta, { db: h.db, rateLimiter: h.deps.rateLimiter }),
     ).rejects.toMatchObject({ code: "INVALID_API_TOKEN", status: 401 });
 
-    // Single-use token cannot be replayed
+    // Single-use token R1 cannot be replayed
     const replay = await revertEmailChange(
-      { token: revertToken, newPassword: "Another-Strong-Password-2026!" },
+      { token: r1, newPassword: "Another-Strong-Password-2026!" },
       h.meta,
       h.deps,
     );
@@ -351,5 +419,159 @@ describe("72h self-service email-change revert link", () => {
     // Route zone enforces no-referrer token isolation
     expect(classifyRouteZone("/en/auth/revert-email-change")).toBe("auth_token");
     expect(classifyRouteZone("/th/auth/revert-email-change")).toBe("auth_token");
+  });
+
+  it("BUG-01 asymmetry: executing a newer R2 first cannot kill Victim's earlier R1", async () => {
+    const h = await setupRevertHarness();
+    const { revertToken: r1 } = await h.performEmailChange(h.oldEmail, h.newEmail, 1);
+
+    const r2Raw = "attacker-early-r2-token-secret-777777";
+    const r2Hash = hashTokenSha256(r2Raw);
+    const bHash = hmacEmail(h.newEmail, h.deps.emailHmacSecretHex);
+    const cEmail = "hop2@evil.example";
+    const cHash = hmacEmail(cEmail, h.deps.emailHmacSecretHex);
+    await h.db.collection("users").doc(h.uid).update({ email: cEmail, sessionVersion: 3 });
+    await h.db
+      .collection("email_index")
+      .doc(bHash)
+      .set({
+        uid: h.uid,
+        status: "reserved",
+        reservedUntil: new Date(h.clock.ms + EMAIL_CHANGE_REVERT_TTL_MS + 60_000).toISOString(),
+        revertTokenHash: r2Hash,
+        sessionVersion: 3,
+        pendingExpiresAt: null,
+        updatedAt: new Date(h.clock.ms + 1_000).toISOString(),
+      });
+    await h.db
+      .collection("email_index")
+      .doc(cHash)
+      .set({
+        uid: h.uid,
+        status: "active",
+        sessionVersion: 3,
+        pendingExpiresAt: null,
+        reservedUntil: null,
+        revertTokenHash: null,
+        updatedAt: new Date(h.clock.ms + 1_000).toISOString(),
+      });
+    await h.db
+      .collection("auth_tokens")
+      .doc(r2Hash)
+      .set({
+        uid: h.uid,
+        purpose: "revert_email_change",
+        oldEmail: h.newEmail,
+        oldEmailHash: bHash,
+        newEmail: cEmail,
+        newEmailHash: cHash,
+        createdAtSessionVersion: 3,
+        attempts: 0,
+        expiresAt: new Date(h.clock.ms + EMAIL_CHANGE_REVERT_TTL_MS + 60_000).toISOString(),
+        usedAt: null,
+        invalidatedAt: null,
+        createdAt: new Date(h.clock.ms + 1_000).toISOString(),
+      });
+
+    // Attacker fires R2 first hoping to destroy Victim's R1
+    const r2Res = await revertEmailChange(
+      { token: r2Raw, newPassword: "Granite-Falcon-Revert-5151!" },
+      h.meta,
+      h.deps,
+    );
+    expect(r2Res.ok).toBe(true);
+
+    // Victim's earlier R1 and reserved email_index[A] MUST still survive and reclaim the account!
+    const r1Res = await revertEmailChange(
+      { token: r1, newPassword: "Obsidian-River-Recovery-8282!" },
+      h.meta,
+      h.deps,
+    );
+    expect(r1Res.ok).toBe(true);
+    const finalUser = (await h.db.collection("users").doc(h.uid).get()).data() as UserDocument;
+    expect(finalUser.email).toBe(h.oldEmail);
+  });
+
+  it("BUG-02: lets the account owner change email back B -> A within 72h without minting a backdoor revert link to B", async () => {
+    const h = await setupRevertHarness();
+    const { revertToken: r1 } = await h.performEmailChange(h.oldEmail, h.newEmail, 1);
+    const initialSentCount = h.sentEmails.length;
+
+    // Owner changes mind within 72h and changes B -> A via Profile settings
+    const { verified: bSession } = await h.makeActiveSession(2, h.newEmail);
+    const reqBack = await requestEmailChange(
+      bSession,
+      { newEmail: h.oldEmail, currentPassword: h.initialPassword },
+      h.meta,
+      h.deps,
+    );
+    expect(reqBack.ok).toBe(true);
+    if (!reqBack.ok) throw new Error("expected B -> A request to succeed");
+    expect(reqBack.outboxId).toBeTruthy();
+
+    const changeBackToken = (await h.performEmailChange(h.newEmail, h.oldEmail, 2)).revertToken;
+    // No new revert token was issued for B (returned value is still R1 from earlier array entry)
+    expect(changeBackToken).toBe(r1);
+
+    const userAfter = (await h.db.collection("users").doc(h.uid).get()).data() as UserDocument;
+    expect(userAfter.email).toBe(h.oldEmail);
+    expect(userAfter.emailChangeCooldownUntil).toBeNull();
+
+    // B's index was cleanly deleted (NOT reserved), and NO revert URL was emailed to B
+    const bHash = hmacEmail(h.newEmail, h.deps.emailHmacSecretHex);
+    expect((await h.db.collection("email_index").doc(bHash).get()).exists).toBe(false);
+    const newAlerts = h.sentEmails.slice(initialSentCount);
+    for (const msg of newAlerts) {
+      expect(msg.text).not.toContain("revert-email-change");
+      expect(msg.html).not.toContain("revert-email-change");
+    }
+
+    // Old R1 was invalidated cleanly when reclaiming A
+    const staleR1 = await revertEmailChange(
+      { token: r1, newPassword: "Should-Not-Work-Stale-R1-9999!" },
+      h.meta,
+      h.deps,
+    );
+    expect(staleR1).toEqual({ ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" });
+  });
+
+  it("BUG-05: clears (oldEmail, ip64) login_throttle and issues a fresh deviceToken so a recovering victim can sign in immediately", async () => {
+    const h = await setupRevertHarness();
+    const { revertToken } = await h.performEmailChange(h.oldEmail, h.newEmail, 1);
+
+    // Victim fails password login 5 times while A is reserved, locking (A, ip64) in login_throttle
+    for (let i = 0; i < 5; i += 1) {
+      const attempt = await loginWithPassword(
+        { email: h.oldEmail, password: h.initialPassword },
+        h.meta,
+        h.deps,
+      );
+      expect(attempt.ok).toBe(false);
+    }
+    const lockedAttempt = await loginWithPassword(
+      { email: h.oldEmail, password: h.initialPassword },
+      h.meta,
+      h.deps,
+    );
+    expect(lockedAttempt).toMatchObject({ ok: false, status: 429, code: "RATE_LIMITED" });
+
+    // Victim reverts email and sets a brand-new password
+    const restoredPassword = "Amber-Ridge-Restored-Pass-4491!";
+    const revertRes = await revertEmailChange(
+      { token: revertToken, newPassword: restoredPassword },
+      h.meta,
+      h.deps,
+    );
+    expect(revertRes.ok).toBe(true);
+    if (!revertRes.ok) throw new Error("expected revert to succeed");
+    expect(revertRes.deviceToken.length).toBeGreaterThan(16);
+
+    // Immediate post-revert sign-in with restored email + new password + fresh deviceToken MUST succeed (not 429!)
+    const loginRes = await loginWithPassword(
+      { email: h.oldEmail, password: restoredPassword, deviceToken: revertRes.deviceToken },
+      h.meta,
+      h.deps,
+    );
+    expect(loginRes.ok).toBe(true);
   });
 });
