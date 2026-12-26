@@ -71,9 +71,13 @@ export class GcsWormAuditAnchorSink implements AuditAnchorSink {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_ANCHOR_TIMEOUT_MS;
   }
 
-  private async getAccessToken(): Promise<string> {
+  private async getAccessToken(forceRefresh = false): Promise<string> {
     const nowMs = this.now();
-    if (this.cachedToken && nowMs + TOKEN_REFRESH_SKEW_MS < this.cachedToken.expiresAtMs) {
+    if (
+      !forceRefresh &&
+      this.cachedToken &&
+      nowMs + TOKEN_REFRESH_SKEW_MS < this.cachedToken.expiresAtMs
+    ) {
       return this.cachedToken.accessToken;
     }
 
@@ -113,9 +117,8 @@ export class GcsWormAuditAnchorSink implements AuditAnchorSink {
       : `${datePrefix}/${checkpoint.checkpointId}.json`;
     const url = `${GCS_UPLOAD_BASE_URL}/${encodeURIComponent(this.bucket)}/o?uploadType=media&name=${encodeURIComponent(objectName)}&ifGenerationMatch=0`;
 
-    try {
-      const accessToken = await this.getAccessToken();
-      const res = await this.fetchImpl(url, {
+    const uploadOnce = async (accessToken: string): Promise<Response> =>
+      this.fetchImpl(url, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -124,6 +127,15 @@ export class GcsWormAuditAnchorSink implements AuditAnchorSink {
         body: JSON.stringify(checkpoint),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
+
+    try {
+      let res = await uploadOnce(await this.getAccessToken(false));
+      // BUG-04: Evict cached bearer token and retry once on HTTP 401 so a revoked/rotated token
+      // never causes a sticky ~59-minute anchoring blackout on warm instances.
+      if (res.status === 401) {
+        this.cachedToken = null;
+        res = await uploadOnce(await this.getAccessToken(true));
+      }
       if (!res.ok) {
         getSecurityLogger().warn(
           { status: res.status, bucket: this.bucket, checkpointId: checkpoint.checkpointId },

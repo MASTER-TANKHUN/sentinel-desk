@@ -252,6 +252,69 @@ describe("Verifying a log that does not fit into one run", () => {
       failedShards: [{ shard: -1, reason: "TAMPERED_CHECKPOINT_DOCUMENT" }],
     });
   });
+
+  it("SEC-03: catches pre-checkpoint erasure of live rows even when a >180d expired row sits on the left edge of the gap", async () => {
+    const h = setup(0);
+    // Day -185: rows 1..5 (TTL-expired by now)
+    h.clock.ms -= 185 * DAY_MS;
+    h.seed(5);
+    await h.checkpoint();
+
+    // Day -100: rows 6..12 (LIVE, non-expired) + signed daily checkpoint at seq 12
+    h.clock.ms += 85 * DAY_MS;
+    h.seed(7);
+    await h.checkpoint();
+
+    // Day 0: rows 13..20 (LIVE, non-expired) + signed daily checkpoint at seq 20
+    h.clock.ms += 100 * DAY_MS;
+    h.seed(8);
+    await h.checkpoint();
+
+    // Legitimate TTL pruning of rows 1..4 while expired row 5 awaits async TTL sweep MUST still pass
+    for (let seq = 1; seq <= 4; seq++) h.logs.delete(rowId(seq));
+    expect((await h.finish()).at(-1)).toMatchObject({ valid: true, failedShards: [] });
+
+    // Attack: keep expired row 5 and checkpoint tail row 20, wipe ALL live rows 6..19!
+    for (let seq = 6; seq <= 19; seq++) h.logs.delete(rowId(seq));
+    const singlePass = await verifyAllAuditShards({ db: h.db, keyRing: h.keyRing, now: h.now });
+    expect(singlePass).toMatchObject({
+      valid: false,
+      failedShards: [{ shard: SHARD, reason: "MISSING_CHECKPOINT_ENTRY" }],
+    });
+    // Resumable multi-page verification MUST also catch the exact same erasure
+    const resumed = (await h.finish(undefined, 2)).at(-1);
+    expect(resumed).toMatchObject({
+      valid: false,
+      failedShards: [{ shard: SHARD, reason: "MISSING_CHECKPOINT_ENTRY" }],
+    });
+  });
+
+  it("SEC-03: catches pre-checkpoint gap crossing past earliestNonExpiredSeq even when no intermediate checkpoint is skipped", async () => {
+    const h = setup(0);
+    // Day -185: rows 1..5 (expired)
+    h.clock.ms -= 185 * DAY_MS;
+    h.seed(5);
+    await h.checkpoint();
+
+    // Day -10: rows 6..10 (LIVE) with checkpoint at seq 10
+    h.clock.ms += 175 * DAY_MS;
+    h.seed(5);
+    await h.checkpoint();
+
+    // Day 0: rows 11..15 (LIVE) with checkpoint at seq 15
+    h.clock.ms += 10 * DAY_MS;
+    h.seed(5);
+    await h.checkpoint();
+
+    // Delete expired 1..4 and ALSO delete live rows 6..10, keeping row 5 (expired) + rows 11..15
+    // Notice seq 10 is earliestNonExpiredSeq and row 11 > 10
+    for (let seq = 1; seq <= 4; seq++) h.logs.delete(rowId(seq));
+    for (let seq = 6; seq <= 10; seq++) h.logs.delete(rowId(seq));
+    const res = await verifyAllAuditShards({ db: h.db, keyRing: h.keyRing, now: h.now });
+    expect(res.valid).toBe(false);
+    expect(res.failedShards).toHaveLength(1);
+    expect(res.failedShards[0]?.shard).toBe(SHARD);
+  });
 });
 
 describe("The admin console carries an unfinished pass in a signed token", () => {

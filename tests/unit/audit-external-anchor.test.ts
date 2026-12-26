@@ -280,4 +280,99 @@ describe("External WORM audit checkpoint anchor — credential isolation & fail-
     const verified = await verifyAllAuditShards({ db, keyRing, now });
     expect(verified).toMatchObject({ valid: true, failedShards: [] });
   });
+
+  it("BUG-04: evicts cached GCS OAuth token and retries once on HTTP 401 instead of failing for 59 minutes", async () => {
+    const rsa = makeRsaKeyPair();
+    let oauthIssued = 0;
+    let uploadAttempts = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://oauth2.googleapis.com/token") {
+        oauthIssued += 1;
+        return new Response(
+          JSON.stringify({ access_token: `ya29.token_${oauthIssued}`, expires_in: 3600 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      uploadAttempts += 1;
+      const authHeader = (init?.headers as Record<string, string>)?.Authorization;
+      // Second upload gets HTTP 401 with revoked token_1, succeeds after retry with fresh token_2
+      if (uploadAttempts === 2 && authHeader === "Bearer ya29.token_1") {
+        return new Response("Invalid Credentials", { status: 401 });
+      }
+      return new Response(JSON.stringify({ name: "ok" }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const clock = { ms: Date.UTC(2026, 11, 26, 14, 0, 0) };
+    const sink = new GcsWormAuditAnchorSink({
+      bucket: "sentineldesk-worm-checkpoints",
+      serviceAccount: {
+        client_email: "worm-writer@sentineldesk-worm-02.iam.gserviceaccount.com",
+        private_key: rsa.privateKeyPem,
+      },
+      fetchImpl: fetchMock,
+      now: () => clock.ms,
+    });
+
+    const fake = new FakeFirestore();
+    const db = fake.asFirestore();
+    const ec = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const signingPrivateKeyPem = ec.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
+    const cp1 = await createSignedAuditCheckpoint({
+      db,
+      signingPrivateKeyPem,
+      anchorSink: sink,
+      now: () => new Date(clock.ms),
+    });
+    expect(cp1.anchoredExternally).toBe(true);
+    expect(oauthIssued).toBe(1);
+
+    // 1 minute later (still inside 59m cache window): token_1 gets 401 -> MUST evict, mint token_2, and succeed!
+    clock.ms += 60_000;
+    const cp2 = await createSignedAuditCheckpoint({
+      db,
+      signingPrivateKeyPem,
+      anchorSink: sink,
+      now: () => new Date(clock.ms),
+    });
+    expect(cp2.anchoredExternally).toBe(true);
+    expect(oauthIssued).toBe(2);
+    expect(uploadAttempts).toBe(3);
+  });
+
+  it("BUG-04: never reports anchoredExternally=true using ephemeral local disk on non-Vercel production runtimes", async () => {
+    const fake = new FakeFirestore();
+    const db = fake.asFirestore();
+    const ec = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const signingPrivateKeyPem = ec.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
+    const envRecord = process.env as Record<string, string | undefined>;
+    const prevNodeEnv = envRecord.NODE_ENV;
+    const prevVercel = envRecord.VERCEL;
+    const prevVercelEnv = envRecord.VERCEL_ENV;
+    const prevLocalPentest = envRecord.LOCAL_PENTEST_MODE;
+    try {
+      envRecord.NODE_ENV = "production";
+      delete envRecord.VERCEL;
+      delete envRecord.VERCEL_ENV;
+      envRecord.LOCAL_PENTEST_MODE = "false";
+
+      const cp = await createSignedAuditCheckpoint({
+        db,
+        signingPrivateKeyPem,
+        now: () => new Date(Date.UTC(2026, 11, 26, 15, 0, 0)),
+      });
+      expect(cp.anchoredExternally).toBe(false);
+    } finally {
+      if (prevNodeEnv === undefined) delete envRecord.NODE_ENV;
+      else envRecord.NODE_ENV = prevNodeEnv;
+      if (prevVercel === undefined) delete envRecord.VERCEL;
+      else envRecord.VERCEL = prevVercel;
+      if (prevVercelEnv === undefined) delete envRecord.VERCEL_ENV;
+      else envRecord.VERCEL_ENV = prevVercelEnv;
+      if (prevLocalPentest === undefined) delete envRecord.LOCAL_PENTEST_MODE;
+      else envRecord.LOCAL_PENTEST_MODE = prevLocalPentest;
+    }
+  });
 });

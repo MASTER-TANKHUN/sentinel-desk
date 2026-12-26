@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Firestore, Timestamp, Transaction } from "firebase-admin/firestore";
-import { getServerEnv, parseAuditAnchorServiceAccount } from "@/env";
+import { getServerEnv, isRealProductionRuntime, parseAuditAnchorServiceAccount } from "@/env";
 import { getAdminDb, ttlAtFromMs } from "@/server/firebase/admin";
 import {
   AUDIT_GENESIS_HASH,
@@ -586,7 +586,11 @@ function resolveDefaultAuditAnchorSink(): AuditAnchorSink | null {
   try {
     const env = getServerEnv();
     if (env.AUDIT_ANCHOR_GCS_BUCKET && env.AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON) {
-      const cacheKey = `${env.AUDIT_ANCHOR_GCS_BUCKET}:${env.AUDIT_ANCHOR_GCS_PREFIX}:${env.AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON.length}`;
+      const saDigest = crypto
+        .createHash("sha256")
+        .update(env.AUDIT_ANCHOR_SERVICE_ACCOUNT_JSON, "utf8")
+        .digest("hex");
+      const cacheKey = `${env.AUDIT_ANCHOR_GCS_BUCKET}:${env.AUDIT_ANCHOR_GCS_PREFIX}:${saDigest}`;
       if (cachedGcsAnchorSink && cachedGcsAnchorKey === cacheKey) {
         return cachedGcsAnchorSink;
       }
@@ -608,9 +612,8 @@ function resolveDefaultAuditAnchorSink(): AuditAnchorSink | null {
     // Tests running without full process.env fall through to local/null default
   }
 
-  return process.env.VERCEL !== "1" && !process.env.VERCEL_ENV
-    ? new LocalFileAuditAnchorSink()
-    : null;
+  // BUG-04: Never report ephemeral local disk as "anchoredExternally: true" on non-Vercel production hosts
+  return !isRealProductionRuntime() ? new LocalFileAuditAnchorSink() : null;
 }
 
 export async function createSignedAuditCheckpoint(
@@ -829,11 +832,23 @@ function verifySurvivingPreCheckpointEntry(params: {
   entry: SignedAuditEntry;
   shard: number;
   attestedHashes: ReadonlyMap<number, string>;
+  nonExpiredAttestedSeqs: readonly number[];
+  earliestNonExpiredSeq: number | null;
   prevEntry: RowMark | null;
   nowMs: number;
   keyRing: ReadonlyMap<string, crypto.KeyObject>;
 }): string | null {
-  const { docId, entry, shard, attestedHashes, prevEntry, nowMs, keyRing } = params;
+  const {
+    docId,
+    entry,
+    shard,
+    attestedHashes,
+    nonExpiredAttestedSeqs,
+    earliestNonExpiredSeq,
+    prevEntry,
+    nowMs,
+    keyRing,
+  } = params;
   if (entry.shard !== shard) {
     return "SHARD_MISMATCH";
   }
@@ -866,9 +881,21 @@ function verifySurvivingPreCheckpointEntry(params: {
       if (entry.prevHash !== prevEntry.entryHash) {
         return "BROKEN_HASH_CHAIN";
       }
-    } else if (getEffectiveAuditExpiryMs(prevEntry) > nowMs) {
-      // DG-H1: A gap after a non-TTL-expired entry cannot be legitimate Firestore TTL pruning
-      return "UNEXPECTED_PRE_CHECKPOINT_GAP";
+    } else {
+      // SEC-03: A gap MUST NOT skip any non-TTL-expired attested checkpoint entry
+      for (const attestedSeq of nonExpiredAttestedSeqs) {
+        if (attestedSeq > prevEntry.seq && attestedSeq < entry.seq) {
+          return "MISSING_CHECKPOINT_ENTRY";
+        }
+      }
+      // DG-H1 + SEC-03: A gap is illegal if EITHER the left edge is non-expired OR the gap crosses past
+      // earliestNonExpiredSeq (prevents keeping one >180d expired row to silently erase up to 180d of live logs)
+      if (
+        getEffectiveAuditExpiryMs(prevEntry) > nowMs ||
+        (earliestNonExpiredSeq !== null && entry.seq > earliestNonExpiredSeq)
+      ) {
+        return "UNEXPECTED_PRE_CHECKPOINT_GAP";
+      }
     }
   }
   let recomputedHash: string;
@@ -981,8 +1008,9 @@ async function verifyShard(
     failure: { shard, failedIndex, reason },
   });
 
-  // OPUS-03 / M9d / DG-H1 / RT1-03: Retain EVERY verified checkpoint attestation + non-TTL-expired floor
+  // OPUS-03 / M9d / DG-H1 / RT1-03 / SEC-03: Retain EVERY verified checkpoint attestation + non-TTL-expired floor
   const attestedHashes = new Map<number, string>();
+  const nonExpiredAttestedSet = new Set<number>();
   let earliestNonExpiredSeq: number | null = null;
   const attestations = [
     checkpoint,
@@ -999,18 +1027,20 @@ async function verifyShard(
     }
     attestedHashes.set(candidate.lastSeq, candidate.lastHash);
     const firstMs = candidate.firstCreatedAt ? Date.parse(candidate.firstCreatedAt) : Number.NaN;
+    const lastMs = candidate.lastCreatedAt ? Date.parse(candidate.lastCreatedAt) : Number.NaN;
+    if (Number.isFinite(lastMs) && lastMs + retentionMs > nowMs) {
+      nonExpiredAttestedSet.add(candidate.lastSeq);
+    }
     if (Number.isFinite(firstMs) && firstMs + retentionMs > nowMs) {
       earliestNonExpiredSeq = 1;
-    } else {
-      const lastMs = candidate.lastCreatedAt ? Date.parse(candidate.lastCreatedAt) : Number.NaN;
-      if (Number.isFinite(lastMs) && lastMs + retentionMs > nowMs) {
-        earliestNonExpiredSeq =
-          earliestNonExpiredSeq === null
-            ? candidate.lastSeq
-            : Math.min(earliestNonExpiredSeq, candidate.lastSeq);
-      }
+    } else if (Number.isFinite(lastMs) && lastMs + retentionMs > nowMs) {
+      earliestNonExpiredSeq =
+        earliestNonExpiredSeq === null
+          ? candidate.lastSeq
+          : Math.min(earliestNonExpiredSeq, candidate.lastSeq);
     }
   }
+  const nonExpiredAttestedSeqs = Array.from(nonExpiredAttestedSet).sort((a, b) => a - b);
 
   // Anti-rewind: audit_heads can NEVER regress below a cryptographically signed checkpoint
   if (headSeq < cpSeq) {
@@ -1057,6 +1087,8 @@ async function verifyShard(
         entry,
         shard,
         attestedHashes,
+        nonExpiredAttestedSeqs,
+        earliestNonExpiredSeq,
         prevEntry: state.lastPre,
         nowMs,
         keyRing,
