@@ -3,7 +3,7 @@ import { after, type NextRequest, NextResponse } from "next/server";
 import { getServerEnv, isRealProductionRuntime } from "@/env";
 import { drainAuditOutboxEntry } from "@/server/audit/log";
 import { dispatchOutboxEntry } from "@/server/mail/outbox";
-import { verifyCsrfRequest } from "@/server/security/csrf";
+import { verifyCsrfPrerequisites, verifyCsrfRequest } from "@/server/security/csrf";
 import { getSecurityLogger } from "@/server/security/logger";
 import { getAuthCookieValue } from "./cookies";
 import { extractRequestMeta, type RequestMeta } from "./helpers";
@@ -15,6 +15,29 @@ import {
   resolveSessionStepUpScope,
   verifyRefreshCookieForSessionBinding,
 } from "./session";
+
+export function verifyRouteCsrfPrerequisites(
+  request: NextRequest,
+  requireJsonContentType = true,
+): NextResponse | null {
+  const env = getServerEnv();
+  const cookieToken = getAuthCookieValue(request.cookies, "csrf");
+  const check = verifyCsrfPrerequisites({
+    method: request.method,
+    headers: request.headers,
+    cookieToken,
+    allowedOrigin: env.APP_BASE_URL,
+    requireJsonContentType,
+  });
+
+  if (!check.ok) {
+    return NextResponse.json(
+      { ok: false, code: check.reason },
+      { status: 403, headers: { "Cache-Control": "no-store, private" } },
+    );
+  }
+  return null;
+}
 
 export function verifyRouteCsrf(
   request: NextRequest,
@@ -47,23 +70,40 @@ export function verifyRouteCsrf(
  * `verify-email`, `mfa/verify`, `passkeys/login/*`). Accepts an `"anon"`-bound CSRF token OR
  * a CSRF token bound to the caller's verified active `session.sid`, verified `sd_refresh` `sid`,
  * or valid `sd_mfa_setup` `setup.sid` (P2-18: avoids 10m pre-auth deadlock during onboarding).
+ *
+ * SEC-04: Structural CSRF and server-HMAC session-binding checks execute strictly in memory (0 DB reads)
+ * BEFORE any Firestore lookup, preventing unauthenticated Firestore read amplification.
  */
 export async function verifyPreAuthRouteCsrf(
   request: NextRequest,
   requireJsonContentType = true,
 ): Promise<NextResponse | null> {
+  // 1. Pure in-memory structural checks (Origin / Sec-Fetch-Site / Content-Type / double-submit match) -> 0 DB reads
+  const prereqError = verifyRouteCsrfPrerequisites(request, requireJsonContentType);
+  if (prereqError) {
+    return prereqError;
+  }
+
+  // 2. Pure in-memory "anon" HMAC check -> 0 DB reads
   const anonResult = verifyRouteCsrf(request, "anon", requireJsonContentType);
   if (!anonResult) {
     return null;
   }
 
   const reqMeta = getRouteRequestMeta(request);
+
+  // 3. Stateless JWT verification + in-memory CSRF HMAC match via beforeDbRead BEFORE touching Firestore
   const accessCookie = getAuthCookieValue(request.cookies, "access");
   if (accessCookie) {
     try {
       const session = await requireSessionCore({
         accessToken: accessCookie,
         currentUaHash: reqMeta.uaHash,
+        beforeDbRead: ({ sid }) => {
+          if (verifyRouteCsrf(request, sid, requireJsonContentType)) {
+            throw new AuthError("CSRF_INVALID", 403);
+          }
+        },
       });
       const res = verifyRouteCsrf(request, session.sid, requireJsonContentType);
       if (!res) return null;
@@ -72,11 +112,13 @@ export async function verifyPreAuthRouteCsrf(
     }
   }
 
+  // 4. In-memory refresh sid parse + CSRF HMAC match via beforeDbRead BEFORE hitting Firestore sessions/{sid}
   const refreshCookie = getAuthCookieValue(request.cookies, "refresh");
   if (refreshCookie) {
     const verifiedRefresh = await verifyRefreshCookieForSessionBinding({
       rawRefreshCookie: refreshCookie,
       currentUaHash: reqMeta.uaHash,
+      beforeDbRead: ({ sid }) => !verifyRouteCsrf(request, sid, requireJsonContentType),
     });
     if (verifiedRefresh) {
       const res = verifyRouteCsrf(request, verifiedRefresh.sid, requireJsonContentType);
@@ -84,12 +126,18 @@ export async function verifyPreAuthRouteCsrf(
     }
   }
 
+  // 5. Stateless MFA setup JWT verification + in-memory CSRF HMAC match via beforeDbRead BEFORE hitting Firestore
   const mfaSetupCookie = getAuthCookieValue(request.cookies, "mfaSetup");
   if (mfaSetupCookie) {
     try {
       const setup = await requireMfaSetupSessionCore({
         mfaSetupToken: mfaSetupCookie,
         currentUaHash: reqMeta.uaHash,
+        beforeDbRead: ({ sid }) => {
+          if (verifyRouteCsrf(request, sid, requireJsonContentType)) {
+            throw new AuthError("CSRF_INVALID", 403);
+          }
+        },
       });
       return verifyRouteCsrf(request, setup.sid, requireJsonContentType);
     } catch {
@@ -132,6 +180,13 @@ export async function resolveEnrollmentActor(
     const session = await requireSessionCore({
       accessToken: accessCookie,
       currentUaHash: uaHash,
+      beforeDbRead: async ({ sid }) => {
+        const csrfError = verifyRouteCsrf(request, sid, false);
+        if (csrfError) {
+          const errBody = (await csrfError.json().catch(() => ({}))) as { code?: string };
+          throw new AuthError(errBody.code ?? "CSRF_INVALID", 403);
+        }
+      },
     });
     // Device enrollment (adding a new passkey/TOTP) permits backup-code login's 5m recovery window ("mfa_enroll")
     assertStepUpFresh(session, Date.now(), "mfa_enroll");
@@ -150,6 +205,13 @@ export async function resolveEnrollmentActor(
     const setup = await requireMfaSetupSessionCore({
       mfaSetupToken: setupCookie,
       currentUaHash: uaHash,
+      beforeDbRead: async ({ sid }) => {
+        const csrfError = verifyRouteCsrf(request, sid, false);
+        if (csrfError) {
+          const errBody = (await csrfError.json().catch(() => ({}))) as { code?: string };
+          throw new AuthError(errBody.code ?? "CSRF_INVALID", 403);
+        }
+      },
     });
     return {
       uid: setup.uid,

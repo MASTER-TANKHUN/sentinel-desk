@@ -62,32 +62,41 @@ export async function requireAccountRouteActor(
   }
 
   const reqMeta = getRouteRequestMeta(request);
+  const isMutating = MUTATING_METHODS.has(request.method.toUpperCase());
+  const bucket = isMutating ? "domainWriteUser" : "domainReadUser";
+  let preChecked = false;
+  const checkCsrfAndBudget = async (uid: string, sid: string) => {
+    if (isMutating) {
+      const csrfError = verifyRouteCsrf(
+        request,
+        sid,
+        options.requireJsonContentType !== false,
+      );
+      if (csrfError) {
+        const errBody = (await csrfError.json().catch(() => ({}))) as { code?: string };
+        throw new AuthError(errBody.code ?? "CSRF_INVALID", 403);
+      }
+    }
+    const rl = await getRateLimiter().consume(bucket, uid, ROUTE_RATE_LIMITS[bucket]);
+    if (!rl.allowed && !rl.unavailable) {
+      throw new AccountRateLimitError(rl.retryAfterSeconds);
+    }
+    preChecked = true;
+  };
+
+  // SEC-04: Stateless JWT + CSRF + per-user budget via beforeDbRead strictly before Firestore reads
   const session = await requireSessionCore({
     accessToken: accessCookie,
     currentUaHash: reqMeta.uaHash,
+    beforeDbRead: async ({ uid, sid }) => checkCsrfAndBudget(uid, sid),
   });
 
-  const isMutating = MUTATING_METHODS.has(request.method.toUpperCase());
-  if (isMutating) {
-    const csrfError = verifyRouteCsrf(
-      request,
-      session.sid,
-      options.requireJsonContentType !== false,
-    );
-    if (csrfError) {
-      const errBody = (await csrfError.json().catch(() => ({}))) as { code?: string };
-      throw new AuthError(errBody.code ?? "CSRF_INVALID", 403);
-    }
+  if (!preChecked) {
+    await checkCsrfAndBudget(session.uid, session.sid);
   }
 
   if (options.requireStepUp) {
     assertStepUpFresh(session);
-  }
-
-  const bucket = isMutating ? "domainWriteUser" : "domainReadUser";
-  const rl = await getRateLimiter().consume(bucket, session.uid, ROUTE_RATE_LIMITS[bucket]);
-  if (!rl.allowed && !rl.unavailable) {
-    throw new AccountRateLimitError(rl.retryAfterSeconds);
   }
 
   return { session, reqMeta };

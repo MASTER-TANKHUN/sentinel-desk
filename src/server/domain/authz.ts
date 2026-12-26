@@ -261,24 +261,33 @@ export async function requireDomainActor(
   }
 
   const reqMeta = getRouteRequestMeta(request);
+  let preChecked = false;
+  const checkCsrfAndBudget = async (uid: string, sid: string) => {
+    if (isMutating) {
+      const csrfError = verifyRouteCsrf(request, sid, requireJson);
+      if (csrfError) {
+        const errBody = (await csrfError.json().catch(() => ({}))) as { code?: string };
+        throw new DomainError(errBody.code ?? "CSRF_INVALID", 403);
+      }
+    }
+    await consumeUserBudget(uid, isMutating);
+    preChecked = true;
+  };
 
+  // SEC-04: Stateless JWT + CSRF + per-user budget via beforeDbRead strictly before Firestore reads
   const session = await requireSessionCore({
     accessToken: accessCookie,
     currentUaHash: reqMeta.uaHash,
+    beforeDbRead: async ({ uid, sid }) => checkCsrfAndBudget(uid, sid),
   });
 
-  if (isMutating) {
-    const csrfError = verifyRouteCsrf(request, session.sid, requireJson);
-    if (csrfError) {
-      const errBody = (await csrfError.json().catch(() => ({}))) as { code?: string };
-      throw new DomainError(errBody.code ?? "CSRF_INVALID", 403);
-    }
+  if (!preChecked) {
+    await checkCsrfAndBudget(session.uid, session.sid);
   }
 
   if (options.requireStepUp) {
     assertStepUpFresh(session);
   }
-  await consumeUserBudget(session.uid, isMutating);
 
   const actor: DomainActor = {
     kind: "session",

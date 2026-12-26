@@ -93,14 +93,22 @@ export interface VerifyCsrfRequestInput {
 
 export type VerifyCsrfResult = { ok: true } | { ok: false; reason: string };
 
-export function verifyCsrfRequest(input: VerifyCsrfRequestInput): VerifyCsrfResult {
+export type VerifyCsrfPrerequisitesInput = Omit<
+  VerifyCsrfRequestInput,
+  "csrfSecretHex" | "sessionBinding"
+>;
+
+/**
+ * Pure in-memory structural CSRF check (0 DB reads): Content-Type, Sec-Fetch-Site, exact Origin/Referer,
+ * double-submit cookie/header presence, 64-hex format, and constant-time equality.
+ */
+export function verifyCsrfPrerequisites(input: VerifyCsrfPrerequisitesInput): VerifyCsrfResult {
   const method = input.method.toUpperCase();
   if (SAFE_METHODS.has(method)) {
     return { ok: true };
   }
 
   const canonicalAllowed = assertCanonicalAllowedOrigin(input.allowedOrigin);
-  const sessionBinding = input.sessionBinding ?? DEFAULT_SESSION_BINDING;
 
   if (input.requireJsonContentType !== false) {
     const contentType = getHeader(input.headers, "content-type")?.trim().toLowerCase() ?? "";
@@ -145,17 +153,33 @@ export function verifyCsrfRequest(input: VerifyCsrfRequestInput): VerifyCsrfResu
     return { ok: false, reason: "CSRF_TOKEN_MISSING_OR_MALFORMED" };
   }
 
+  const nonceMatches = timingSafeEqualHex(cookieParts.nonce, headerParts.nonce);
+  const sigMatches = timingSafeEqualHex(cookieParts.signature, headerParts.signature);
+  if (!nonceMatches || !sigMatches) {
+    return { ok: false, reason: "CSRF_TOKEN_MISMATCH" };
+  }
+
+  return { ok: true };
+}
+
+export function verifyCsrfRequest(input: VerifyCsrfRequestInput): VerifyCsrfResult {
+  const method = input.method.toUpperCase();
+  if (SAFE_METHODS.has(method)) {
+    return { ok: true };
+  }
+
+  const prereq = verifyCsrfPrerequisites(input);
+  if (!prereq.ok) {
+    return prereq;
+  }
+
+  const sessionBinding = input.sessionBinding ?? DEFAULT_SESSION_BINDING;
+  const headerToken = getHeader(input.headers, "x-csrf-token")?.trim();
   if (
     !verifyCsrfTokenFormatAndMac(input.cookieToken, input.csrfSecretHex, sessionBinding) ||
     !verifyCsrfTokenFormatAndMac(headerToken, input.csrfSecretHex, sessionBinding)
   ) {
     return { ok: false, reason: "CSRF_TOKEN_INVALID_SIGNATURE" };
-  }
-
-  const nonceMatches = timingSafeEqualHex(cookieParts.nonce, headerParts.nonce);
-  const sigMatches = timingSafeEqualHex(cookieParts.signature, headerParts.signature);
-  if (!nonceMatches || !sigMatches) {
-    return { ok: false, reason: "CSRF_TOKEN_MISMATCH" };
   }
 
   return { ok: true };

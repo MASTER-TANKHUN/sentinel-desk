@@ -408,13 +408,22 @@ export async function createSessionRecord(
 }
 
 export async function requireSessionCore(
-  input: { accessToken: string | undefined; currentUaHash: string },
+  input: {
+    accessToken: string | undefined;
+    currentUaHash: string;
+    /** SEC-04: Optional zero-DB hook executed after stateless JWT & UA checks, strictly before any Firestore read. */
+    beforeDbRead?: (claims: {
+      uid: string;
+      sid: string;
+      fid: string;
+      role: UserRole;
+    }) => Promise<void> | void;
+  },
   deps: { db?: Firestore; jwtSecretHex?: string; now?: () => number } = {},
 ): Promise<VerifiedSession> {
   if (!input.accessToken) {
     throw new AuthError("UNAUTHORIZED", 401);
   }
-  const db = deps.db ?? getAdminDb();
   const jwtSecretHex = deps.jwtSecretHex ?? getServerEnv().JWT_ACCESS_SECRET;
   const nowMs = (deps.now ?? (() => Date.now()))();
 
@@ -428,6 +437,17 @@ export async function requireSessionCore(
   if (!timingSafeEqualHex(claims.uaHash, input.currentUaHash)) {
     throw new AuthError("UNAUTHORIZED", 401);
   }
+
+  if (input.beforeDbRead) {
+    await input.beforeDbRead({
+      uid: claims.uid,
+      sid: claims.sid,
+      fid: claims.fid,
+      role: claims.role,
+    });
+  }
+
+  const db = deps.db ?? getAdminDb();
 
   const [userSnap, sessionSnap, familySnap] = await Promise.all([
     db.collection("users").doc(claims.uid).get(),
@@ -562,13 +582,17 @@ export function assertStepUpFresh(
 }
 
 export async function requireMfaSetupSessionCore(
-  input: { mfaSetupToken: string | undefined; currentUaHash: string },
+  input: {
+    mfaSetupToken: string | undefined;
+    currentUaHash: string;
+    /** SEC-04: Optional zero-DB hook executed after stateless JWT & UA checks, strictly before any Firestore read. */
+    beforeDbRead?: (claims: { uid: string; sid: string }) => Promise<void> | void;
+  },
   deps: { db?: Firestore; jwtSecretHex?: string } = {},
 ): Promise<VerifiedMfaSetupSession> {
   if (!input.mfaSetupToken) {
     throw new AuthError("UNAUTHORIZED", 401);
   }
-  const db = deps.db ?? getAdminDb();
   const jwtSecretHex = deps.jwtSecretHex ?? getServerEnv().JWT_ACCESS_SECRET;
 
   let claims: Awaited<ReturnType<typeof verifyMfaSetupToken>>;
@@ -582,6 +606,11 @@ export async function requireMfaSetupSessionCore(
     throw new AuthError("UNAUTHORIZED", 401);
   }
 
+  if (input.beforeDbRead) {
+    await input.beforeDbRead({ uid: claims.uid, sid: claims.sid });
+  }
+
+  const db = deps.db ?? getAdminDb();
   const userSnap = await db.collection("users").doc(claims.uid).get();
   if (!userSnap.exists) {
     throw new AuthError("UNAUTHORIZED", 401);
@@ -635,11 +664,19 @@ export async function revokeSessionById(
 }
 
 export async function verifyRefreshCookieForSessionBinding(
-  input: { rawRefreshCookie: string | undefined; currentUaHash: string },
+  input: {
+    rawRefreshCookie: string | undefined;
+    currentUaHash: string;
+    /** SEC-04: Optional zero-DB filter executed after parsing sid, strictly before any Firestore read. */
+    beforeDbRead?: (parsed: { sid: string }) => Promise<boolean> | boolean;
+  },
   deps: { db?: Firestore; refreshMacKey?: Buffer; now?: () => number } = {},
 ): Promise<{ sid: string; uid: string; familyId: string } | null> {
   const parsed = parseRefreshCookieValue(input.rawRefreshCookie);
   if (!parsed) {
+    return null;
+  }
+  if (input.beforeDbRead && !(await input.beforeDbRead({ sid: parsed.sid }))) {
     return null;
   }
   const db = deps.db ?? getAdminDb();

@@ -44,6 +44,8 @@ export const ROUTE_RATE_LIMITS = {
   mfaVerifyIp: { limit: 120, windowMs: 15 * 60_000 },
   mfaSetupUser: { limit: 10, windowMs: 15 * 60_000 },
   csrfIp: { limit: 60, windowMs: 60_000 },
+  logoutIp: { limit: 60, windowMs: 15 * 60_000 },
+  authMeUser: { limit: 120, windowMs: 60_000 },
   refresh: { limit: 5, windowMs: 60_000 },
   refreshIp: { limit: 600, windowMs: 15 * 60_000 },
   patApi: { limit: 120, windowMs: 60_000 },
