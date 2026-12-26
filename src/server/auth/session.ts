@@ -546,7 +546,7 @@ export async function requireSessionCore(
 }
 
 export async function requireAdminSessionCore(
-  input: { accessToken: string | undefined; currentUaHash: string },
+  input: Parameters<typeof requireSessionCore>[0],
   deps: { db?: Firestore; jwtSecretHex?: string; now?: () => number } = {},
 ): Promise<VerifiedSession> {
   const session = await requireSessionCore(input, deps);

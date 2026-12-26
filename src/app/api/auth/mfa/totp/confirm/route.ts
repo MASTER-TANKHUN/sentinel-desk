@@ -26,7 +26,7 @@ const confirmTotpSchema = z
 export async function POST(request: NextRequest) {
   try {
     const reqMeta = getRouteRequestMeta(request);
-    const actor = await resolveEnrollmentActor(request, reqMeta.uaHash);
+    const actor = await resolveEnrollmentActor(request, reqMeta.uaHash, true);
 
     const csrfError = verifyRouteCsrf(request, actor.sid);
     if (csrfError) return csrfError;

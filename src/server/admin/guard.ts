@@ -88,30 +88,42 @@ export async function requireAdminApiActor(
   }
 
   const accessCookie = getAuthCookieValue(request.cookies, "access");
+  const method = request.method.toUpperCase();
+  const isMutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+  const bucket = options.rateLimitBucket ?? "adminOpsUser";
+  let preChecked = false;
+  const checkRoleCsrfAndBudget = async (role: string, uid: string, sid: string) => {
+    if (role !== "admin") {
+      throw new AuthError("FORBIDDEN", 403);
+    }
+    if (isMutating) {
+      const csrfErr = verifyRouteCsrf(request, sid, options.requireJsonContentType !== false);
+      if (csrfErr) {
+        const errBody = (await csrfErr.json().catch(() => ({}))) as { code?: string };
+        throw new AuthError(errBody.code ?? "CSRF_INVALID", 403);
+      }
+    }
+    // Admin rate limiters ALWAYS fail closed (never bypassed on limiter outage)
+    const rl = await getRateLimiter().consume(bucket, uid, ROUTE_RATE_LIMITS[bucket]);
+    if (!rl.allowed) {
+      throw new AdminRateLimitError(rl.retryAfterSeconds);
+    }
+    preChecked = true;
+  };
+
+  // M-1: Enforce role, CSRF, and fail-closed admin rate limit strictly BEFORE Firestore reads or lastSeenAt writes
   const session = await requireAdminSessionCore({
     accessToken: accessCookie,
     currentUaHash: reqMeta.uaHash,
+    beforeDbRead: async ({ role, uid, sid }) => checkRoleCsrfAndBudget(role, uid, sid),
   });
 
-  const method = request.method.toUpperCase();
-  const isMutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
-  if (isMutating) {
-    const csrfErr = verifyRouteCsrf(request, session.sid, options.requireJsonContentType !== false);
-    if (csrfErr) {
-      const errBody = (await csrfErr.json().catch(() => ({}))) as { code?: string };
-      throw new AuthError(errBody.code ?? "CSRF_INVALID", 403);
-    }
+  if (!preChecked) {
+    await checkRoleCsrfAndBudget(session.role, session.uid, session.sid);
   }
 
   if (options.requireStepUp) {
     assertStepUpFresh(session);
-  }
-
-  // Admin rate limiters ALWAYS fail closed (never bypassed on limiter outage)
-  const bucket = options.rateLimitBucket ?? "adminOpsUser";
-  const rl = await getRateLimiter().consume(bucket, session.uid, ROUTE_RATE_LIMITS[bucket]);
-  if (!rl.allowed) {
-    throw new AdminRateLimitError(rl.retryAfterSeconds);
   }
 
   return { session, reqMeta };

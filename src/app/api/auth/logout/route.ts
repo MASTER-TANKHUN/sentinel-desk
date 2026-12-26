@@ -45,6 +45,8 @@ export async function POST(request: NextRequest) {
     if (prereqError) return prereqError;
 
     let activeActor: { uid: string; sid: string; familyId: string } | null = null;
+    let accessCsrfMismatch = false;
+    let refreshCsrfMismatch = false;
 
     // Only touch Firestore AFTER stateless JWT/refresh sid already matches the server-HMAC CSRF token
     const accessCookie = getAuthCookieValue(request.cookies, "access");
@@ -55,13 +57,14 @@ export async function POST(request: NextRequest) {
           currentUaHash: reqMeta.uaHash,
           beforeDbRead: ({ sid }) => {
             if (verifyRouteCsrf(request, sid, false)) {
+              accessCsrfMismatch = true;
               throw new AuthError("CSRF_INVALID", 403);
             }
           },
         });
         activeActor = { uid: session.uid, sid: session.sid, familyId: session.familyId };
       } catch {
-        // Fall back to verified refresh cookie if 15m access token expired
+        // Fall back to verified refresh cookie if 15m access token expired or CSRF mismatched
       }
     }
 
@@ -70,7 +73,13 @@ export async function POST(request: NextRequest) {
       const verifiedRefresh = await verifyRefreshCookieForSessionBinding({
         rawRefreshCookie: getAuthCookieValue(request.cookies, "refresh"),
         currentUaHash: reqMeta.uaHash,
-        beforeDbRead: ({ sid }) => !verifyRouteCsrf(request, sid, false),
+        beforeDbRead: ({ sid }) => {
+          const matched = !verifyRouteCsrf(request, sid, false);
+          if (!matched) {
+            refreshCsrfMismatch = true;
+          }
+          return matched;
+        },
       });
       if (verifiedRefresh) {
         activeActor = {
@@ -106,9 +115,35 @@ export async function POST(request: NextRequest) {
       return response;
     }
 
-    // Even when both access and refresh are already expired/invalid, require valid anon CSRF and clear cookies
+    // Verify anon CSRF FIRST so forged/cross-origin tokens fail in 0 Firestore reads
     const anonCsrfError = verifyRouteCsrf(request, "anon", false);
     if (anonCsrfError) return anonCsrfError;
+
+    // H-1: Never clear cookies & return 200 with an "anon" CSRF token while a live server session still exists
+    // in Firestore (e.g. login tab overwrote sd_csrf). Returning 403 triggers auth-client.ts CSRF refresh + retry
+    // so revokeTokenFamily() and auth.logout audit always execute.
+    if (accessCsrfMismatch && accessCookie) {
+      try {
+        const liveSession = await requireSessionCore({
+          accessToken: accessCookie,
+          currentUaHash: reqMeta.uaHash,
+        });
+        const mismatchErr = verifyRouteCsrf(request, liveSession.sid, false);
+        if (mismatchErr) return mismatchErr;
+      } catch {
+        // Access session is already dead/revoked in Firestore -> check refresh fallback below
+      }
+    }
+    if (refreshCsrfMismatch) {
+      const liveRefresh = await verifyRefreshCookieForSessionBinding({
+        rawRefreshCookie: getAuthCookieValue(request.cookies, "refresh"),
+        currentUaHash: reqMeta.uaHash,
+      });
+      if (liveRefresh) {
+        const mismatchErr = verifyRouteCsrf(request, liveRefresh.sid, false);
+        if (mismatchErr) return mismatchErr;
+      }
+    }
 
     const response = NextResponse.json({ ok: true });
     clearAllAuthCookies(response);

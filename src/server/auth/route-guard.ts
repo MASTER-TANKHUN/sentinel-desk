@@ -168,6 +168,7 @@ export interface EnrollmentActor {
 export async function resolveEnrollmentActor(
   request: NextRequest,
   uaHash: string,
+  requireJsonContentType = false,
 ): Promise<EnrollmentActor> {
   const accessCookie = getAuthCookieValue(request.cookies, "access");
   const setupCookie = getAuthCookieValue(request.cookies, "mfaSetup");
@@ -181,7 +182,7 @@ export async function resolveEnrollmentActor(
       accessToken: accessCookie,
       currentUaHash: uaHash,
       beforeDbRead: async ({ sid }) => {
-        const csrfError = verifyRouteCsrf(request, sid, false);
+        const csrfError = verifyRouteCsrf(request, sid, requireJsonContentType);
         if (csrfError) {
           const errBody = (await csrfError.json().catch(() => ({}))) as { code?: string };
           throw new AuthError(errBody.code ?? "CSRF_INVALID", 403);
@@ -206,7 +207,7 @@ export async function resolveEnrollmentActor(
       mfaSetupToken: setupCookie,
       currentUaHash: uaHash,
       beforeDbRead: async ({ sid }) => {
-        const csrfError = verifyRouteCsrf(request, sid, false);
+        const csrfError = verifyRouteCsrf(request, sid, requireJsonContentType);
         if (csrfError) {
           const errBody = (await csrfError.json().catch(() => ({}))) as { code?: string };
           throw new AuthError(errBody.code ?? "CSRF_INVALID", 403);
