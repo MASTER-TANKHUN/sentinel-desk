@@ -9,7 +9,7 @@ import { listFindings } from "@/server/domain/findings";
 import {
   buildRscReadContext,
   loadListPage,
-  requireWorkspacePageSession,
+  requireWorkspacePage,
 } from "@/server/domain/page-session";
 import type { FindingStatus } from "@/server/domain/types";
 
@@ -32,7 +32,7 @@ export default async function FindingsPage({
   const [{ locale: rawLocale }, sp] = await Promise.all([params, searchParams]);
   const { cursor } = sp;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePageSession(
+  const { locale, session } = await requireWorkspacePage(
     rawLocale,
     `/${normalizedLocale}/app/findings`,
   );

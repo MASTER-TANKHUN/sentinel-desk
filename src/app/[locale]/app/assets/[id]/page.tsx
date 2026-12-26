@@ -7,7 +7,7 @@ import { listFindings } from "@/server/domain/findings";
 import {
   buildRscReadContext,
   buildSafeDetailNextPath,
-  requireWorkspacePageSession,
+  requireWorkspacePage,
 } from "@/server/domain/page-session";
 import { DomainError } from "@/server/domain/types";
 
@@ -18,7 +18,7 @@ export default async function AssetDetailPage({
 }) {
   const { locale: rawLocale, id } = await params;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePageSession(
+  const { locale, session } = await requireWorkspacePage(
     rawLocale,
     buildSafeDetailNextPath(normalizedLocale, "assets", id),
   );

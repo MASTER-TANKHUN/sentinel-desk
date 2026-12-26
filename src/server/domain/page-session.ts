@@ -4,6 +4,8 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { AuthError, requireSession, type VerifiedSession } from "@/server/auth/session";
 import { canonicalizeRoutePath } from "@/server/security/headers";
+import { ROUTE_RATE_LIMITS } from "@/server/security/rate-limit";
+import { getRateLimiter } from "@/server/security/runtime";
 import { domainIdSchema } from "./schemas";
 import { type DomainActionContext, DomainError, type PaginatedResult } from "./types";
 
@@ -67,6 +69,28 @@ export async function requireWorkspacePageSession(
     }
     throw err;
   }
+}
+
+/**
+ * Page guard: the session check plus a per-user budget, because one render costs far more reads than one
+ * API call. Layouts keep calling requireWorkspacePageSession(): <Link> prefetch renders them for pages the
+ * user never opens.
+ */
+export async function requireWorkspacePage(
+  rawLocale: string,
+  fallbackNextPath: string,
+): Promise<{ locale: "en" | "th"; session: VerifiedSession }> {
+  const page = await requireWorkspacePageSession(rawLocale, fallbackNextPath);
+  const rl = await getRateLimiter().consume(
+    "pageRenderUser",
+    page.session.uid,
+    ROUTE_RATE_LIMITS.pageRenderUser,
+  );
+  // Same rule as the API budget: a cost control, so a limiter outage must not become an app outage
+  if (!rl.allowed && !rl.unavailable) {
+    throw new DomainError("RATE_LIMITED", 429, { retryAfterSeconds: rl.retryAfterSeconds });
+  }
+  return page;
 }
 
 /** Loads one list page; a stale or hand-edited `?cursor=` falls back to the first page. */

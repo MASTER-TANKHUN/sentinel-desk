@@ -5,12 +5,12 @@ import { getAuthErrorMessages } from "@/lib/auth-messages";
 import { getStepUpBoxCopy } from "@/lib/step-up-copy";
 import { getUserProfile } from "@/server/account/profile";
 import { STEP_UP_WINDOW_MS } from "@/server/auth/session";
-import { requireWorkspacePageSession } from "@/server/domain/page-session";
+import { requireWorkspacePage } from "@/server/domain/page-session";
 
 export default async function ProfilePage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale: rawLocale } = await params;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePageSession(
+  const { locale, session } = await requireWorkspacePage(
     rawLocale,
     `/${normalizedLocale}/app/profile`,
   );

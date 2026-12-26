@@ -3,7 +3,7 @@ import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { SeverityBadge, StatusBadge } from "@/components/domain/SeverityBadge";
 import { loadWorkspaceDashboard } from "@/server/domain/dashboard";
-import { requireWorkspacePageSession } from "@/server/domain/page-session";
+import { requireWorkspacePage } from "@/server/domain/page-session";
 import type { FindingSeverity } from "@/server/domain/types";
 
 const SEVERITY_ORDER: FindingSeverity[] = ["critical", "high", "medium", "low"];
@@ -14,7 +14,7 @@ export default async function WorkspaceDashboardPage({
   params: Promise<{ locale: string }>;
 }) {
   const { locale: rawLocale } = await params;
-  const { locale, session } = await requireWorkspacePageSession(
+  const { locale, session } = await requireWorkspacePage(
     rawLocale,
     `/${rawLocale === "th" ? "th" : "en"}/app`,
   );

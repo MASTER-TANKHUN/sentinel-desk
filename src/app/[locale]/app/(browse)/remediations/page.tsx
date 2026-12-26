@@ -9,7 +9,7 @@ import { listFindings } from "@/server/domain/findings";
 import {
   buildRscReadContext,
   loadListPage,
-  requireWorkspacePageSession,
+  requireWorkspacePage,
 } from "@/server/domain/page-session";
 import { listRemediations } from "@/server/domain/remediations";
 import type { RemediationStatus } from "@/server/domain/types";
@@ -23,7 +23,7 @@ export default async function RemediationsPage({
 }) {
   const [{ locale: rawLocale }, { cursor }] = await Promise.all([params, searchParams]);
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePageSession(
+  const { locale, session } = await requireWorkspacePage(
     rawLocale,
     `/${normalizedLocale}/app/remediations`,
   );

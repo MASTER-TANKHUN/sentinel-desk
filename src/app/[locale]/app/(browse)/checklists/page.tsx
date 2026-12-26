@@ -9,7 +9,7 @@ import { listChecklists } from "@/server/domain/checklists";
 import {
   buildRscReadContext,
   loadListPage,
-  requireWorkspacePageSession,
+  requireWorkspacePage,
 } from "@/server/domain/page-session";
 import type { ChecklistItemStatus } from "@/server/domain/types";
 
@@ -22,7 +22,7 @@ export default async function ChecklistsPage({
 }) {
   const [{ locale: rawLocale }, { cursor }] = await Promise.all([params, searchParams]);
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePageSession(
+  const { locale, session } = await requireWorkspacePage(
     rawLocale,
     `/${normalizedLocale}/app/checklists`,
   );

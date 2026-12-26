@@ -11,7 +11,7 @@ import { getFinding } from "@/server/domain/findings";
 import {
   buildRscReadContext,
   buildSafeDetailNextPath,
-  requireWorkspacePageSession,
+  requireWorkspacePage,
 } from "@/server/domain/page-session";
 import { listRemediations } from "@/server/domain/remediations";
 import { DomainError, type FindingStatus } from "@/server/domain/types";
@@ -23,7 +23,7 @@ export default async function FindingDetailPage({
 }) {
   const { locale: rawLocale, id } = await params;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePageSession(
+  const { locale, session } = await requireWorkspacePage(
     rawLocale,
     buildSafeDetailNextPath(normalizedLocale, "findings", id),
   );

@@ -4,12 +4,12 @@ import { getAuthErrorMessages } from "@/lib/auth-messages";
 import { getStepUpBoxCopy } from "@/lib/step-up-copy";
 import { getUserProfile } from "@/server/account/profile";
 import { listApiTokens } from "@/server/domain/api-tokens";
-import { buildRscReadContext, requireWorkspacePageSession } from "@/server/domain/page-session";
+import { buildRscReadContext, requireWorkspacePage } from "@/server/domain/page-session";
 
 export default async function ApiTokensPage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale: rawLocale } = await params;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePageSession(
+  const { locale, session } = await requireWorkspacePage(
     rawLocale,
     `/${normalizedLocale}/app/tokens`,
   );

@@ -10,12 +10,12 @@ import {
   listUserPasskeys,
 } from "@/server/account/settings";
 import { STEP_UP_WINDOW_MS } from "@/server/auth/session";
-import { requireWorkspacePageSession } from "@/server/domain/page-session";
+import { requireWorkspacePage } from "@/server/domain/page-session";
 
 export default async function SettingsPage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale: rawLocale } = await params;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePageSession(
+  const { locale, session } = await requireWorkspacePage(
     rawLocale,
     `/${normalizedLocale}/app/settings`,
   );
