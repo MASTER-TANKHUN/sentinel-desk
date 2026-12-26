@@ -4,6 +4,7 @@ import {
   CreateChecklistForm,
 } from "@/components/domain/ChecklistPanel";
 import { ListPager } from "@/components/domain/ListPager";
+import { WorkspaceRateLimited } from "@/components/domain/WorkspaceRateLimited";
 import { listAssets } from "@/server/domain/assets";
 import { listChecklists } from "@/server/domain/checklists";
 import {
@@ -22,10 +23,18 @@ export default async function ChecklistsPage({
 }) {
   const [{ locale: rawLocale }, { cursor }] = await Promise.all([params, searchParams]);
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePage(
-    rawLocale,
-    `/${normalizedLocale}/app/checklists`,
-  );
+  const pagePath = `/${normalizedLocale}/app/checklists`;
+  const page = await requireWorkspacePage(rawLocale, pagePath);
+  if (!page.ok) {
+    return (
+      <WorkspaceRateLimited
+        locale={page.locale}
+        retryAfterSeconds={page.retryAfterSeconds}
+        retryHref={pagePath}
+      />
+    );
+  }
+  const { locale, session } = page;
   const ctx = buildRscReadContext(session);
 
   const [t, tWs, assetsRes, checklistsRes] = await Promise.all([

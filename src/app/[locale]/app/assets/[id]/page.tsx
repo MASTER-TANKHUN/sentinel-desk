@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import { SeverityBadge, StatusBadge } from "@/components/domain/SeverityBadge";
+import { WorkspaceRateLimited } from "@/components/domain/WorkspaceRateLimited";
 import { getAsset } from "@/server/domain/assets";
 import { listFindings } from "@/server/domain/findings";
 import {
@@ -18,10 +19,18 @@ export default async function AssetDetailPage({
 }) {
   const { locale: rawLocale, id } = await params;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePage(
-    rawLocale,
-    buildSafeDetailNextPath(normalizedLocale, "assets", id),
-  );
+  const safePath = buildSafeDetailNextPath(normalizedLocale, "assets", id);
+  const page = await requireWorkspacePage(rawLocale, safePath);
+  if (!page.ok) {
+    return (
+      <WorkspaceRateLimited
+        locale={page.locale}
+        retryAfterSeconds={page.retryAfterSeconds}
+        retryHref={safePath}
+      />
+    );
+  }
+  const { locale, session } = page;
   const ctx = buildRscReadContext(session);
 
   let asset: Awaited<ReturnType<typeof getAsset>>;

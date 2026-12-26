@@ -71,15 +71,22 @@ export async function requireWorkspacePageSession(
   }
 }
 
+export type WorkspacePageResult =
+  | { ok: true; locale: "en" | "th"; session: VerifiedSession }
+  | { ok: false; locale: "en" | "th"; retryAfterSeconds: number };
+
 /**
  * Page guard: the session check plus a per-user budget, because one render costs far more reads than one
  * API call. Layouts keep calling requireWorkspacePageSession(): <Link> prefetch renders them for pages the
  * user never opens.
+ *
+ * BUG-03: Returns a discriminated result instead of throwing an uncaught Error inside RSC rendering,
+ * preventing opaque HTTP 500 error-boundary crash loops when the per-user render budget is reached.
  */
 export async function requireWorkspacePage(
   rawLocale: string,
   fallbackNextPath: string,
-): Promise<{ locale: "en" | "th"; session: VerifiedSession }> {
+): Promise<WorkspacePageResult> {
   const page = await requireWorkspacePageSession(rawLocale, fallbackNextPath);
   const rl = await getRateLimiter().consume(
     "pageRenderUser",
@@ -88,9 +95,13 @@ export async function requireWorkspacePage(
   );
   // Same rule as the API budget: a cost control, so a limiter outage must not become an app outage
   if (!rl.allowed && !rl.unavailable) {
-    throw new DomainError("RATE_LIMITED", 429, { retryAfterSeconds: rl.retryAfterSeconds });
+    return {
+      ok: false,
+      locale: page.locale,
+      retryAfterSeconds: Math.max(1, rl.retryAfterSeconds),
+    };
   }
-  return page;
+  return { ok: true, locale: page.locale, session: page.session };
 }
 
 /** Loads one list page; a stale or hand-edited `?cursor=` falls back to the first page. */

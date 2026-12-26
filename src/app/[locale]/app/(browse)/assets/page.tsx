@@ -3,6 +3,7 @@ import { getTranslations } from "next-intl/server";
 import { ArchiveAssetButton, CreateAssetForm } from "@/components/domain/AssetForms";
 import { ListPager } from "@/components/domain/ListPager";
 import { SeverityBadge } from "@/components/domain/SeverityBadge";
+import { WorkspaceRateLimited } from "@/components/domain/WorkspaceRateLimited";
 import { listAssets } from "@/server/domain/assets";
 import {
   buildRscReadContext,
@@ -19,10 +20,18 @@ export default async function AssetsPage({
 }) {
   const [{ locale: rawLocale }, { cursor }] = await Promise.all([params, searchParams]);
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePage(
-    rawLocale,
-    `/${normalizedLocale}/app/assets`,
-  );
+  const pagePath = `/${normalizedLocale}/app/assets`;
+  const page = await requireWorkspacePage(rawLocale, pagePath);
+  if (!page.ok) {
+    return (
+      <WorkspaceRateLimited
+        locale={page.locale}
+        retryAfterSeconds={page.retryAfterSeconds}
+        retryHref={pagePath}
+      />
+    );
+  }
+  const { locale, session } = page;
 
   const [t, tWs, result] = await Promise.all([
     getTranslations({ locale, namespace: "assets" }),

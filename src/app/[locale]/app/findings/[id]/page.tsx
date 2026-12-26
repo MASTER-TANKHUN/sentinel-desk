@@ -7,6 +7,7 @@ import {
 } from "@/components/domain/FindingForms";
 import { SafeMarkdownView } from "@/components/domain/SafeMarkdownView";
 import { SeverityBadge, StatusBadge } from "@/components/domain/SeverityBadge";
+import { WorkspaceRateLimited } from "@/components/domain/WorkspaceRateLimited";
 import { getAuthErrorMessages } from "@/lib/auth-messages";
 import { getStepUpBoxCopy } from "@/lib/step-up-copy";
 import { getUserProfile } from "@/server/account/profile";
@@ -26,10 +27,18 @@ export default async function FindingDetailPage({
 }) {
   const { locale: rawLocale, id } = await params;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePage(
-    rawLocale,
-    buildSafeDetailNextPath(normalizedLocale, "findings", id),
-  );
+  const safePath = buildSafeDetailNextPath(normalizedLocale, "findings", id);
+  const page = await requireWorkspacePage(rawLocale, safePath);
+  if (!page.ok) {
+    return (
+      <WorkspaceRateLimited
+        locale={page.locale}
+        retryAfterSeconds={page.retryAfterSeconds}
+        retryHref={safePath}
+      />
+    );
+  }
+  const { locale, session } = page;
   const ctx = buildRscReadContext(session);
 
   let finding: Awaited<ReturnType<typeof getFinding>>;

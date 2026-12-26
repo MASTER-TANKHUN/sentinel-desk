@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import { ProfilePanel } from "@/components/account/ProfilePanel";
+import { WorkspaceRateLimited } from "@/components/domain/WorkspaceRateLimited";
 import { getAuthErrorMessages } from "@/lib/auth-messages";
 import { getStepUpBoxCopy } from "@/lib/step-up-copy";
 import { getUserProfile } from "@/server/account/profile";
@@ -10,10 +11,18 @@ import { requireWorkspacePage } from "@/server/domain/page-session";
 export default async function ProfilePage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale: rawLocale } = await params;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePage(
-    rawLocale,
-    `/${normalizedLocale}/app/profile`,
-  );
+  const pagePath = `/${normalizedLocale}/app/profile`;
+  const page = await requireWorkspacePage(rawLocale, pagePath);
+  if (!page.ok) {
+    return (
+      <WorkspaceRateLimited
+        locale={page.locale}
+        retryAfterSeconds={page.retryAfterSeconds}
+        retryHref={pagePath}
+      />
+    );
+  }
+  const { locale, session } = page;
 
   const [t, profile, errors] = await Promise.all([
     getTranslations({ locale, namespace: "profile" }),

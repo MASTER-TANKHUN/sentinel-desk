@@ -30,21 +30,32 @@ describe("Server-rendered workspace pages have a per-user budget", () => {
     useLimiter(undefined);
   });
 
-  it("refuses the render after the budget, and only for that user", async () => {
+  it("refuses the render after the budget without throwing HTTP 500, and only for that user (BUG-03)", async () => {
     for (let i = 0; i < LIMIT; i++) {
-      expect((await openPage()).session.uid).toBe("usr_1");
+      const res = await openPage();
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.session.uid).toBe("usr_1");
     }
-    await expect(openPage()).rejects.toMatchObject({ code: "RATE_LIMITED", status: 429 });
+    const throttled = await openPage();
+    expect(throttled.ok).toBe(false);
+    if (!throttled.ok) {
+      expect(throttled.locale).toBe("en");
+      expect(throttled.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+    }
 
     signedIn.uid = "usr_2";
-    expect((await openPage()).session.uid).toBe("usr_2");
+    const otherUser = await openPage();
+    expect(otherUser.ok).toBe(true);
+    if (otherUser.ok) expect(otherUser.session.uid).toBe("usr_2");
   });
 
   it("does not charge the layout, which <Link> prefetch renders ahead of navigation", async () => {
     for (let i = 0; i < LIMIT * 2; i++) {
       await requireWorkspacePageSession("en", "/en/app");
     }
-    expect((await openPage()).session.uid).toBe("usr_1");
+    const res = await openPage();
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.session.uid).toBe("usr_1");
   });
 
   it("keeps pages open when the limiter backend is down", async () => {
@@ -58,10 +69,12 @@ describe("Server-rendered workspace pages have a per-user budget", () => {
         unavailable: true,
       }),
     });
-    expect((await openPage()).session.uid).toBe("usr_1");
+    const res = await openPage();
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.session.uid).toBe("usr_1");
   });
 
-  it("covers every page under /app, including ones added later", () => {
+  it("covers every page under /app and renders WorkspaceRateLimited on !page.ok (BUG-03)", () => {
     const pages = fs
       .readdirSync(WORKSPACE_ROUTES, { recursive: true, encoding: "utf8" })
       .filter((file) => path.basename(file) === "page.tsx");
@@ -69,6 +82,7 @@ describe("Server-rendered workspace pages have a per-user budget", () => {
     for (const page of pages) {
       const source = fs.readFileSync(path.join(WORKSPACE_ROUTES, page), "utf8");
       expect(source, page).toMatch(/await requireWorkspacePage\(/);
+      expect(source, page).toMatch(/<WorkspaceRateLimited\b/);
     }
   });
 });

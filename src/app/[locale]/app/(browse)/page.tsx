@@ -2,6 +2,7 @@ import { Clock, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { SeverityBadge, StatusBadge } from "@/components/domain/SeverityBadge";
+import { WorkspaceRateLimited } from "@/components/domain/WorkspaceRateLimited";
 import { loadWorkspaceDashboard } from "@/server/domain/dashboard";
 import { requireWorkspacePage } from "@/server/domain/page-session";
 import type { FindingSeverity } from "@/server/domain/types";
@@ -14,10 +15,18 @@ export default async function WorkspaceDashboardPage({
   params: Promise<{ locale: string }>;
 }) {
   const { locale: rawLocale } = await params;
-  const { locale, session } = await requireWorkspacePage(
-    rawLocale,
-    `/${rawLocale === "th" ? "th" : "en"}/app`,
-  );
+  const pagePath = `/${rawLocale === "th" ? "th" : "en"}/app`;
+  const page = await requireWorkspacePage(rawLocale, pagePath);
+  if (!page.ok) {
+    return (
+      <WorkspaceRateLimited
+        locale={page.locale}
+        retryAfterSeconds={page.retryAfterSeconds}
+        retryHref={pagePath}
+      />
+    );
+  }
+  const { locale, session } = page;
 
   const [t, tShell, data] = await Promise.all([
     getTranslations({ locale, namespace: "workspace" }),

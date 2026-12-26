@@ -4,6 +4,7 @@ import { ExportFindingsButtons } from "@/components/domain/ExportFindingsButtons
 import { CreateFindingForm } from "@/components/domain/FindingForms";
 import { ListPager } from "@/components/domain/ListPager";
 import { SeverityBadge, StatusBadge } from "@/components/domain/SeverityBadge";
+import { WorkspaceRateLimited } from "@/components/domain/WorkspaceRateLimited";
 import { listAssets } from "@/server/domain/assets";
 import { listFindings } from "@/server/domain/findings";
 import {
@@ -32,10 +33,18 @@ export default async function FindingsPage({
   const [{ locale: rawLocale }, sp] = await Promise.all([params, searchParams]);
   const { cursor } = sp;
   const normalizedLocale = rawLocale === "th" ? "th" : "en";
-  const { locale, session } = await requireWorkspacePage(
-    rawLocale,
-    `/${normalizedLocale}/app/findings`,
-  );
+  const pagePath = `/${normalizedLocale}/app/findings`;
+  const page = await requireWorkspacePage(rawLocale, pagePath);
+  if (!page.ok) {
+    return (
+      <WorkspaceRateLimited
+        locale={page.locale}
+        retryAfterSeconds={page.retryAfterSeconds}
+        retryHref={pagePath}
+      />
+    );
+  }
+  const { locale, session } = page;
   const ctx = buildRscReadContext(session);
 
   const selectedStatus =
