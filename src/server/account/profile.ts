@@ -11,6 +11,8 @@ import {
 import {
   AuthError,
   assertStepUpFresh,
+  invalidateActiveAuthTokensInTx,
+  readActiveAuthTokensInTx,
   revokeAllUserSessions,
   type UserDocument,
   type VerifiedSession,
@@ -22,8 +24,12 @@ import {
 } from "@/server/auth/types";
 import { ttlAtFromMs } from "@/server/firebase/admin";
 import { enqueuePreparedEmailInTransaction, prepareEncryptedEmail } from "@/server/mail/outbox";
-import { verifyPassword, withConstantTimeFloor } from "@/server/security/argon2";
+import { hashPassword, verifyPassword, withConstantTimeFloor } from "@/server/security/argon2";
 import { getSecurityLogger } from "@/server/security/logger";
+import {
+  type PasswordPolicyViolation,
+  validatePasswordPolicy,
+} from "@/server/security/password-policy";
 import { ROUTE_RATE_LIMITS } from "@/server/security/rate-limit";
 
 export const AVATAR_PRESETS = ["slate", "vermilion", "forest", "cobalt", "amber", "plum"] as const;
@@ -32,6 +38,9 @@ export type AvatarPreset = (typeof AVATAR_PRESETS)[number];
 
 const CHANGE_EMAIL_TTL_MS = 30 * 60_000;
 const CHANGE_EMAIL_MAX_ATTEMPTS = 5;
+export const EMAIL_CHANGE_REVERT_TTL_MS = 72 * 60 * 60_000;
+const REVERT_EMAIL_MAX_ATTEMPTS = 5;
+const PASSWORD_HISTORY_LIMIT = 5;
 
 function stripControlAndBidi(raw: string): string {
   return raw
@@ -332,13 +341,22 @@ export async function requestEmailChange(
 
       let targetAvailable = canAttemptIssue && preparedMail !== null;
       if (targetAvailable && newIdxSnap.exists) {
-        const idx = newIdxSnap.data() as { status?: string; pendingExpiresAt?: string };
+        const idx = newIdxSnap.data() as {
+          status?: string;
+          pendingExpiresAt?: string;
+          reservedUntil?: string;
+        };
         const pendingExpMs = idx.pendingExpiresAt
           ? Date.parse(idx.pendingExpiresAt)
           : Number.POSITIVE_INFINITY;
-        const canIgnore =
+        const reservedExpMs = idx.reservedUntil
+          ? Date.parse(idx.reservedUntil)
+          : Number.POSITIVE_INFINITY;
+        const canIgnorePending =
           idx.status === "pending" && Number.isFinite(pendingExpMs) && pendingExpMs <= txNowMs;
-        if (!canIgnore) {
+        const canIgnoreExpiredReservation =
+          idx.status === "reserved" && Number.isFinite(reservedExpMs) && reservedExpMs <= txNowMs;
+        if (!canIgnorePending && !canIgnoreExpiredReservation) {
           targetAvailable = false;
         }
       }
@@ -522,13 +540,17 @@ export async function confirmEmailChange(
     };
   }
 
-  // Pre-encrypt security alerts to both old and new email outside transaction (OPUS-20)
+  const rawRevertToken = generateOpaqueToken(32);
+  const revertTokenHash = hashTokenSha256(rawRevertToken);
+  const revertUrl = `${deps.appBaseUrl}/${reserved.locale}/auth/revert-email-change#token=${encodeURIComponent(rawRevertToken)}`;
+
+  // Pre-encrypt security alerts outside transaction (OPUS-20); ONLY old mailbox receives the 72h revert link
   const [alertOld, alertNew] = await Promise.all([
     prepareEncryptedEmail(deps.kms, {
       toEmail: reserved.oldEmail,
       template: "email_changed_alert",
       locale: reserved.locale,
-      payload: { displayName: reserved.displayName },
+      payload: { displayName: reserved.displayName, revertUrl },
     }),
     prepareEncryptedEmail(deps.kms, {
       toEmail: reserved.newEmail,
@@ -540,6 +562,8 @@ export async function confirmEmailChange(
 
   const commitMs = deps.now();
   const commitIso = new Date(commitMs).toISOString();
+  const revertExpMs = commitMs + EMAIL_CHANGE_REVERT_TTL_MS;
+  const revertExpiresAt = new Date(revertExpMs).toISOString();
 
   const txResult = await deps.db.runTransaction(async (tx) => {
     const tSnap = await tx.get(tokenRef);
@@ -576,23 +600,29 @@ export async function confirmEmailChange(
       return null;
     }
 
-    // Re-verify target email_index is still free (or expired non-suspended pending)
+    // Re-verify target email_index is still free (or expired non-suspended pending / expired reservation)
     let reclaimOldPendingUserRef: FirebaseFirestore.DocumentReference | null = null;
     if (newIdxSnap.exists) {
       const idx = newIdxSnap.data() as {
         uid?: string;
         status?: string;
         pendingExpiresAt?: string;
+        reservedUntil?: string;
       };
       const pendingExpMs = idx.pendingExpiresAt
         ? Date.parse(idx.pendingExpiresAt)
         : Number.POSITIVE_INFINITY;
+      const reservedExpMs = idx.reservedUntil
+        ? Date.parse(idx.reservedUntil)
+        : Number.POSITIVE_INFINITY;
       const isExpiredPending =
         idx.status === "pending" && Number.isFinite(pendingExpMs) && pendingExpMs <= commitMs;
-      if (!isExpiredPending) {
+      const isExpiredReservation =
+        idx.status === "reserved" && Number.isFinite(reservedExpMs) && reservedExpMs <= commitMs;
+      if (!isExpiredPending && !isExpiredReservation) {
         return null;
       }
-      if (idx.uid) {
+      if (isExpiredPending && idx.uid) {
         const pendingRef = deps.db.collection("users").doc(idx.uid);
         const pendingSnap = await tx.get(pendingRef);
         if (pendingSnap.exists) {
@@ -640,15 +670,40 @@ export async function confirmEmailChange(
       status: "active",
       sessionVersion: nextSessionVersion,
       pendingExpiresAt: null,
+      reservedUntil: null,
+      revertTokenHash: null,
       updatedAt: commitIso,
     });
+    // Reserve the previous owner's email for 72h so nobody can register over it during the revert window
     if (
       oldIdxSnap.exists &&
       (oldIdxSnap.data() as { uid?: string }).uid === user.uid &&
       tData.oldEmailHash !== tData.newEmailHash
     ) {
-      tx.delete(oldIndexRef);
+      tx.set(oldIndexRef, {
+        uid: user.uid,
+        status: "reserved",
+        reservedUntil: revertExpiresAt,
+        revertTokenHash,
+        sessionVersion: nextSessionVersion,
+        pendingExpiresAt: null,
+        updatedAt: commitIso,
+      });
     }
+    tx.create(deps.db.collection("auth_tokens").doc(revertTokenHash), {
+      uid: user.uid,
+      purpose: "revert_email_change",
+      oldEmail: reserved.oldEmail,
+      oldEmailHash: tData.oldEmailHash,
+      newEmail: tData.newEmail,
+      newEmailHash: tData.newEmailHash,
+      attempts: 0,
+      expiresAt: revertExpiresAt,
+      ttlAt: ttlAtFromMs(revertExpMs),
+      usedAt: null,
+      invalidatedAt: null,
+      createdAt: commitIso,
+    });
     tx.update(userRef, {
       email: tData.newEmail,
       emailVerified: true,
@@ -695,6 +750,265 @@ export async function confirmEmailChange(
     getSecurityLogger().warn({ err, uid: txResult.uid }, "post_email_change_session_sweep_failed");
   }
 
+  deps.onTokenIssued?.("revert_email_change", rawRevertToken);
   await drainOrScheduleAuditOutbox(txResult.auditOutboxId, deps);
   return { ok: true, uid: txResult.uid, alertOutboxIds: txResult.alertOutboxIds };
+}
+
+interface RevertEmailChangeTokenDoc {
+  uid: string;
+  purpose: "revert_email_change";
+  oldEmail: string;
+  oldEmailHash: string;
+  newEmail: string;
+  newEmailHash: string;
+  attempts: number;
+  expiresAt: string;
+  usedAt: string | null;
+  invalidatedAt: string | null;
+}
+
+export type RevertEmailChangeResult =
+  | { ok: true; uid: string; alertOutboxId: string }
+  | {
+      ok: false;
+      status: 400 | 429;
+      code: "INVALID_OR_EXPIRED_TOKEN" | "WEAK_PASSWORD" | "PASSWORD_REUSED" | "RATE_LIMITED";
+      reasons?: PasswordPolicyViolation[];
+      retryAfterSeconds?: number;
+    };
+
+/**
+ * Self-service 72h rollback for an unauthorized email change sent exclusively to the previous mailbox.
+ * - Requires a fresh strong password (cannot reuse the compromised current password or last 5 passwords).
+ * - Restores `users/{uid}.email` and `email_index/{oldEmailHash}`, unlinks the attacker's email index,
+ *   bumps `sessionVersion`, invalidates pending auth tokens, and revokes every session and PAT.
+ */
+export async function revertEmailChange(
+  input: { token: string; newPassword: string },
+  reqMeta: RequestMeta,
+  rawDeps: AuthServiceDeps = {},
+): Promise<RevertEmailChangeResult> {
+  const deps = resolveAuthDeps(rawDeps);
+  const ipRl = await deps.rateLimiter.consume(
+    "resetPasswordIp",
+    reqMeta.ip64,
+    ROUTE_RATE_LIMITS.resetPasswordIp,
+  );
+  if (!ipRl.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      code: "RATE_LIMITED",
+      retryAfterSeconds: ipRl.retryAfterSeconds,
+    };
+  }
+
+  const trimmed = input.token.trim();
+  if (trimmed.length < 16 || trimmed.length > 256) {
+    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
+  }
+
+  const tokenHash = hashTokenSha256(trimmed);
+  const tokenRl = await deps.rateLimiter.consume(
+    "resetPasswordToken",
+    tokenHash,
+    ROUTE_RATE_LIMITS.resetPasswordToken,
+  );
+  if (!tokenRl.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      code: "RATE_LIMITED",
+      retryAfterSeconds: tokenRl.retryAfterSeconds,
+    };
+  }
+
+  const nowMs = deps.now();
+  const tokenRef = deps.db.collection("auth_tokens").doc(tokenHash);
+
+  const reserved = await deps.db.runTransaction(async (tx) => {
+    const tSnap = await tx.get(tokenRef);
+    if (!tSnap.exists) return null;
+    const tData = tSnap.data() as RevertEmailChangeTokenDoc;
+    const expMs = Date.parse(tData.expiresAt);
+    if (
+      tData.purpose !== "revert_email_change" ||
+      tData.usedAt !== null ||
+      tData.invalidatedAt !== null ||
+      (tData.attempts ?? 0) >= REVERT_EMAIL_MAX_ATTEMPTS ||
+      !Number.isFinite(expMs) ||
+      expMs <= nowMs
+    ) {
+      return null;
+    }
+    const userRef = deps.db.collection("users").doc(tData.uid);
+    const uSnap = await tx.get(userRef);
+    if (!uSnap.exists) return null;
+    const user = uSnap.data() as UserDocument;
+    if (user.status !== "active") {
+      return null;
+    }
+    const nextAttempts = (tData.attempts ?? 0) + 1;
+    tx.update(tokenRef, { attempts: nextAttempts });
+    return { tData, user, userRef, nextAttempts };
+  });
+
+  if (!reserved) {
+    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
+  }
+  const { tData: reservedToken, user: reservedUser, userRef, nextAttempts } = reserved;
+
+  const finalizeExhaustedOnFailure = async (): Promise<void> => {
+    if (nextAttempts < REVERT_EMAIL_MAX_ATTEMPTS) return;
+    await deps.db.runTransaction(async (tx) => {
+      const snap = await tx.get(tokenRef);
+      if (!snap.exists) return;
+      const curr = snap.data() as RevertEmailChangeTokenDoc;
+      if (curr.usedAt === null && curr.invalidatedAt === null) {
+        tx.update(tokenRef, { invalidatedAt: new Date(deps.now()).toISOString() });
+      }
+    });
+  };
+
+  const pwPolicy = validatePasswordPolicy(input.newPassword, {
+    email: reservedToken.oldEmail,
+    displayName: reservedUser.displayName,
+  });
+  if (!pwPolicy.valid) {
+    await finalizeExhaustedOnFailure();
+    return { ok: false, status: 400, code: "WEAK_PASSWORD", reasons: pwPolicy.reasons };
+  }
+
+  const historyToCheck = Array.from(
+    new Set([reservedUser.passwordHash, ...(reservedUser.passwordHistory ?? [])]),
+  ).slice(0, PASSWORD_HISTORY_LIMIT);
+
+  for (const prevHash of historyToCheck) {
+    if (await verifyPassword(prevHash, input.newPassword)) {
+      await finalizeExhaustedOnFailure();
+      return { ok: false, status: 400, code: "PASSWORD_REUSED" };
+    }
+  }
+
+  const newPasswordHash = await hashPassword(input.newPassword);
+  const nextPasswordHistory = [newPasswordHash, ...historyToCheck].slice(0, PASSWORD_HISTORY_LIMIT);
+
+  const preparedAlert = await prepareEncryptedEmail(deps.kms, {
+    toEmail: reservedToken.oldEmail,
+    template: "password_changed_alert",
+    locale: reservedUser.locale ?? "en",
+    payload: { displayName: reservedUser.displayName },
+  });
+
+  const commitMs = deps.now();
+  const commitIso = new Date(commitMs).toISOString();
+
+  const txOut = await deps.db.runTransaction(async (tx) => {
+    const [tSnap, uSnap] = await Promise.all([tx.get(tokenRef), tx.get(userRef)]);
+    if (!tSnap.exists || !uSnap.exists) return null;
+    const tData = tSnap.data() as RevertEmailChangeTokenDoc;
+    const expMs = Date.parse(tData.expiresAt);
+    if (
+      tData.purpose !== "revert_email_change" ||
+      tData.usedAt !== null ||
+      tData.invalidatedAt !== null ||
+      (tData.attempts ?? 0) > REVERT_EMAIL_MAX_ATTEMPTS ||
+      !Number.isFinite(expMs) ||
+      expMs <= commitMs
+    ) {
+      return null;
+    }
+
+    const freshUser = uSnap.data() as UserDocument;
+    if (freshUser.status !== "active" || freshUser.passwordHash !== reservedUser.passwordHash) {
+      return null;
+    }
+
+    const currentEmailHash = hmacEmail(normalizeEmail(freshUser.email), deps.emailHmacSecretHex);
+    const currentIndexRef = deps.db.collection("email_index").doc(currentEmailHash);
+    const oldIndexRef = deps.db.collection("email_index").doc(tData.oldEmailHash);
+    const [currentIdxSnap, oldIdxSnap, activePendingTokens] = await Promise.all([
+      currentEmailHash === tData.oldEmailHash ? Promise.resolve(null) : tx.get(currentIndexRef),
+      tx.get(oldIndexRef),
+      readActiveAuthTokensInTx(tx, deps.db, freshUser),
+    ]);
+
+    // Old email index must still be reserved for (or owned by) this user — never overwrite another user
+    if (oldIdxSnap.exists) {
+      const oldIdx = oldIdxSnap.data() as { uid?: string; status?: string };
+      if (oldIdx.uid !== freshUser.uid) {
+        return null;
+      }
+    }
+
+    const nextSessionVersion = (freshUser.sessionVersion ?? 1) + 1;
+    invalidateActiveAuthTokensInTx(tx, activePendingTokens, commitIso);
+    tx.update(tokenRef, { usedAt: commitIso });
+
+    tx.set(oldIndexRef, {
+      uid: freshUser.uid,
+      status: "active",
+      sessionVersion: nextSessionVersion,
+      pendingExpiresAt: null,
+      reservedUntil: null,
+      revertTokenHash: null,
+      updatedAt: commitIso,
+    });
+    if (
+      currentIdxSnap?.exists &&
+      (currentIdxSnap.data() as { uid?: string }).uid === freshUser.uid &&
+      currentEmailHash !== tData.oldEmailHash
+    ) {
+      tx.delete(currentIndexRef);
+    }
+
+    tx.update(userRef, {
+      email: tData.oldEmail,
+      emailVerified: true,
+      passwordHash: newPasswordHash,
+      passwordHistory: nextPasswordHistory,
+      sessionVersion: nextSessionVersion,
+      activeResetTokenHash: null,
+      activeChangeEmailTokenHash: null,
+      activeMfaDisableTokenHash: null,
+      updatedAt: commitIso,
+    });
+
+    const alertOutboxId = enqueuePreparedEmailInTransaction(tx, deps.db, preparedAlert, commitMs);
+    const auditOutboxId = enqueueAuditOutboxInTransaction(
+      tx,
+      deps.db,
+      {
+        eventType: "auth.email.change_reverted",
+        actorUid: freshUser.uid,
+        targetType: "user",
+        targetId: freshUser.uid,
+        outcome: "success",
+        ipHash: reqMeta.ipHash,
+        userAgentSummary: reqMeta.userAgentSummary,
+        requestId: reqMeta.requestId,
+      },
+      commitMs,
+    );
+    return { uid: freshUser.uid, alertOutboxId, auditOutboxId };
+  });
+
+  if (!txOut) {
+    return { ok: false, status: 400, code: "INVALID_OR_EXPIRED_TOKEN" };
+  }
+
+  try {
+    await revokeAllUserSessions(txOut.uid, {
+      db: deps.db,
+      now: deps.now,
+      bumpSessionVersion: false,
+      reason: "password_reset",
+    });
+  } catch (err) {
+    getSecurityLogger().warn({ err, uid: txOut.uid }, "post_email_revert_session_sweep_failed");
+  }
+
+  await drainOrScheduleAuditOutbox(txOut.auditOutboxId, deps);
+  return { ok: true, uid: txOut.uid, alertOutboxId: txOut.alertOutboxId };
 }

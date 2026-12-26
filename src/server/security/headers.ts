@@ -97,6 +97,8 @@ export function classifyRouteZone(pathname: string): RouteZone {
     stripped.startsWith("/auth/verify-email/") ||
     stripped === "/auth/confirm-email-change" ||
     stripped.startsWith("/auth/confirm-email-change/") ||
+    stripped === "/auth/revert-email-change" ||
+    stripped.startsWith("/auth/revert-email-change/") ||
     stripped === "/auth/confirm-mfa-disable" ||
     stripped.startsWith("/auth/confirm-mfa-disable/")
   ) {

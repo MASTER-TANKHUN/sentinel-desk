@@ -122,9 +122,12 @@ export async function loginWithPassword(
 
   // A browser that already signed in to this account is its own source: strangers behind other networks,
   // or behind the same NAT, cannot spend its attempts. Bound to sessionVersion (DG1-M2).
-  const knownIndex = input.deviceToken
-    ? ((await emailIndexRef.get()).data() as { uid?: string; sessionVersion?: number } | undefined)
+  const rawKnownIndex = input.deviceToken
+    ? ((await emailIndexRef.get()).data() as
+        | { uid?: string; status?: string; sessionVersion?: number }
+        | undefined)
     : undefined;
+  const knownIndex = rawKnownIndex?.status === "reserved" ? undefined : rawKnownIndex;
   const deviceId = knownIndex?.uid
     ? readDeviceId(
         input.deviceToken,
@@ -233,13 +236,15 @@ export async function loginWithPassword(
 
   return withConstantTimeFloor(async (): Promise<LoginResult> => {
     const indexSnap = await emailIndexRef.get();
-    if (!indexSnap.exists) {
+    const indexData = indexSnap.exists
+      ? (indexSnap.data() as { uid?: string; status?: string })
+      : undefined;
+    if (!indexData?.uid || indexData.status === "reserved") {
       await verifyDummyPassword(input.password);
       await recordFailure(null, "invalid_credentials");
       return { ok: false, status: 401, code: "INVALID_CREDENTIALS" };
     }
 
-    const indexData = indexSnap.data() as { uid: string };
     const userSnap = await deps.db.collection("users").doc(indexData.uid).get();
     if (!userSnap.exists) {
       await verifyDummyPassword(input.password);

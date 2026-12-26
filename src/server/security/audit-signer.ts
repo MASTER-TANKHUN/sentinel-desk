@@ -28,6 +28,7 @@ const CRITICAL_EVENT_EXACT = new Set([
   "auth.refresh.replay_detected",
   "auth.token_family.revoked",
   "auth.email.changed",
+  "auth.email.change_reverted",
   "finding.evidence.reveal",
 ]);
 

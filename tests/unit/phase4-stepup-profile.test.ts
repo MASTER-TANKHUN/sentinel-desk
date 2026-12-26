@@ -318,10 +318,13 @@ describe("Phase 4 Slice 4.1 — Step-Up Re-Auth (OPUS-23) & Module 8 Profile / C
     expect(h.fake.store.get("users")?.get(alice.uid)?.email).toBe("alice-new@example.com");
     expect(h.fake.store.get("users")?.get(alice.uid)?.sessionVersion).toBe(2);
 
-    // Old email_index deleted, new email_index created with sessionVersion: 2
-    const idxEntries = [...(h.fake.store.get("email_index")?.values() ?? [])];
-    expect(idxEntries.filter((e) => e.uid === alice.uid)).toHaveLength(1);
-    expect(idxEntries.find((e) => e.uid === alice.uid)?.sessionVersion).toBe(2);
+    // New email_index active with sessionVersion: 2, old email_index reserved for 72h revert window
+    const idxEntries = [...(h.fake.store.get("email_index")?.values() ?? [])].filter(
+      (e) => e.uid === alice.uid,
+    );
+    expect(idxEntries.filter((e) => e.status === "active")).toHaveLength(1);
+    expect(idxEntries.filter((e) => e.status === "reserved")).toHaveLength(1);
+    expect(idxEntries.find((e) => e.status === "active")?.sessionVersion).toBe(2);
 
     // Old session is immediately invalid
     await expect(

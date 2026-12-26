@@ -142,13 +142,21 @@ export interface ResetFormCopy {
   successTitle: string;
   successBody: string;
   missingToken: string;
-  requestNewLink: string;
+  requestNewLink?: string;
   goLogin: string;
   working: string;
   errors: Record<string, string>;
 }
 
-export function ResetPasswordForm({ locale, copy }: { locale: "en" | "th"; copy: ResetFormCopy }) {
+export function ResetPasswordForm({
+  locale,
+  endpoint = "/api/auth/reset-password",
+  copy,
+}: {
+  locale: "en" | "th";
+  endpoint?: string;
+  copy: ResetFormCopy;
+}) {
   const [token, setToken] = useState("");
   const [mounted, setMounted] = useState(false);
   const [newPassword, setNewPassword] = useState("");
@@ -175,12 +183,21 @@ export function ResetPasswordForm({ locale, copy }: { locale: "en" | "th"; copy:
         >
           {copy.missingToken}
         </div>
-        <a
-          href={`/${locale}/auth/forgot-password`}
-          className="inline-block text-sm font-medium text-[var(--accent-ink)] hover:underline"
-        >
-          {copy.requestNewLink}
-        </a>
+        {copy.requestNewLink ? (
+          <a
+            href={`/${locale}/auth/forgot-password`}
+            className="inline-block text-sm font-medium text-[var(--accent-ink)] hover:underline"
+          >
+            {copy.requestNewLink}
+          </a>
+        ) : (
+          <a
+            href={`/${locale}/auth/login`}
+            className="inline-block text-sm font-medium text-[var(--accent-ink)] hover:underline"
+          >
+            {copy.goLogin}
+          </a>
+        )}
       </div>
     );
   }
@@ -190,7 +207,7 @@ export function ResetPasswordForm({ locale, copy }: { locale: "en" | "th"; copy:
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await authPostJson("/api/auth/reset-password", { token, newPassword });
+      const res = await authPostJson(endpoint, { token, newPassword });
       if (!res.ok) {
         setErrorMsg(resolveAuthErrorMessage(copy.errors, res.data.code));
         return;

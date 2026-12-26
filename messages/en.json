@@ -120,6 +120,15 @@
       "missingToken": "No email change token found in this link.",
       "goLogin": "Sign in with new email"
     },
+    "revertEmailChange": {
+      "title": "Revert unauthorized email change",
+      "subtitle": "Restores your previous email address, revokes every session and API token, and sets a brand-new password.",
+      "submit": "Restore email & set new password",
+      "successTitle": "Email restored & account secured",
+      "successBody": "Your original email address has been restored, your password was changed, and all active sessions and API tokens were revoked.",
+      "missingToken": "No email revert token found in this link.",
+      "goLogin": "Sign in with restored email"
+    },
     "confirmMfaDisable": {
       "title": "Confirm TOTP removal",
       "subtitle": "Your account keeps at least one registered FIDO2 passkey active. Verify step-up if prompted before confirming.",

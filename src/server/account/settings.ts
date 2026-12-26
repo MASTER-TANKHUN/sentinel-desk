@@ -1247,6 +1247,7 @@ export async function completeAccountDeletion(
     deps.db.collection("session_families").where("uid", "==", uid),
     deps.db.collection("auth_tokens").where("uid", "==", uid),
     deps.db.collection("mfa_challenges").where("uid", "==", uid),
+    deps.db.collection("email_index").where("uid", "==", uid),
   );
 
   for (const query of queriesToWipe) {

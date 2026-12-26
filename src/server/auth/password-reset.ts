@@ -116,7 +116,11 @@ export async function requestPasswordReset(
       return { ok: true, code: "CHECK_YOUR_EMAIL", outboxId: null };
     }
 
-    const { uid } = indexSnap.data() as { uid: string };
+    const indexData = indexSnap.data() as { uid?: string; status?: string };
+    if (!indexData.uid || indexData.status === "reserved") {
+      return { ok: true, code: "CHECK_YOUR_EMAIL", outboxId: null };
+    }
+    const { uid } = indexData;
     const userRef = deps.db.collection("users").doc(uid);
     const preUserSnap = await userRef.get();
     if (!preUserSnap.exists) {

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { extractRequestMeta, type RequestMeta } from "@/server/auth/helpers";
+import type { IssuedAuthTokenPurpose } from "@/server/auth/types";
 
 export const TEST_DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
@@ -39,15 +40,10 @@ export function makeTestRequestMeta(options: {
 export function createTokenCapture() {
   const store = new Map<string, string>();
   return {
-    onTokenIssued: (
-      purpose: "verify_email" | "reset_password" | "change_email" | "mfa_disable",
-      token: string,
-    ) => {
+    onTokenIssued: (purpose: IssuedAuthTokenPurpose, token: string) => {
       store.set(purpose, token);
     },
-    consumeToken: (
-      purpose: "verify_email" | "reset_password" | "change_email" | "mfa_disable",
-    ): string | undefined => {
+    consumeToken: (purpose: IssuedAuthTokenPurpose): string | undefined => {
       const value = store.get(purpose);
       store.delete(purpose);
       return value;

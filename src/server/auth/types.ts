@@ -18,6 +18,7 @@ export type IssuedAuthTokenPurpose =
   | "verify_email"
   | "reset_password"
   | "change_email"
+  | "revert_email_change"
   | "mfa_disable";
 
 export interface AuthServiceDeps {

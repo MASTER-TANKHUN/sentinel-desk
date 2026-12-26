@@ -104,6 +104,8 @@ export function renderAuthEmailTemplate(
   const safeName = escapeHtml(payload.displayName ?? "Operator");
   const rawUrl = payload.verifyUrl ?? payload.resetUrl ?? payload.confirmUrl ?? "";
   const safeUrl = escapeHtml(rawUrl);
+  const rawRevertUrl = payload.revertUrl ?? "";
+  const safeRevertUrl = escapeHtml(rawRevertUrl);
 
   if (locale === "th") {
     switch (template) {
@@ -146,8 +148,12 @@ export function renderAuthEmailTemplate(
       case "email_changed_alert":
         return {
           subject: "SentinelDesk — แจ้งเตือนความปลอดภัย: อีเมลบัญชีถูกเปลี่ยนแล้ว",
-          html: `<p>สวัสดี ${safeName}</p><p>อีเมลบัญชี SentinelDesk ของคุณถูกเปลี่ยนเรียบร้อยและตัดการเชื่อมต่อทุกอุปกรณ์แล้ว หากไม่ใช่คุณ โปรดติดต่อผู้ดูแลระบบทันที</p>`,
-          text: `อีเมลบัญชี SentinelDesk ของคุณถูกเปลี่ยนเรียบร้อยและตัดการเชื่อมต่อทุกอุปกรณ์แล้ว หากไม่ใช่คุณ โปรดติดต่อผู้ดูแลระบบทันที`,
+          html: rawRevertUrl
+            ? `<p>สวัสดี ${safeName}</p><p>อีเมลบัญชี SentinelDesk ของคุณถูกเปลี่ยนเรียบร้อยและตัดการเชื่อมต่อทุกอุปกรณ์แล้ว</p><p>หากคุณไม่ได้เป็นผู้เปลี่ยนอีเมล สามารถยกเลิกและตั้งรหัสผ่านใหม่ได้ภายใน 72 ชั่วโมงผ่านลิงก์ด้านล่าง:</p><p><a href="${safeRevertUrl}">${safeRevertUrl}</a></p>`
+            : `<p>สวัสดี ${safeName}</p><p>อีเมลบัญชี SentinelDesk ของคุณถูกเปลี่ยนเรียบร้อยและตัดการเชื่อมต่อทุกอุปกรณ์แล้ว หากไม่ใช่คุณ โปรดติดต่อผู้ดูแลระบบทันที</p>`,
+          text: rawRevertUrl
+            ? `อีเมลบัญชี SentinelDesk ของคุณถูกเปลี่ยนเรียบร้อยและตัดการเชื่อมต่อทุกอุปกรณ์แล้ว หากไม่ใช่คุณ ยกเลิกและตั้งรหัสผ่านใหม่ภายใน 72 ชั่วโมง: ${rawRevertUrl}`
+            : `อีเมลบัญชี SentinelDesk ของคุณถูกเปลี่ยนเรียบร้อยและตัดการเชื่อมต่อทุกอุปกรณ์แล้ว หากไม่ใช่คุณ โปรดติดต่อผู้ดูแลระบบทันที`,
         };
       case "mfa_disable_confirm":
         return {
@@ -204,8 +210,12 @@ export function renderAuthEmailTemplate(
     case "email_changed_alert":
       return {
         subject: "SentinelDesk — Security alert: account email changed",
-        html: `<p>Hello ${safeName},</p><p>Your SentinelDesk account email address was changed and all active sessions were revoked. If this was not you, contact an administrator immediately.</p>`,
-        text: `Your SentinelDesk account email address was changed and all active sessions were revoked.`,
+        html: rawRevertUrl
+          ? `<p>Hello ${safeName},</p><p>Your SentinelDesk account email address was changed and all active sessions were revoked.</p><p>If you did not make this change, revert it and set a new password within 72 hours using this single-use link:</p><p><a href="${safeRevertUrl}">${safeRevertUrl}</a></p>`
+          : `<p>Hello ${safeName},</p><p>Your SentinelDesk account email address was changed and all active sessions were revoked. If this was not you, contact an administrator immediately.</p>`,
+        text: rawRevertUrl
+          ? `Your SentinelDesk account email address was changed and all active sessions were revoked. If this was not you, revert it and set a new password within 72 hours: ${rawRevertUrl}`
+          : `Your SentinelDesk account email address was changed and all active sessions were revoked.`,
       };
     case "mfa_disable_confirm":
       return {

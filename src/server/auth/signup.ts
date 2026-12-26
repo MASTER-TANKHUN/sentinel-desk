@@ -171,17 +171,24 @@ export async function signupUser(
             uid?: string;
             status?: string;
             pendingExpiresAt?: string;
+            reservedUntil?: string;
           };
           const pendingExpMs = existingIdx.pendingExpiresAt
             ? Date.parse(existingIdx.pendingExpiresAt)
             : Number.POSITIVE_INFINITY;
           const isExpired = Number.isFinite(pendingExpMs) && pendingExpMs <= nowMs;
 
-          if (existingIdx.status !== "pending") {
+          if (existingIdx.status === "reserved") {
+            const reservedExpMs = existingIdx.reservedUntil
+              ? Date.parse(existingIdx.reservedUntil)
+              : Number.POSITIVE_INFINITY;
+            // Hold the previous owner's email for the full 72h revert window so nobody can register over it
+            if (!Number.isFinite(reservedExpMs) || reservedExpMs > nowMs) {
+              return { created: false as const, outboxId: null, auditOutboxId: null };
+            }
+          } else if (existingIdx.status !== "pending") {
             return { created: false as const, outboxId: null, auditOutboxId: null };
-          }
-
-          if (existingIdx.uid) {
+          } else if (existingIdx.uid) {
             const oldUserRef = deps.db.collection("users").doc(existingIdx.uid);
             const oldUserSnap = await tx.get(oldUserRef);
             const oldUser = oldUserSnap.exists ? (oldUserSnap.data() as UserDocument) : null;
