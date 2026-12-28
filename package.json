@@ -61,7 +61,7 @@
     "@babel/core": "8.1.4",
     "@babel/eslint-parser": "8.1.2",
     "@babel/preset-react": "8.0.1",
-    "@babel/preset-typescript": "8.0.7",
+    "@babel/preset-typescript": "8.1.8",
     "@biomejs/biome": "2.6.9",
     "@firebase/rules-unit-testing": "6.0.0",
     "@next/eslint-plugin-next": "16.4.6",
