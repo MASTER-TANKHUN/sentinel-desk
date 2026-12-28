@@ -34,7 +34,7 @@
     "@google-cloud/kms": "6.3.0",
     "@marsidev/react-turnstile": "1.6.3",
     "@node-rs/argon2": "2.2.2",
-    "@simplewebauthn/browser": "14.0.0",
+    "@simplewebauthn/browser": "14.2.0",
     "@simplewebauthn/server": "14.1.0",
     "@t3-oss/env-nextjs": "0.13.11",
     "@upstash/ratelimit": "2.2.3",
